@@ -77,6 +77,8 @@ type env struct {
 	// shared with, through guestAgent (sharing_test.go).
 	guests     *GuestAccounts
 	guestAgent *fakeGuestAgent
+	// stopped are called once the gateway stopped, before the hub does.
+	stopped []func()
 }
 
 type envConfig struct {
@@ -179,7 +181,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	if ec.jump != nil {
 		jump = ec.jump(jump)
 	}
-	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostAccount: o.HostAccount, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
+	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostAccount: o.HostAccount, HostDone: o.HostDone, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, ContainerDial: ec.containerDial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
 	if !ec.noGuests {
@@ -222,6 +224,9 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 		cancel()
 		if err := <-e.served; err != nil {
 			t.Errorf("Serve = %v", err)
+		}
+		for _, fn := range e.stopped {
+			fn()
 		}
 		e.hub.Close()
 	})

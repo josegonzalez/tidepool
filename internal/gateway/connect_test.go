@@ -120,11 +120,17 @@ func (f *fakeFleet) boot(id string) {
 	f.setState(id, vms.StateRunning, "")
 }
 
-// connectAudited returns the details of the gateway.connect entries.
+// connectDetails returns the details of the gateway.connect entries.
 func (e *env) connectDetails() []string {
 	e.t.Helper()
+	return e.detailsOf("gateway.connect")
+}
+
+// detailsOf returns the details of the entries of an action.
+func (e *env) detailsOf(action string) []string {
+	e.t.Helper()
 	e.rec.Flush()
-	rows, err := e.st.ReadDB().Query(`SELECT coalesce(details, '') FROM audit_events WHERE action = 'gateway.connect' ORDER BY id`)
+	rows, err := e.st.ReadDB().Query(`SELECT coalesce(details, '') FROM audit_events WHERE action = ? ORDER BY id`, action)
 	if err != nil {
 		e.t.Fatal(err)
 	}

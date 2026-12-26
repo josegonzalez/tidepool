@@ -277,6 +277,10 @@ type hostConn struct {
 	host hosts.Host
 	// own is set for the user's own account, and sudo when it has it.
 	own, sudo bool
+	// noSudo is set when the agent said that the host has no sudo to give.
+	noSudo bool
+	// hadSudo is set once the agent said that the account has sudo.
+	hadSudo bool
 	// notice, when set, is written into each session that starts a shell
 	// or a command.
 	notice string
@@ -285,6 +289,8 @@ type hostConn struct {
 	policies map[*SessionSlot]string
 	// key is the fingerprint of the SSH host key the host showed.
 	key string
+	// grant is how the login depends on the user's grants.
+	grant grantUse
 }
 
 // leastRecorded is the recording policy of the open session that records
@@ -397,6 +403,7 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 			return nil, err
 		}
 		if c.seeHost(gen, a) {
+			s.watchGrant(c, u.ID, a)
 			nc, err := s.o.DialHost(ctx, a.Host)
 			if errors.Is(err, hosts.ErrAddressRefused) {
 				s.log.Warn("gateway: not connecting to a host", slog.String("host", a.Host.ID), slog.String("name", a.Host.Name),
@@ -415,7 +422,8 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 // access is read again as the account is made, and a change after that
 // closes the connection (checkHost).
 func (s *Server) ownAccount(ctx context.Context, c *conn, u auth.User, t Target) error {
-	if h, ok := c.hostOf(); !ok || !h.own {
+	h, ok := c.hostOf()
+	if !ok || !h.own {
 		return nil
 	}
 	if s.o.HostAccount == nil {
@@ -424,6 +432,9 @@ func (s *Server) ownAccount(ctx context.Context, c *conn, u auth.User, t Target)
 	sudo, err := s.o.HostAccount(ctx, u, t)
 	if err == nil {
 		c.setSudo(sudo)
+	}
+	if h.sudo || sudo {
+		s.sudoAnswered(u.ID, t.Agent.ID, sudo, err)
 	}
 	return err
 }
@@ -436,7 +447,25 @@ func (c *conn) setSudo(sudo bool) {
 	if c.reg.sudo && !sudo {
 		c.reg.notice = fmt.Sprintf("your account on host %q should have sudo, but sudo isn't installed there", c.reg.target.Name)
 	}
-	c.reg.sudo = c.reg.sudo && sudo
+	if !sudo && c.reg.hadSudo {
+		// Another connection's shell may have got it meanwhile.
+		return
+	}
+	c.reg.sudo, c.reg.noSudo = c.reg.sudo && sudo, c.reg.sudo && !sudo
+	if !sudo {
+		c.reg.grant.sudo = ""
+	}
+}
+
+// gainSudo notes that the user's access to their own account came to have
+// sudo while the connection is open: whatever has the agent give it, the
+// connection can use it then (sudoAnswered).
+func (c *conn) gainSudo(a hosts.Access) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reg.own && a.Sudo && !c.reg.noSudo {
+		c.reg.sudo = true
+	}
 }
 
 // PolicyTap is a SessionTap that knows the recording policy of the
@@ -452,6 +481,9 @@ func (ct connTap) Request(fromUser bool, typ string, payload []byte) error {
 	c := ct.ss.c
 	if fromUser && c.cut.Load() {
 		return &Refusal{Code: CodeUnavailable, Message: cutRefused}
+	}
+	if why := c.refusesNew(); fromUser && startRequests[typ] && why != "" {
+		return &Refusal{Code: CodeNotAllowed, Message: why}
 	}
 	pt, ok := ct.SessionTap.(PolicyTap)
 	if !ok || !fromUser || !startRequests[typ] || !ct.ss.target.registered() {
@@ -502,6 +534,10 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		held, err = s.o.HostKeys.Held(ctx, h.target.Agent, h.key)
 	}
 	least, open := h.leastRecorded()
+	// A grant that ended can leave what is open to go on.
+	login := h.target.Login
+	goesOn := !a.Allows(login) && h.seen && a.Continues(h.grant.login, login)
+	ended := !h.grant.ends.IsZero() && !s.clock.Now().Before(h.grant.ends)
 	switch {
 	case errors.Is(err, hosts.ErrNotFound):
 		why = "the host is gone or the user no longer sees it"
@@ -511,16 +547,24 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 		says = fmt.Sprintf("your access to host %q couldn't be checked", name)
 		s.log.Error("gateway: reading a user's access to a host", slog.String("host", h.target.Agent.ID),
 			slog.String("error", err.Error()))
-	case !a.Allows(h.target.Login):
+	case !a.Allows(login) && !goesOn && ended:
+		why = "the user's grant for the host ended"
+		says = fmt.Sprintf("your grant for %s on host %q ended", shown(login), name)
+	case !a.Allows(login) && !goesOn:
 		why = "the user no longer has the login on the host"
 		says = fmt.Sprintf("you no longer have the login %s on host %q", shown(h.target.Login), name)
 	case held:
 		why = "the host's SSH key is held back"
 		says = fmt.Sprintf("the SSH host key of host %q waits for an admin, since another machine has it", name)
 	case !h.seen:
-	case h.own != a.IsOwn(h.target.Login):
+	case h.own != a.IsOwn(login) && !goesOn:
 		why = "the login is no longer the account it was"
 		says = fmt.Sprintf("the login %s on host %q is no longer the account it was", shown(h.target.Login), name)
+	// Also where the login goes on: a root shell that is open would keep
+	// root with no end.
+	case h.sudo && !a.Sudo && h.grant.sudo != "" && ended:
+		why = "the user's grant for sudo on the host ended"
+		says = fmt.Sprintf("your grant for sudo on host %q ended", name)
 	case h.sudo && !a.Sudo:
 		why = "the user no longer has sudo on the host"
 		says = fmt.Sprintf("you no longer have sudo on host %q", name)
@@ -530,6 +574,15 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	case open && recordingRank(a.Settings.Recording) > recordingRank(least):
 		why = "the host's profile records more now"
 		says = fmt.Sprintf("more of the sessions on host %q is recorded now", name)
+	}
+	if why == "" && h.seen {
+		if goesOn {
+			s.grantLapsed(c)
+			return
+		}
+		c.gainSudo(a)
+		s.watchGrant(c, userID, a)
+		s.auditGrants(ctx, c)
 	}
 	if why == "" || !c.cutOff() {
 		return

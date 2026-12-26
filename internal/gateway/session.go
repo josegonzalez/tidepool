@@ -166,6 +166,9 @@ func (ss *session) run(ctx context.Context) {
 		// The user's own account, which the host's agent made (§7.35.3).
 		details["own_account"], details["sudo"] = true, h.sudo
 	}
+	// Let in, or given sudo, by a grant rather than standing access
+	// (§7.35.6).
+	details = ss.c.connectGrants().details(details)
 	if t.Host {
 		// The server itself, not its devcontainer (§7.20.3).
 		details["host"] = true
@@ -195,6 +198,7 @@ func (ss *session) run(ctx context.Context) {
 				return
 			}
 			defer slot.Close()
+			defer ss.c.use()()
 			ss.first.proxy(client, ss.openTap(ctx, t, slot))
 		})
 	}
@@ -203,8 +207,8 @@ func (ss *session) run(ctx context.Context) {
 		if !ok {
 			break
 		}
-		if ss.c.cut.Load() {
-			_ = nc.Reject(ssh.Prohibited, cutRefused)
+		if why := ss.c.refusesNew(); why != "" {
+			_ = nc.Reject(ssh.Prohibited, why)
 			continue
 		}
 		if ss.forwardChannel(ctx, client, t, nc, &wg) {
@@ -217,8 +221,9 @@ func (ss *session) run(ctx context.Context) {
 		if !ss.claimChannel(nc) {
 			continue
 		}
-		opened := s.clock.Now()
+		opened, done := s.clock.Now(), ss.c.use()
 		wg.Go(func() {
+			defer done()
 			defer ss.releaseChannel()
 			// Every session counts against its user's session limit
 			// and ends at its target's longest session (sessions.go).

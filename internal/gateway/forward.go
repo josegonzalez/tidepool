@@ -298,7 +298,7 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		refuseGlobal(req)
 		return
 	}
-	if ss.c.cut.Load() {
+	if ss.c.refusesNew() != "" {
 		refuseGlobal(req)
 		return
 	}
@@ -450,8 +450,8 @@ func (ss *session) serverForwards(ctx context.Context, t Target, wg *sync.WaitGr
 	}
 	wg.Go(func() {
 		for nc := range in {
-			if ss.c.cut.Load() {
-				_ = nc.Reject(ssh.Prohibited, cutRefused)
+			if why := ss.c.refusesNew(); why != "" {
+				_ = nc.Reject(ssh.Prohibited, why)
 				continue
 			}
 			typ := nc.ChannelType()
@@ -523,6 +523,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 		return
 	}
 	defer ss.forwards.Add(-1)
+	defer ss.c.use()()
 	dst, dstReqs, err := open()
 	if err != nil {
 		reason, msg := ssh.ConnectionFailed, "the other side refused the connection"

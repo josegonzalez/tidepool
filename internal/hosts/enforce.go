@@ -239,7 +239,7 @@ func (s *Service) OwnLogins(ctx context.Context, id string) (mode string, logins
 		if !ok || !c.sees(h) {
 			continue
 		}
-		if own := accessOf(c, h, p, made).Own; own != "" {
+		if own := accessOf(c, h, p, made, nil, s.clock.Now()).Own; own != "" {
 			if logins = append(logins, own); len(logins) == maxOwnLogins {
 				break
 			}

@@ -331,7 +331,7 @@ func TestHostAccountStoreFailures(t *testing.T) {
 	h.as("db-1", h.key, "ivy")
 	h.accounts.Wait()
 	agent := &fakeGuestAgent{}
-	g := NewGuestAccounts(GuestOptions{Store: failingSudo{HostGuests{h.svc}}, Agent: agent.do})
+	g := NewGuestAccounts(GuestOptions{Store: failingSudo{HostGuests{Service: h.svc}}, Agent: agent.do})
 	if _, err := h.st.DB().Exec(`UPDATE host_profile_versions SET spec = '{"login_mode": "both", "sudo": false}'`); err != nil {
 		t.Fatal(err)
 	}
@@ -346,11 +346,11 @@ func TestHostAccountStoreFailures(t *testing.T) {
 	if err := (ServerGuests{}).LoseSudo(h.ctx, vmID, h.ivy.ID); err != nil {
 		t.Error(err)
 	}
-	if acc, err := (HostGuests{h.svc}).GuestAccess(h.ctx, h.ivy.ID, "gone"); err != nil || acc != (GuestAccess{}) {
+	if acc, err := (HostGuests{Service: h.svc}).GuestAccess(h.ctx, h.ivy.ID, "gone"); err != nil || acc != (GuestAccess{}) {
 		t.Errorf("a host that is gone = %+v, %v", acc, err)
 	}
 	h.setUnreadable(true)
-	if _, err := (HostGuests{h.svc}).GuestAccess(h.ctx, h.ivy.ID, h.host.ID); err == nil {
+	if _, err := (HostGuests{Service: h.svc}).GuestAccess(h.ctx, h.ivy.ID, h.host.ID); err == nil {
 		t.Error("an unreadable user has an access")
 	}
 	h.setUnreadable(false)
