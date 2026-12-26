@@ -431,6 +431,7 @@ func TestAcceptReportedTx(t *testing.T) {
 		"List":      func() error { _, err := e.svc.List(e.ctx, pki.KindHost, "x"); return err }(),
 		"Decisions": func() error { _, err := e.svc.Decisions(e.ctx, "x"); return err }(),
 		"Attention": func() error { _, _, err := e.svc.Attention(e.ctx); return err }(),
+		"OfHost":    func() error { _, err := e.svc.OfHost(e.ctx, "x"); return err }(),
 		"Report":    e.svc.Report(e.ctx, x, []string{"ssh-ed25519 x"}),
 	} {
 		if err == nil {

@@ -147,7 +147,9 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Hosts: hosts.New(hosts.Options{Store: s.Store, Recorder: s.Recorder,
 			Config: func() *config.Config { return s.Config }, Clock: s.Clock, Keys: s.keys, Creator: s.hostCaller,
 			Tokens: enroll.New(enroll.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock})}), Quotas: s.Quotas, Terminal: true, Live: s.live,
-		Dotfiles: s.Dotfiles, Auth: s.auth, Secrets: s.Secrets})
+		Dotfiles: s.Dotfiles, Auth: s.auth, Secrets: s.Secrets,
+		Gateway:  func(string) (string, int, bool) { return "ssh.example.com", 2222, true },
+		AgentURL: func() string { return "https://agents.example.com:8443" }, CAPEM: func() []byte { return []byte("CA PEM\n") }})
 	if err != nil {
 		t.Fatal(err)
 	}

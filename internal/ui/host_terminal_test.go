@@ -65,7 +65,7 @@ func TestHostTerminalPage(t *testing.T) {
 	// The only login needs no choice.
 	w := s.send(http.MethodGet, page, nil, fromHosts...)
 	expectPage(t, w, http.StatusOK, "<title>deploy on db-1 terminal · Tidepool</title>", `data-socket="/api/hosts/`+id+`/terminal" data-login="deploy"`,
-		`db-1 <span class="muted">as deploy</span>`, `data-key="esc"`, "vendor/xterm", "terminal/terminal")
+		`<a href="/hosts/`+id+`">db-1</a> <span class="muted">as deploy</span>`, `data-key="esc"`, "vendor/xterm", "terminal/terminal")
 	lacks(t, w, "data-terminal-ask", "Use another login", "data-terminal-page hidden")
 	if got := w.Header().Get("Content-Security-Policy"); got != TerminalContentSecurityPolicy || !strings.Contains(got, "frame-ancestors 'none'") {
 		t.Errorf("CSP %q", got)

@@ -1,0 +1,65 @@
+{{/* Registering a host without an agent (hostforms.go, PRD §7.35.1, §14.7),
+     for admins. It recommends pasting the host key over accepting it on the
+     first connection. A key another machine has is registered only once
+     the page has said so. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/hosts">Hosts</a><span aria-hidden="true">/</span></nav>
+  <h1>Register a host</h1></div>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <section class="card" aria-label="Register a host">
+    {{- if .Profiles}}
+    <form method="post" action="/hosts/register">
+      <div class="form-row">
+        <label class="caption" for="name">Name</label>
+        <div class="field"><input id="name" type="text" name="name" value="{{.Name}}" maxlength="64" required spellcheck="false" autocapitalize="none" autocomplete="off"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="address">Address</label>
+        <div class="field">
+          <input id="address" type="text" name="address" value="{{.Address}}" maxlength="253" required spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="10.4.0.9 or db.corp.example">
+          <span class="muted small">Where the gateway reaches the host's sshd.</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="port">Port</label>
+        <div class="field"><input id="port" class="w-short" type="number" name="port" value="{{.Port}}" min="1" max="65535" inputmode="numeric" required></div>
+      </div>
+      {{template "host-profile-field" .}}
+      {{template "host-labels-field" .}}
+      <div class="form-row">
+        <label class="caption" for="host_key">SSH host key</label>
+        <div class="field">
+          <textarea id="host_key" class="mono" name="host_key" rows="3" spellcheck="false" autocapitalize="none" placeholder="ssh-ed25519 AAAA..." aria-describedby="host-key-hint">{{.HostKey}}</textarea>
+          <span id="host-key-hint" class="muted small">Recommended: paste <code>/etc/ssh/ssh_host_ed25519_key.pub</code> from the host, or its line from a <code>known_hosts</code> file you trust. Without it, the first connection is refused, and you have to check the key it showed and accept it.</span>
+        </div>
+      </div>
+      {{- with .Sharing}}
+      <div class="form-row" data-shared>
+        <span class="caption">Shared key</span>
+        <div class="field choices">
+          <span class="needs-hint">{{$.Page.With}} has or had this key too. One is a copy of the other, or someone is passing one off as the other. If you go on, whoever is root on one of the hosts can reach the other with the logins Tidepool grants on the first.</span>
+          <label class="choice"><input type="checkbox" name="sharing" value="{{.}}"><span>Register it with this key anyway</span></label>
+        </div>
+      </div>
+      {{- end}}
+      <div class="form-actions"><a class="btn" href="/hosts">Cancel</a><button class="btn btn-primary" type="submit">Register host</button></div>
+    </form>
+    {{- else}}
+    <div class="empty-state" data-empty="profiles">
+      <p class="empty-title">No host profile</p>
+      <p class="muted">Make one with <code>tidepool host-profiles create</code> first.</p>
+    </div>
+    {{- end}}
+  </section>
+</div>
+{{- end}}
+{{- end}}

@@ -116,9 +116,17 @@ type Options struct {
 	// needs attention page lists with Accept and Dismiss (§7.11.7);
 	// without it the page lists none.
 	HostKeys *hostkeys.Service
-	// Hosts are the registered hosts, which the needs attention page can
-	// deregister; without it, it can't.
+	// Hosts are the registered hosts: the hosts pages (§14.7), which also
+	// need HostKeys, Permissions, Gateway, AgentURL and CAPEM, and the needs
+	// attention page, which can deregister them.
 	Hosts *hosts.Service
+	// Gateway returns where users reach the SSH gateway, for a request to
+	// the host (gatewayapi.Address), and false when that isn't known.
+	Gateway func(requestHost string) (host string, port int, ok bool)
+	// AgentURL is the URL hosts' agents enroll at, and CAPEM the TLS CA's
+	// certificates they trust, which a new join token is shown with.
+	AgentURL func() string
+	CAPEM    func() []byte
 	// Keys is the key rotation the keys page shows (§8.7.4). Without it,
 	// the page isn't mounted.
 	Keys Keys
@@ -184,6 +192,9 @@ type UI struct {
 	quotas    *quotas.Service
 	hostKeys  *hostkeys.Service
 	hosts     *hosts.Service
+	gateway   func(requestHost string) (string, int, bool)
+	agentURL  func() string
+	caPEM     func() []byte
 	keys      Keys
 	sessions  *recording.Service
 	search    *search.Index
@@ -219,7 +230,7 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
 		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys, hosts: o.Hosts,
 		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, dotfiles: o.Dotfiles, offboard: o.Offboard, live: o.Live, previews: o.Previews,
-		jobs: o.Jobs}
+		jobs: o.Jobs, gateway: o.Gateway, agentURL: o.AgentURL, caPEM: o.CAPEM}
 	if o.Templates != nil {
 		u.homeCreds = o.HomeCredentials
 	}
@@ -348,6 +359,9 @@ func (u *UI) Mount(r chi.Router) {
 		}
 		if u.hosts != nil && u.terminal {
 			r.Get(hostsPage+"/{id}/terminal", u.hostTerminalPage)
+		}
+		if u.hostPages() {
+			u.mountHosts(r)
 		}
 		if u.vms != nil {
 			r.Get(serversPage, u.serversList)

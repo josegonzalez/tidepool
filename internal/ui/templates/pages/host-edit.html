@@ -1,0 +1,70 @@
+{{/* Editing a host (hostforms.go, PRD §14.7): its labels, for admins and
+     whoever may enroll it, and for admins its profile, what certificates
+     for it name, and an agentless host's address. Each form also sends what
+     the page showed, so that only what was changed on it is saved. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/hosts.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/hosts">Hosts</a><span aria-hidden="true">/</span><a href="{{.Href}}">{{.Name}}</a><span aria-hidden="true">/</span></nav>
+  <h1 class="host-name">Edit {{.Name}}</h1></div>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  <section class="card" aria-labelledby="edit-labels-heading">
+    <div class="card-head"><h2 id="edit-labels-heading">Labels</h2></div>
+    <form method="post" action="{{.Href}}/labels">
+      <input type="hidden" name="was_labels" value="{{.WasLabels}}">
+      {{template "host-labels-field" .}}
+      {{- if .Reported}}
+      <div class="form-row">
+        <span class="caption">Reported</span>
+        <div class="field"><span class="host-labels">{{range .Reported}}{{template "host-label" .}}{{end}}</span><span class="muted small">By the host itself or discovery, so they can't be changed here.</span></div>
+      </div>
+      {{- end}}
+      <p class="host-note muted small">Labels decide who can see and reach the host. Open connections end when their user loses the login.</p>
+      <div class="form-actions"><a class="btn" href="{{.Href}}">Cancel</a><button id="save-labels" class="btn btn-primary" type="submit">Save labels</button></div>
+    </form>
+  </section>
+  {{- if .Admin}}
+  <section class="card" aria-labelledby="edit-settings-heading">
+    <div class="card-head"><h2 id="edit-settings-heading">Settings</h2></div>
+    <form method="post" action="{{.Href}}/settings">
+      <input type="hidden" name="was_profile" value="{{.WasProfile}}">
+      <input type="hidden" name="was_certificate_names" value="{{.WasNames}}">
+      {{template "host-profile-field" .}}
+      <div class="form-row">
+        <label class="caption" for="certificate_names">Certificates name</label>
+        <div class="field">
+          <select id="certificate_names" name="certificate_names">
+            {{- range .CertNames}}
+            <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+            {{- end}}
+          </select>
+          <span class="muted small">{{if .Agentless}}With "This host only", its sshd needs the two lines its page shows, or it refuses every login.{{else}}Its agent has its sshd take only this host's own when it can, whatever is chosen here.{{end}}</span>
+        </div>
+      </div>
+      {{- if .Agentless}}
+      <input type="hidden" name="was_address" value="{{.WasAddress}}">
+      <input type="hidden" name="was_port" value="{{.WasPort}}">
+      <div class="form-row">
+        <label class="caption" for="address">Address</label>
+        <div class="field"><input id="address" type="text" name="address" value="{{.Address}}" maxlength="253" required spellcheck="false" autocapitalize="none" autocomplete="off"></div>
+      </div>
+      <div class="form-row">
+        <label class="caption" for="port">Port</label>
+        <div class="field"><input id="port" class="w-short" type="number" name="port" value="{{.Port}}" min="1" max="65535" inputmode="numeric" required></div>
+      </div>
+      {{- end}}
+      <div class="form-actions"><a class="btn" href="{{.Href}}">Cancel</a><button id="save-settings" class="btn btn-primary" type="submit">Save settings</button></div>
+    </form>
+  </section>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}

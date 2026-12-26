@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/events"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -673,7 +674,7 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 	if info, err := u.providers.Get(r.Context(), v.ProviderID); err == nil {
 		d.VM.Provider = info.Name
 	}
-	if d.Sessions, err = u.recentSessions(r, v.ID); err != nil {
+	if d.Sessions, err = u.recentSessions(r, pki.KindVM, v.ID); err != nil {
 		u.serversFailed(w, r, err)
 		return
 	}

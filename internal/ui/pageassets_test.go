@@ -29,6 +29,7 @@ var sheetOrder = []string{
 	"pages/templates.css",
 	"pages/admin.css",
 	"pages/servers.css",
+	"pages/hosts.css",
 	"pages/sessions.css",
 	"jobs/jobs.css",
 	"terminal/terminal.css",

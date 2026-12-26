@@ -10,8 +10,12 @@ document.addEventListener("alpine:init", () => {
     copied: false,
 
     // The value is shown once: take it off the page as the page is left,
-    // so the back-forward cache can't show it again.
+    // so the back-forward cache can't show it again. One that isn't secret,
+    // marked data-keep, stays.
     init() {
+      if (this.$el.hasAttribute("data-keep")) {
+        return;
+      }
       window.addEventListener("pagehide", () => this.$el.remove(), { once: true });
     },
 

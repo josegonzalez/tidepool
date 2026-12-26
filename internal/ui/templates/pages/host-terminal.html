@@ -18,6 +18,7 @@
   <div class="empty-state" data-empty="terminal">
     <h1 class="empty-title">No terminal on {{.Name}}</h1>
     <p class="muted">{{.Refused}}</p>
+    <p><a href="{{.HostHref}}">Back to the host</a></p>
   </div>
 </section>
 {{- else if .Login}}
@@ -25,7 +26,7 @@
 <section class="card" data-terminal-ask>
   <div class="card-head"><h1 class="terminal-title">Connect to {{.Name}}?</h1></div>
   <div class="card-body">
-    <p>This opens a terminal on the host <strong>{{.Name}}</strong> as <strong class="mono">{{.Login}}</strong>.</p>
+    <p>This opens a terminal on the host <strong><a href="{{.HostHref}}">{{.Name}}</a></strong> as <strong class="mono">{{.Login}}</strong>.</p>
     <p class="terminal-logins"><button id="terminal-connect" class="btn btn-primary" type="button" data-terminal-connect>Connect</button>{{if .Choice}} <a class="terminal-other" href="{{.Href}}">Use another login</a>{{end}}</p>
     <noscript><p class="muted">The terminal needs JavaScript.</p></noscript>
   </div>
@@ -33,7 +34,7 @@
 {{- end}}
 <div class="terminal-page" data-terminal-page{{if .Ask}} hidden{{end}}>
   <div class="terminal-head">
-    <h1 class="terminal-title">{{.Name}} <span class="muted">as {{.Login}}</span></h1>
+    <h1 class="terminal-title"><a href="{{.HostHref}}">{{.Name}}</a> <span class="muted">as {{.Login}}</span></h1>
     {{if .Choice}}<a class="small terminal-other" href="{{.Href}}">Use another login</a>{{end}}
     <span class="grow"></span>
     <span class="muted small terminal-state" data-terminal-state>Connecting…</span>

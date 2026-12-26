@@ -522,7 +522,7 @@ func (u *UI) mountNeeds(r chi.Router) {
 			return err
 		}))
 		r.Post(adminNeedsPage+"/host-keys/{vm}/{key}/dismiss", u.needsAction("dismissed", func(r *http.Request) error {
-			_, err := u.hostKeys.Dismiss(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"))
+			_, err := u.hostKeys.DismissShown(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"), r.PostForm["fingerprint"])
 			return err
 		}))
 		r.Post(adminNeedsPage+"/hosts/{host}/host-keys/{key}/accept", u.needsAction("accepted", func(r *http.Request) error {
@@ -531,7 +531,7 @@ func (u *UI) mountNeeds(r chi.Router) {
 			return err
 		}))
 		r.Post(adminNeedsPage+"/hosts/{host}/host-keys/{key}/dismiss", u.needsAction("dismissed", func(r *http.Request) error {
-			_, err := u.hostKeys.Dismiss(r.Context(), pki.KindHost, chi.URLParam(r, "host"), chi.URLParam(r, "key"))
+			_, err := u.hostKeys.DismissShown(r.Context(), pki.KindHost, chi.URLParam(r, "host"), chi.URLParam(r, "key"), r.PostForm["fingerprint"])
 			return err
 		}))
 	}
