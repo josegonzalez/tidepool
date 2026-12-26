@@ -111,7 +111,7 @@ func (f *ownerFake) probe(c OwnerCommand, out io.Writer) error {
 			return errors.New("exit status 1")
 		}
 		return os.Rename(f.m.Path(paths[0]), f.m.Path(paths[1]))
-	case `test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`:
+	case `test -f "$1" && test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`:
 		b, rerr := os.ReadFile(f.m.Path(paths[0]))
 		if rerr != nil || len(b) > 65536 {
 			return errors.New("exit status 1")

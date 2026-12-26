@@ -87,11 +87,16 @@ func (a *Agent) secretsRefresh(ctx context.Context, run int64) ([]byte, tunnel.D
 	defer cancel()
 	detail, err := a.refreshSecrets(ctx)
 	if err != nil && errors.Is(context.Cause(ctx), errStopping) {
-		err = errStopping
+		detail, err = "", errStopping
 	}
 	status := gen.BootstrapStatusSucceeded
 	if err != nil {
-		status, detail = gen.BootstrapStatusFailed, "the secrets weren't refreshed: "+strings.ReplaceAll(err.Error(), "\n", " ")
+		status = gen.BootstrapStatusFailed
+		if why := strings.ReplaceAll(err.Error(), "\n", " "); detail == "" {
+			detail = "the secrets weren't refreshed: " + why
+		} else {
+			detail = why + "\n" + detail
+		}
 	}
 	// Nothing in it is a value, but what a store or a command said is
 	// masked as a dotfiles run's is, the new values among the secrets.

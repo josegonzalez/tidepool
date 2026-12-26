@@ -302,7 +302,15 @@ func TestSecretFilesRecordFaults(t *testing.T) {
 	h.p.Secrets = nil
 	remove := o.remove
 	o.remove = nil
-	h.has(h.refresh(), "not removed .a: the agent can't remove files from the home")
+	unremoved := func() string {
+		t.Helper()
+		out, err := h.fetchSecrets(t.Context(), h.p, true)
+		if err == nil {
+			t.Error("a refresh that couldn't remove files succeeded")
+		}
+		return out
+	}
+	h.has(unremoved(), "not removed .a: the agent can't remove files from the home")
 	h.recorded(".a")
 	// The record can't be replaced.
 	name := filepath.Join(o.stateDir, secretFilesName)
@@ -328,7 +336,7 @@ func TestSecretFilesRecordFaults(t *testing.T) {
 	if err := errors.Join(os.RemoveAll(name+".new"), os.Remove(key), os.Mkdir(key, 0o700)); err != nil {
 		t.Fatal(err)
 	}
-	if out := h.refresh(); !strings.Contains(out, "\nnot removed .a: ") || h.read(".a") != secretValue {
+	if out := unremoved(); !strings.Contains(out, "\nnot removed .a: ") || h.read(".a") != secretValue {
 		t.Errorf("without a key: %q", out)
 	}
 	h.recorded(".a")

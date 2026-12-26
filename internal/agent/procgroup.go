@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"syscall"
 	"time"
@@ -48,7 +47,14 @@ func askFirst(cmd *exec.Cmd, wait time.Duration) {
 // errStays is a command that hasn't ended long after its context did: it
 // was killed and can't be collected, as when another process of the
 // owner's traces it. It runs nothing any more.
-var errStays = errors.New("the process was killed and doesn't end")
+var errStays = errors.New("the process was killed and can't be collected; another process may be tracing it")
+
+// staysError is errStays with why the command was killed, and what else
+// it counts as, which its message leaves out.
+type staysError struct{ also []error }
+
+func (e *staysError) Error() string   { return errStays.Error() }
+func (e *staysError) Unwrap() []error { return append([]error{errStays}, e.also...) }
 
 // runWithin runs a command, the Run or Wait of a Cmd whose Cancel ends it
 // with ctx, and returns errStays when it hasn't ended wait after ctx did:
@@ -69,7 +75,7 @@ func runWithin(ctx context.Context, run func() error, wait time.Duration) error 
 	case err := <-ended:
 		return err
 	case <-late.C:
-		return fmt.Errorf("%w: %w", errStays, ctx.Err())
+		return &staysError{also: []error{ctx.Err()}}
 	}
 }
 

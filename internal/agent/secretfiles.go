@@ -272,6 +272,8 @@ func (o *ownerSteps) warn(msg string, err error) {
 type prunedFiles struct {
 	removed []string
 	notes   []string
+	// err is why none could be removed.
+	err error
 }
 
 // pruneSecretFiles removes the files the secrets step wrote for refs
@@ -315,6 +317,7 @@ func (o *ownerSteps) pruneSecretFiles(ctx context.Context, p gen.AgentBootstrap,
 			res, err = o.removeFiles(ctx, a, req)
 		}
 		if err != nil {
+			out.err = err
 			for _, f := range perPath(req.Files) {
 				left(f.Path, strings.ReplaceAll(err.Error(), "\n", " "))
 			}

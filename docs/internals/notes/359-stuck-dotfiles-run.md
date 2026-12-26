@@ -8,9 +8,15 @@ A run of the owner's dotfiles has 10 minutes, one runs at a time, and an upgrade
 
 The agent waits for a command for up to 30 seconds after its time was up, or after a stop ended it, and then goes on without it. The run fails or ends as any other that ran out of time, the next one may start, and an upgrade may go on. The bootstrap's `dotfiles` step waits for a run the owner asked for only within its own 10 minutes; its home then keeps waiting for the dotfiles.
 
+A refresh of the secrets that can't remove the files of refs no longer set, as when that process was left, now fails and names them. It succeeded before, with the files listed as not removed. The new values are in place all the same. At a start the step still succeeds, so that a file that can't be removed doesn't keep the server down. A single file the remover looked at and left, as one that changed since, doesn't fail a refresh, as before.
+
+Reading the secret files for masking has 20 seconds instead of a minute, leaves out what isn't a regular file, and holds nothing else up meanwhile.
+
+The agent logs a warning for each process of the owner's it goes on without.
+
 The next restore or push now starts 30 seconds after the agent gave a sync worker up, also when that worker is still there. This changes what #321 did.
 
-§7.9.5 and §7.20.1 are updated.
+§7.9.5, §7.19.2 and §7.20.1 are updated.
 
 These are the agent's waits for a process, and the most each takes once the process was killed:
 
@@ -19,7 +25,8 @@ These are the agent's waits for a process, and the most each takes once the proc
 | Dotfiles, install command and setup script of the owner | owner | 10 minutes a run | 30 seconds |
 | Clone of the server's repository | owner | 15 minutes | 30 seconds |
 | Devcontainer build and start | owner | 30 minutes | 30 seconds |
-| Reading a container the owner started, reading secret files for masking, removing a failed clone | owner | a minute or less | 30 seconds |
+| Reading a container the owner started, removing a failed clone | owner | a minute | 30 seconds |
+| Reading secret files for masking | owner | 20 seconds | 30 seconds |
 | `home-write`: home files, secret files and their removal | owner | the step's, the refresh's or a minute | 30 seconds (#277) |
 | Sync worker: restore and push | owner | the step's, or 10 minutes for a final push; none for a push of the interval | 1 second, and 30 before the next worker |
 | Sync worker that answered, but doesn't exit | owner | 5 seconds | 30 seconds |
@@ -34,6 +41,8 @@ The agent waits at most 5 seconds for the `sshd` processes a revocation ends, an
 ## Why
 
 The owner's own command can let another process of theirs trace it. Killed then, it can't be collected until the tracer is gone. Tried with a real process, the run stayed under way and held off an upgrade for as long as it was traced, and an upgrade may be what brings a security fix to the server. A killed process runs nothing any more, so going on without it is safe.
+
+A named pipe in a secret file's place held up its reader until the time limit, and a traced reader for as long as it was traced. The lock on what is masked was held meanwhile, which refreshes, removals and dotfiles runs need. The read's limit comes on top of the refresh's own 2 minutes, and all of it must end before the control server takes the refresh for lost after 4.
 
 The same reason holds for a sync worker: with one that was never collected, no push would have started again, so a terminate that needs one would only have worked as a forced one.
 

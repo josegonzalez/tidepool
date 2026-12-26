@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/homeseed"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -275,8 +277,19 @@ func New(o Options) (*Agent, error) {
 	if a.boot.steps.owner.run == nil {
 		a.boot.steps.owner.run = execOwner(o.StateDir)
 	}
+	run, write, remove := a.boot.steps.owner.run, seeder.write, execRemover(o.Executable)
+	a.boot.steps.owner.run = func(ctx context.Context, acct gen.AgentAccount, c OwnerCommand, out io.Writer) error {
+		return a.warnStays(run(ctx, acct, c, out))
+	}
+	seeder.write = func(ctx context.Context, acct gen.AgentAccount, home string, dryRun bool, allow map[string]bool, r io.Reader) (homeseed.Result, error) {
+		res, err := write(ctx, acct, home, dryRun, allow, r)
+		return res, a.warnStays(err)
+	}
+	a.boot.steps.owner.remove = func(ctx context.Context, acct gen.AgentAccount, home string, req homeseed.RemoveRequest) ([]homeseed.Removal, error) {
+		res, err := remove(ctx, acct, home, req)
+		return res, a.warnStays(err)
+	}
 	seeder.held, seeder.wrote = a.boot.steps.owner.setSeedSecretFiles, a.boot.steps.owner.seedWrote
-	a.boot.steps.owner.remove = execRemover(o.Executable)
 	a.probe = &probe{sys: o.System, now: a.clock.Now}
 	a.keys = &hostKeyReporter{sys: o.System, out: a.out}
 	a.boot.sshdDone = a.keys.report
@@ -332,6 +345,15 @@ func (a *Agent) checkStateDir() error {
 	a.log.Warn("agent: the state directory was open to other users; made it private", slog.String("dir", a.dir),
 		slog.String("was", fi.Mode().Perm().String()))
 	return nil
+}
+
+// warnStays logs a process of the owner's that was left, as it can't be
+// collected (errStays), and returns err.
+func (a *Agent) warnStays(err error) error {
+	if errors.Is(err, errStays) {
+		a.log.Warn("agent: went on without a process of the owner's", slog.String("error", err.Error()))
+	}
+	return err
 }
 
 // removeOutputs removes the command output files an earlier agent left

@@ -50,6 +50,10 @@ const (
 	devcontainerTimeout = 30 * time.Minute
 	// cleanTimeout bounds removing what a failed clone left.
 	cleanTimeout = time.Minute
+	// readSecretsTimeout bounds reading what the secret files hold. It
+	// comes on top of a refresh's own limit, which must end before the
+	// control server takes it for lost.
+	readSecretsTimeout = 20 * time.Second
 	// maxDotfiles bounds GET /agent/dotfiles's answer: a 64 KiB script,
 	// more once escaped.
 	maxDotfiles = 1 << 20
@@ -276,40 +280,50 @@ func (o *ownerSteps) secretFilesState(a gen.AgentAccount) secretFilesState {
 // step and the home seed wrote, or, for those an agent that started
 // since didn't write, what the files hold now, read as the account.
 func (o *ownerSteps) secretFiles(a gen.AgentAccount) []string {
-	o.fileMu.Lock()
-	defer o.fileMu.Unlock()
-	if o.files == nil || o.filesUID != a.Uid {
-		o.files, o.filesUID = map[string][]string{}, a.Uid
-	}
-	var st *secretFilesState
 	out := []string{}
 	for _, from := range []string{fromSecrets, fromSeed} {
-		values, ok := o.files[from]
-		if !ok {
-			if st == nil {
-				read := o.secretFilesState(a)
-				st = &read
+		// held is what is kept of the step's files, with fileMu held.
+		held := func() ([]string, bool) {
+			if o.files == nil || o.filesUID != a.Uid {
+				o.files, o.filesUID = map[string][]string{}, a.Uid
 			}
-			values = o.readSecretFiles(a, *st.of(from))
-			o.files[from] = values
+			values, ok := o.files[from]
+			return values, ok
+		}
+		o.fileMu.Lock()
+		values, ok := held()
+		if !ok {
+			st := o.secretFilesState(a)
+			// Without the lock: the owner's files are read by a process of
+			// theirs, which they can hold up.
+			o.fileMu.Unlock()
+			read := o.readSecretFiles(a, *st.of(from))
+			o.fileMu.Lock()
+			// What a step wrote meanwhile is newer.
+			if values, ok = held(); !ok {
+				values = read
+				o.files[from] = values
+			}
 		}
 		out = append(out, values...)
+		o.fileMu.Unlock()
 	}
 	return out
 }
 
-// readSecretFiles reads the files as the account, and returns what
-// those that are text worth masking hold.
+// readSecretFiles reads the files as the account, within
+// readSecretsTimeout, and returns what those that are text worth masking
+// hold.
 func (o *ownerSteps) readSecretFiles(a gen.AgentAccount, paths []string) []string {
 	values := []string{}
 	if o.run == nil || len(paths) == 0 {
 		return values
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cleanTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), readSecretsTimeout)
 	defer cancel()
 	for _, p := range paths {
 		var out bytes.Buffer
-		err := o.run(ctx, a, OwnerCommand{Dir: "/", Name: "/bin/sh", Args: []string{"-c", `test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`, "sh", p},
+		err := o.run(ctx, a, OwnerCommand{Dir: "/", Name: "/bin/sh", Args: []string{"-c", `test -f "$1" && test "$(wc -c < "$1")" -le 65536 && cat -- "$1"`, "sh", p},
 			Env: []string{"PATH=" + ownerPath}, Groups: o.groups(a.Login)}, &out)
 		if err == nil && maskable(out.Bytes()) {
 			values = append(values, out.String())
