@@ -157,7 +157,7 @@ func (l loginShell) ensure(ctx context.Context, login string) error {
 	if p, err := l.sys.LookPath("usermod"); err == nil {
 		out := newTail(maxStepOutput)
 		if err := l.sys.Run(ctx, out, p, "-s", directsession.ShellPath, login); err != nil {
-			return fmt.Errorf("usermod failed: %w: %s", err, out.String())
+			return &outputError{err: fmt.Errorf("usermod failed: %w", err), output: out.String()}
 		}
 		return nil
 	}

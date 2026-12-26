@@ -101,6 +101,7 @@ func (s steps) removeCredentials() { _ = os.RemoveAll(s.credentialsDir()) }
 // is a permanentError. The values are never logged.
 func (s steps) writeCredentials(nh *gen.AgentNetworkHome, all bool) (string, error) {
 	s.removeCredentials()
+	s.owner.rememberCredentials(nh)
 	var missing []string
 	for _, name := range nh.Credentials {
 		if _, ok := nh.CredentialValues[name]; !ok {
@@ -366,34 +367,37 @@ func (s steps) localHome(ctx context.Context, a gen.AgentAccount, nh *gen.AgentN
 
 // networkUnmount runs the template's unmount script, with the owner's
 // credentials that are set, when the home is a mount point and there is
-// one. The credentials are removed whatever happens.
-func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (string, error) {
+// one. The credentials are removed whatever happens. The script may print a
+// secret of the home, so the account's secret files are read before it runs:
+// unread is why one couldn't be.
+func (s steps) networkUnmount(ctx context.Context, a gen.AgentAccount, nh *gen.AgentNetworkHome, serverID string) (said stepSaid, unread, err error) {
 	defer s.removeCredentials()
 	if err := checkNetworkHome(a, nh); err != nil {
-		return "", err
+		return stepSaid{}, unread, err
 	}
 	ok, err := s.mounted(nh.Home)
 	switch {
 	case err != nil:
-		return "", err
+		return stepSaid{}, unread, err
 	case !ok:
-		return "nothing is mounted at " + nh.Home, nil
+		return stepSaid{own: "nothing is mounted at " + nh.Home}, nil, nil
 	case strings.TrimSpace(nh.UnmountScript) == "":
-		return "the template has no unmount script", nil
+		return stepSaid{own: "the template has no unmount script"}, nil, nil
 	}
+	_, unread = s.owner.maskValuesWithin(ctx, readSecretTimeout, a)
 	credDir, err := s.writeCredentials(nh, false)
 	if err != nil {
-		return "", err
+		return stepSaid{}, unread, err
 	}
 	out, err := s.runScript(ctx, unmountScriptName, "unmount script", nh.UnmountScript,
 		networkEnv(a, nh.Home, serverID, filepath.Join(s.stateDir, homeNewName), credDir))
 	if err != nil {
-		return "", err
+		return stepSaid{}, unread, err
 	}
 	if out == "" {
-		out = "ran the unmount script"
+		return stepSaid{own: "ran the unmount script"}, unread, nil
 	}
-	return out, nil
+	return stepSaid{printed: out}, unread, nil
 }
 
 // homeState is what the agent knows of its server's network home: the
@@ -517,13 +521,21 @@ const umountTimeout = 30 * time.Second
 // mounted at home, as a script killed by its time limit may, when
 // nothing was mounted there before the step began, so neither the next
 // attempt nor the temporary home takes a mount the script never
-// checked.
-func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
+// checked. The script may have printed a secret of that home, so the
+// account's secret files are read first: the error is why one couldn't be,
+// as when the script unmounted the home itself.
+func (b *booter) unmountFailed(ctx context.Context, a gen.AgentAccount, home string, before bool) error {
 	if before {
-		return
+		return nil
 	}
 	if ok, err := b.steps.mounted(home); err != nil || !ok {
-		return
+		_, unread := b.steps.owner.knownValues(a)
+		return unread
+	}
+	_, unread := b.steps.owner.maskValuesWithin(ctx, readSecretTimeout, a)
+	if unread == nil {
+		// A mount that went away as they were read makes them look gone.
+		_, unread = b.steps.owner.knownValues(a)
 	}
 	umount, err := b.steps.sys.LookPath("umount")
 	if err == nil {
@@ -535,9 +547,10 @@ func (b *booter) unmountFailed(ctx context.Context, home string, before bool) {
 	}
 	if err != nil {
 		b.log.Warn("agent: unmounting what a failed mount script left failed", slog.String("home", home), slog.String("error", err.Error()))
-		return
+		return unread
 	}
 	b.log.Warn("agent: unmounted what a failed mount script left", slog.String("home", home))
+	return unread
 }
 
 // localHome makes the temporary home of a network home that couldn't be
@@ -597,17 +610,38 @@ func (b *booter) recordHome(mode string, isNew bool) {
 // that is mounted, nor over a temporary home, which only a start
 // replaces.
 func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
-	nh := p.NetworkHome
-	if p.Bootstrap || nh == nil {
+	if p.Bootstrap || p.NetworkHome == nil {
 		return
 	}
+	mode, said, unread := b.remount(ctx, p)
+	if mode == "" {
+		return
+	}
+	// Masked before it is cut, as a step's line is, and without the home's
+	// lock, as it may read the owner's files.
+	m := b.masker(p.Account, unread).withCredentials()
+	if ok, err := b.steps.mounted(p.NetworkHome.Home); m.unread == nil && mode == gen.AgentHomeMessageHomeNetwork && (err != nil || !ok) {
+		// An unmount came first, and took its files along.
+		_, m.unread = b.steps.owner.knownValues(p.Account)
+	}
+	detail := m.said(remountName, said)
+	b.out.sendRaw(tunnel.MessageHome, fit(tunnel.MaxHomeBody, "", keepEnd(strings.TrimSpace(detail), maxStepOutput), func(d string) any {
+		return gen.AgentHomeMessage{Home: mode, Detail: &d}
+	}))
+}
+
+// remount is the attempt of remountHome: the home the server has now, "" when
+// nothing was done, what is said of it, and why not every secret file in it
+// was read (unmountFailed).
+func (b *booter) remount(ctx context.Context, p gen.AgentBootstrap) (mode gen.AgentHomeMessageHome, out stepSaid, unread error) {
+	nh := p.NetworkHome
 	h := b.home()
 	if h.op.lock(ctx) != nil {
-		return
+		return "", out, nil
 	}
 	defer h.op.unlock()
 	if b.steps.sameBoot(b.log) || h.currentMode() == string(gen.AgentNetworkHomeModeLocal) {
-		return
+		return "", stepSaid{}, nil
 	}
 	if ok, err := b.steps.mounted(nh.Home); err != nil || ok {
 		if err != nil {
@@ -615,51 +649,55 @@ func (b *booter) remountHome(ctx context.Context, p gen.AgentBootstrap) {
 		} else {
 			b.steps.recordBoot()
 		}
-		return
+		return "", stepSaid{}, nil
 	}
 	b.log.Warn("agent: the network home isn't mounted; mounting it again", slog.String("home", nh.Home))
+	b.dropLeftOut(remountName)
 	_, _, id := h.get()
 	mctx, cancel := context.WithTimeout(ctx, stepTimeout)
-	out, isNew, err := b.steps.networkMount(mctx, p.Account, nh, id)
+	said, isNew, err := b.steps.networkMount(mctx, p.Account, nh, id)
 	cancel()
 	if ctx.Err() != nil {
-		return
+		return "", stepSaid{}, nil
 	}
-	mode, detail := gen.AgentHomeMessageHomeNetwork, out.String()
+	mode, out = gen.AgentHomeMessageHomeNetwork, said
 	if err != nil {
-		b.unmountFailed(ctx, nh.Home, false)
+		unread = b.unmountFailed(ctx, p.Account, nh.Home, false)
 		msg, output := details(err)
 		b.log.Warn("agent: mounting the network home again failed", slog.String("error", msg))
-		mode, detail = gen.AgentHomeMessageHomeUnmounted, msg+"\n"+output
+		mode, out = gen.AgentHomeMessageHomeUnmounted, stepSaid{own: msg, printed: output}
 		if nh.Unreachable == gen.AgentNetworkHomeUnreachableLocal {
 			lout, lnew, mounted, lerr := b.steps.localHome(ctx, p.Account, nh)
 			switch {
 			case lerr != nil:
-				detail = msg + "; making a temporary home failed too: " + lerr.Error() + "\n" + output
+				out.own = msg + "; making a temporary home failed too: " + lerr.Error()
 			case mounted:
-				mode, detail, isNew = gen.AgentHomeMessageHomeNetwork, lout, false
+				mode, out, isNew = gen.AgentHomeMessageHomeNetwork, stepSaid{own: lout}, false
 			default:
-				mode, detail, isNew = gen.AgentHomeMessageHomeLocal, lout+"\n"+msg+"\n"+output, lnew
+				mode, isNew = gen.AgentHomeMessageHomeLocal, lnew
+				out.own = lout + "\n" + msg
 			}
 		}
 	}
 	b.recordHome(string(mode), isNew)
 	b.steps.recordBoot()
-	b.out.sendRaw(tunnel.MessageHome, fit(tunnel.MaxHomeBody, "", keepEnd(strings.TrimSpace(detail), maxStepOutput), func(d string) any {
-		return gen.AgentHomeMessage{Home: mode, Detail: &d}
-	}))
+	return mode, out, unread
 }
 
 // unmountStream serves an unmount stream (§7.9.6): it answers, reads the
 // request, with the account and network home to unmount, runs the
 // network home's unmount script within the control server's limit, and
-// writes the result. The request's credentials are never logged, and
-// are removed from the disk once the script ran.
+// writes the result, masked as a bootstrap step's line is. The request's
+// credentials are never logged, and are removed from the disk once the
+// script ran.
 func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 	if err := s.Accept(); err != nil {
 		return
 	}
-	var r tunnel.UnmountResult
+	var out stepSaid
+	// unread is why a secret file in the home couldn't be read while the
+	// home was there.
+	var unread error
 	acct, nh, err := unmountRequest(s)
 	if err == nil {
 		// The limit starts before the wait for a mount under way, as the
@@ -668,29 +706,33 @@ func (a *Agent) unmountStream(ctx context.Context, s *tunnel.Stream) {
 		// What writes into the home, and holds it mounted, ends first,
 		// and nothing of it starts meanwhile.
 		unmounted := a.beginFinalPush(uctx)
-		var out string
 		if err = a.homes.op.lock(uctx); err == nil {
 			// The certificate's, as an agent without a plan has none kept.
 			id := ""
 			if ident := a.seedID.Load(); ident != nil {
 				id = serverID(*ident)
 			}
-			out, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
+			a.boot.dropLeftOut(unmountName)
+			out, unread, err = a.boot.steps.networkUnmount(uctx, acct, nh, id)
 			a.homes.op.unlock()
 		} else {
 			err = errMountUnderWay(err)
 		}
 		cancel()
 		unmounted(err)
-		r = tunnel.UnmountResult{OK: err == nil, Output: keepEnd(out, maxStepOutput)}
 	}
+	r := tunnel.UnmountResult{OK: err == nil}
+	// The files were read before the script ran, if it did.
+	m := a.boot.knownMasker(acct, unread).withCredentials()
 	if err != nil {
 		msg, output := details(err)
-		r = tunnel.UnmountResult{Error: keepStart(msg, maxReportedError), Output: keepEnd(output, maxStepOutput)}
+		msg, out = m.own(msg), stepSaid{printed: output}
+		r.Error = keepStart(msg, maxReportedError)
 		a.log.Warn("agent: unmounting the network home failed", slog.String("error", msg))
 	} else {
 		a.log.Info("agent: unmounted the network home")
 	}
+	r.Output = keepEnd(m.said(unmountName, out), maxStepOutput)
 	_ = tunnel.WriteUnmountResult(s, r)
 }
 

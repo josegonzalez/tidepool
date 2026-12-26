@@ -129,7 +129,7 @@ func TestLoginShellFailures(t *testing.T) {
 	t.Parallel()
 	l, m := newLoginShell(t)
 	m.Fail("usermod", errors.New("exit status 1"), "locked")
-	if err := l.ensure(t.Context(), "ada"); err == nil || !strings.Contains(err.Error(), "locked") {
+	if err := l.ensure(t.Context(), "ada"); err == nil || detail(err) != "usermod failed: exit status 1\nlocked" || strings.Contains(err.Error(), "locked") {
 		t.Errorf("usermod = %v", err)
 	}
 	// A shell file naming something unsafe isn't taken.

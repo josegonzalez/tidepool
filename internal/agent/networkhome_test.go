@@ -284,12 +284,12 @@ func TestNetworkUnmount(t *testing.T) {
 	s, m := newSteps(t)
 	runs := fakeScripts(t, m, false, false)
 	nh := testNetworkHome("")
-	if out, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err != nil || out != "nothing is mounted at /home/ada" {
+	if out, _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err != nil || out.String() != "nothing is mounted at /home/ada" {
 		t.Errorf("unmounted = %q, %v", out, err)
 	}
 	m.Write(mountInfo, homeMountInfo)
-	out, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1")
-	if err != nil || out != "unmounted /home/ada\n" {
+	out, _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1")
+	if err != nil || out.String() != "unmounted /home/ada\n" {
 		t.Errorf("unmount = %q, %v", out, err)
 	}
 	if r := runs(); len(r) != 1 || r[0].script != "#!/bin/sh\numount it\n" || r[0].env["TIDEPOOL_SERVER_ID"] != "vm1" ||
@@ -303,29 +303,29 @@ func TestNetworkUnmount(t *testing.T) {
 	m.Write(mountInfo, homeMountInfo)
 	lacking := testNetworkHome("")
 	lacking.CredentialValues = nil
-	if _, err := s.networkUnmount(t.Context(), ada(false), lacking, "vm1"); err != nil {
+	if _, _, err := s.networkUnmount(t.Context(), ada(false), lacking, "vm1"); err != nil {
 		t.Errorf("without credentials = %v", err)
 	}
 	// A quiet script says it ran.
 	m.Write(mountInfo, homeMountInfo)
 	m.Handle("env", func(context.Context, io.Writer, []string) error { return nil })
-	if out, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err != nil || out != "ran the unmount script" {
+	if out, _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err != nil || out.String() != "ran the unmount script" {
 		t.Errorf("quiet = %q, %v", out, err)
 	}
 	noScript := testNetworkHome("")
 	noScript.UnmountScript = " \n"
-	if out, err := s.networkUnmount(t.Context(), ada(false), noScript, "vm1"); err != nil || out != "the template has no unmount script" {
+	if out, _, err := s.networkUnmount(t.Context(), ada(false), noScript, "vm1"); err != nil || out.String() != "the template has no unmount script" {
 		t.Errorf("no script = %q, %v", out, err)
 	}
 	m.Fail("env", errors.New("exit status 32"), "umount: target is busy\n")
-	if _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err == nil || !strings.Contains(err.Error(), "the unmount script failed") {
+	if _, _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err == nil || !strings.Contains(err.Error(), "the unmount script failed") {
 		t.Errorf("busy = %v", err)
 	}
-	if _, err := s.networkUnmount(t.Context(), ada(false), nil, "vm1"); err == nil {
+	if _, _, err := s.networkUnmount(t.Context(), ada(false), nil, "vm1"); err == nil {
 		t.Error("unmounted without a plan")
 	}
 	m.RemoveAll(mountInfo)
-	if _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err == nil {
+	if _, _, err := s.networkUnmount(t.Context(), ada(false), nh, "vm1"); err == nil {
 		t.Error("unmounted without mountinfo")
 	}
 }
@@ -619,13 +619,13 @@ func TestBooterUnmountsWhatAFailedAttemptLeft(t *testing.T) {
 		t.Error("the home is left mounted")
 	}
 	// An unmount that fails is only logged.
-	b.unmountFailed(t.Context(), "/home/ada", false)
+	_ = b.unmountFailed(t.Context(), ada(false), "/home/ada", false)
 	b.m.Write(mountInfo, homeMountInfo)
 	b.m.Fail("umount", errors.New("busy"), "")
-	b.unmountFailed(t.Context(), "/home/ada", false)
+	_ = b.unmountFailed(t.Context(), ada(false), "/home/ada", false)
 	// A home mounted before the step is left as it is.
 	b.m.Fail("umount", nil, "")
-	b.unmountFailed(t.Context(), "/home/ada", true)
+	_ = b.unmountFailed(t.Context(), ada(false), "/home/ada", true)
 	if ok, _ := b.steps.mounted("/home/ada"); !ok {
 		t.Error("a home mounted before the step was unmounted")
 	}

@@ -192,6 +192,9 @@ type ownerSteps struct {
 	// place (remember), oldest first, of the account seenUID.
 	seen    []string
 	seenUID int
+	// creds are the network home's credentials this process had
+	// (rememberCredentials), oldest first.
+	creds []heldCredential
 	// remove removes files from the home as the owner (§7.19.2).
 	remove homeRemover
 	log    *slog.Logger
@@ -296,6 +299,10 @@ type heldFiles struct {
 	// holds nothing worth masking now, stays among them: its home may only
 	// not be mounted yet, or the file come back.
 	unread []string
+	// looked are those of unread that turned out gone, or without
+	// anything worth masking, when the home was last read while it was a
+	// mount point: they hold nothing back once it isn't mounted.
+	looked []string
 	// late is why the last read was cut short, and again when the next
 	// may start.
 	late  error
@@ -322,9 +329,7 @@ func (o *ownerSteps) held(a gen.AgentAccount, from string) *heldFiles {
 // started hold now, read as the account. The error says which file is
 // there and couldn't be read, so its values aren't among them: the next
 // call reads it again, one that took too long after readAgainWait.
-func (o *ownerSteps) heldValues(a gen.AgentAccount) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), readSecretsTimeout)
-	defer cancel()
+func (o *ownerSteps) heldValues(ctx context.Context, a gen.AgentAccount) ([]string, error) {
 	out := []string{}
 	var unread error
 	for _, from := range []string{fromSecrets, fromSeed} {
@@ -332,6 +337,25 @@ func (o *ownerSteps) heldValues(a gen.AgentAccount) ([]string, error) {
 		out = append(out, values...)
 		if unread == nil {
 			unread = err
+		}
+	}
+	return out, unread
+}
+
+// heldKnown is heldValues without reading a file, for a network home that
+// isn't mounted: the error names one that wasn't looked at while it was.
+func (o *ownerSteps) heldKnown(a gen.AgentAccount) ([]string, error) {
+	o.fileMu.Lock()
+	defer o.fileMu.Unlock()
+	var out []string
+	var unread error
+	for _, from := range []string{fromSecrets, fromSeed} {
+		h := o.held(a, from)
+		out = append(out, h.values...)
+		for _, p := range h.unread {
+			if unread == nil && !slices.Contains(h.looked, p) {
+				unread = fmt.Errorf("the agent hasn't read the secret file %s, so it can't mask what it holds", p)
+			}
 		}
 	}
 	return out, unread
@@ -353,7 +377,9 @@ func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string
 		// Without the lock: the owner's files are read by a process of
 		// theirs, which they can hold up.
 		o.fileMu.Unlock()
-		read, late, err := o.readSecretFiles(ctx, a, paths)
+		mounted := o.homeMounted(a)
+		read, none, late, err := o.readSecretFiles(ctx, a, paths)
+		mounted = mounted && o.homeMounted(a)
 		o.fileMu.Lock()
 		if o.held(a, from) != h {
 			// The step wrote its files anew meanwhile.
@@ -363,12 +389,25 @@ func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string
 			h.unread = slices.DeleteFunc(h.unread, func(u string) bool { return u == p })
 			h.add([]byte(v))
 		}
+		if mounted {
+			h.looked = none
+		}
 		h.late = nil
 		if late {
 			h.late, h.again = err, o.time().Add(readAgainWait)
 		}
 		return h.values, err
 	}
+}
+
+// homeMounted reports whether the account's home is a mount point, as a
+// network home that is there.
+func (o *ownerSteps) homeMounted(a gen.AgentAccount) bool {
+	if o.sys == nil {
+		return false
+	}
+	info, err := o.sys.ReadFile(mountInfo)
+	return err == nil && mountPoints(string(info))["/home/"+a.Login]
 }
 
 // add takes what a file holds, if it is worth masking.
@@ -405,12 +444,12 @@ const goneStatus = 3
 
 // readSecretFiles reads the files as the account, each within
 // readSecretTimeout, and returns the text worth masking they hold, by
-// path. One that is gone or holds none is left out. The error is of the first that is
+// path. One that is gone or holds none is in none. The error is of the first that is
 // there and couldn't be read, and late is whether one took too long, after
 // which no more are read.
-func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, paths []string) (read map[string]string, late bool, err error) {
+func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, paths []string) (read map[string]string, none []string, late bool, err error) {
 	if o.run == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	read = map[string]string{}
 	for _, p := range paths {
@@ -426,9 +465,12 @@ func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, pa
 		case rerr == nil:
 			if maskable(out.Bytes()) {
 				read[p] = out.String()
+			} else {
+				none = append(none, p)
 			}
 			continue
 		case errors.As(rerr, &exit) && exit.ExitCode() == goneStatus:
+			none = append(none, p)
 			continue
 		case errors.Is(rerr, errStays):
 		case late:
@@ -441,10 +483,10 @@ func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, pa
 			err = why
 		}
 		if late {
-			return read, true, err
+			return read, none, true, err
 		}
 	}
-	return read, false, err
+	return read, none, false, err
 }
 
 // leftOut stands for what a command printed when not all of the owner's
@@ -457,49 +499,87 @@ func leftOut(unread error) string { return "what it printed is left out: " + unr
 // is and without the space around it, as a command that
 // prints one often leaves it.
 func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
-	values, _ := o.maskValues(a)
-	return values
+	if o == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), readSecretsTimeout)
+	defer cancel()
+	files, _ := o.heldValues(ctx, a)
+	return o.valuesWith(a, files)
 }
 
 // maskValues are secretValues, with why they aren't all of them when a
 // secret file couldn't be read: what a command printed must not leave the
 // agent then.
 func (o *ownerSteps) maskValues(a gen.AgentAccount) ([]string, error) {
+	return o.maskValuesWithin(context.Background(), readSecretsTimeout, a)
+}
+
+// maskValuesWithin is maskValues that reads the files for at most limit,
+// and until ctx ends.
+func (o *ownerSteps) maskValuesWithin(ctx context.Context, limit time.Duration, a gen.AgentAccount) ([]string, error) {
 	if o == nil {
 		return nil, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	files, unread := o.heldValues(ctx, a)
+	return o.valuesWith(a, files), unread
+}
+
+// knownValues is maskValues without reading a file, for a network home that
+// isn't mounted (heldKnown).
+func (o *ownerSteps) knownValues(a gen.AgentAccount) ([]string, error) {
+	if o == nil {
+		return nil, nil
+	}
+	files, unread := o.heldKnown(a)
+	return o.valuesWith(a, files), unread
+}
+
+// valuesWith are the account's secrets worth masking, with what its secret
+// files hold.
+func (o *ownerSteps) valuesWith(a gen.AgentAccount, files []string) []string {
+	var values []string
+	for _, kv := range o.secretVars(a.Uid) {
+		_, v, _ := strings.Cut(kv, "=")
+		values = append(values, v)
+	}
+	return worthMasking(slices.Concat(values, files, o.seenValues(a.Uid)))
+}
+
+// worthMasking are the values as they are and without the space around
+// them, longest first, less those too short to mask.
+func worthMasking(values []string) []string {
 	var out []string
-	add := func(v string) {
+	has := map[string]bool{}
+	for _, v := range values {
 		for _, v := range []string{v, strings.TrimSpace(v)} {
-			if len(v) >= minMasked && !slices.Contains(out, v) {
+			if len(v) >= minMasked && !has[v] {
+				has[v] = true
 				out = append(out, v)
 			}
 		}
 	}
-	for _, kv := range o.secretVars(a.Uid) {
-		_, v, _ := strings.Cut(kv, "=")
-		add(v)
-	}
-	files, unread := o.heldValues(a)
-	for _, v := range files {
-		add(v)
-	}
-	for _, v := range o.seenValues(a.Uid) {
-		add(v)
-	}
 	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
-	return out, unread
+	return out
 }
 
 // maskSecrets replaces each of values in text with "***", values that
 // overlap or touch with one. Text that starts with the mark of a cut
-// may begin with the end of a value, which is masked too.
+// may begin with the end of a value, so its first bytes are masked too.
 func maskSecrets(text string, values []string) string { return maskText(text, values, false) }
 
+// hiddenAtCut is how many bytes are masked where a cut may have split a
+// value, whatever they are. A mask only for what is the end of a value would
+// tell whoever can print the mark of a cut that a short guess is right, and
+// so the value a character at a time.
+const hiddenAtCut = minCredentialPart - 1
+
 // maskText is maskSecrets for text whose start is known to be cut, or
-// not: where a cut may have split a value, at the text's start or after
-// its mark, any end of a value that stands there is masked, however
-// short; elsewhere only an end of minMasked bytes or more at the start.
+// not. Where a cut may have split a value, at the text's start or after
+// its mark, the first hiddenAtCut bytes are masked. An end of a value that
+// is longer is masked whole, there and at the start of any text.
 func maskText(text string, values []string, cut bool) string {
 	if text == "" || len(values) == 0 {
 		return text
@@ -516,15 +596,19 @@ func maskText(text string, values []string, cut bool) string {
 			i += j + 1
 		}
 	}
-	at, least := 0, minMasked
-	if cut {
-		least = 1
-	} else if strings.HasPrefix(text, cutMark) {
-		at, least = len(cutMark), 1
+	at, best := 0, 0
+	if !cut && strings.HasPrefix(text, cutMark) {
+		at, cut = len(cutMark), true
 	}
-	best := 0
+	if cut {
+		best = min(hiddenAtCut, len(text)-at)
+		// Not in the middle of a character.
+		for n := 1; n < utf8.UTFMax && at+best < len(text) && !utf8.RuneStart(text[at+best]); n++ {
+			best++
+		}
+	}
 	for _, v := range values {
-		for n := min(len(v)-1, len(text)-at); n >= least && n > best; n-- {
+		for n := min(len(v)-1, len(text)-at); n > max(best, hiddenAtCut); n-- {
 			if strings.HasPrefix(text[at:], v[len(v)-n:]) {
 				best = n
 				break
@@ -752,7 +836,8 @@ func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
 		r.learn()
 	}
 	unread := r.unread
-	raw := newTail(maxStepOutput + r.longest)
+	// Enough is kept that what is masked at a cut isn't missing at the end.
+	raw := newTail(maxStepOutput + r.longest + hiddenAtCut + utf8.UTFMax)
 	r.raw = raw
 	err := r.o.run(ctx, r.a, c, raw)
 	r.learn()
@@ -1273,7 +1358,7 @@ func (a *Agent) dotfilesRun(ctx context.Context, acct gen.AgentAccount, run int6
 	ctx, cancel := context.WithTimeout(ctx, dotfilesTimeout)
 	defer cancel()
 	o := a.boot.steps.owner
-	secrets := o.secretValues(acct)
+	secrets, _ := o.maskValues(acct)
 	// The output is masked already, and what heads it is masked here,
 	// the run's own error among it, before either is cut.
 	message := func(status gen.BootstrapStatus, head, tail string) []byte {

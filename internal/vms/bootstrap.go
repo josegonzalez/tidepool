@@ -560,7 +560,7 @@ func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
 		}
 		if !r.OK {
 			msg := "the bootstrap step " + r.Step + " failed"
-			if r.Step == StepSecrets {
+			if namesSecrets(r.Step) {
 				// People the server is shared with see this, and not the
 				// names of its secrets and stores (Event.For).
 				msg += "; its line in the progress log says why"

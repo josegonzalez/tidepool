@@ -487,7 +487,7 @@ func (b *booter) bootstrap(ctx context.Context, run string, p gen.AgentBootstrap
 		}
 		if err != nil {
 			// The run's own error leaves masked too, as its steps' do.
-			msg := maskSecrets(err.Error(), b.steps.owner.secretValues(p.Account))
+			msg := b.stepMasker(step, p.Account, nil).own(err.Error())
 			return fit(tunnel.MaxBootstrapBody, keepStart(msg, maxReportedError), "", func(e string) any {
 				return gen.AgentBootstrapMessage{Run: run, Step: &step, Error: &e}
 			})
@@ -522,20 +522,16 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	// pending is what a step's success says of the owner's dotfiles:
 	// that the home still waits for them (§7.20.1).
 	var pending *bool
+	// unread is why not every secret file in the home that a mount script
+	// which failed may have mounted was read (unmountFailed).
+	var unread error
 	// report sends a line: head and tail are the agent's own words, and
 	// printed is what a command printed.
 	report := func(status gen.BootstrapStatus, head, tail, printed string) {
 		// The owner's secrets never leave in a step's line (§7.19),
 		// whichever step printed them: masked before anything is cut.
-		secrets, unread := b.steps.owner.maskValues(p.Account)
-		head, tail = maskSecrets(head, secrets), maskSecrets(tail, secrets)
-		if printed = maskSecrets(printed, secrets); unread != nil && printed != "" {
-			// It may be what says why the file can't be read, as a mount
-			// that hangs.
-			b.keepLeftOut(step, printed, unread)
-			printed = leftOut(unread)
-		}
-		tail = stepSaid{own: tail, printed: printed}.String()
+		m := b.stepMasker(step, p.Account, unread)
+		head, tail = m.own(head), m.said(string(step), stepSaid{own: tail, printed: printed})
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
 			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home, DotfilesPending: pending}
@@ -567,7 +563,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	if step == gen.NetworkMount && p.NetworkHome != nil {
 		mountedBefore, _ = b.steps.mounted(p.NetworkHome.Home)
 	}
-	_ = os.Remove(filepath.Join(b.steps.stateDir, leftOutName(step)))
+	b.dropLeftOut(string(step))
 	report(gen.BootstrapStatusStarted, "", "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
 	if slices.Contains(ownerStepNames, step) {
@@ -577,6 +573,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	}
 	backoff := min(time.Duration(p.BackoffSeconds)*time.Second, maxStepWait)
 	for n := 1; ; n++ {
+		unread = nil
 		sctx, cancel := context.WithTimeout(ctx, timeout)
 		out, err := fn(sctx)
 		if err != nil && sctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
@@ -600,7 +597,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		b.log.Warn("agent: a bootstrap step failed", slog.String("step", string(step)), slog.Int("attempt", n),
 			slog.String("error", err.Error()))
 		if step == gen.NetworkMount && p.NetworkHome != nil {
-			b.unmountFailed(ctx, p.NetworkHome.Home, mountedBefore)
+			unread = b.unmountFailed(ctx, p.Account, p.NetworkHome.Home, mountedBefore)
 		}
 		// A failure another attempt can't mend, such as a missing home
 		// credential, is the last.
@@ -654,20 +651,125 @@ func ownWords(fn func(context.Context) (string, error)) func(context.Context) (s
 	}
 }
 
-// leftOutName is the file in the state folder that gets what a command of
-// the step printed when it is left out of the progress log.
-func leftOutName(step gen.BootstrapStep) string { return "left-out-" + string(step) + ".txt" }
+// masker takes the owner's secrets out of what a step, or the mount or
+// unmount of a network home, says.
+type masker struct {
+	b      *booter
+	values []string
+	// unread is why the values aren't all of them.
+	unread error
+}
 
-// keepLeftOut writes what a command of the step printed to a file only the
-// agent's user may read, in the last one's place. The log, which others may
-// read, only says where.
-func (b *booter) keepLeftOut(step gen.BootstrapStep, printed string, unread error) {
-	p := filepath.Join(b.steps.stateDir, leftOutName(step))
-	attrs := []any{slog.String("step", string(step)), slog.String("why", unread.Error()), slog.String("file", p)}
+// stepMasker is masker for a bootstrap step, with the home credentials for the
+// steps that run the template's scripts.
+func (b *booter) stepMasker(step gen.BootstrapStep, a gen.AgentAccount, unread error) masker {
+	m := b.masker(a, unread)
+	if step == gen.SetupScript || step == gen.NetworkMount {
+		m = m.withCredentials()
+	}
+	return m
+}
+
+// withCredentials masks the network home's credentials (rememberCredentials)
+// too. It is only for what the template's scripts say, which run as root: the
+// owner can't read a credential, and in a text of theirs, or one that names a
+// file, repository or secret of theirs, the mask would confirm their guess of
+// it, or of a part.
+func (m masker) withCredentials() masker {
+	if o := m.b.steps.owner; o != nil {
+		m.values = o.withCredentials(m.values)
+	}
+	return m
+}
+
+// masker masks the account's secrets, its secret files read for it. With
+// unread, why a secret file that may be out of reach now wasn't read before,
+// no file is read again.
+func (b *booter) masker(a gen.AgentAccount, unread error) masker {
+	if unread != nil {
+		return b.knownMasker(a, unread)
+	}
+	values, unread := b.steps.owner.maskValues(a)
+	return masker{b: b, values: values, unread: unread}
+}
+
+// knownMasker is masker that reads no file: unread is why the files weren't
+// all read before, nil when they were.
+func (b *booter) knownMasker(a gen.AgentAccount, unread error) masker {
+	values, _ := b.steps.owner.knownValues(a)
+	return masker{b: b, values: values, unread: unread}
+}
+
+// own is the agent's own words, masked.
+func (m masker) own(text string) string { return maskSecrets(text, m.values) }
+
+// said is what the step, or script, with the name said, masked. What a
+// command printed is left out when a secret in it may not be known.
+func (m masker) said(name string, s stepSaid) string {
+	s.own, s.printed = m.own(s.own), m.own(s.printed)
+	if m.unread != nil && s.printed != "" {
+		// It may be what says why the file can't be read, as a mount
+		// that hangs.
+		m.b.keepLeftOut(name, s.printed, m.unread)
+		s.printed = leftOut(m.unread)
+	}
+	return s.String()
+}
+
+// The names of what runs outside a bootstrap step, for what it printed that
+// is left out: the network home's scripts, and usermod for direct access.
+const (
+	remountName    = "network_remount"
+	unmountName    = "network_unmount"
+	loginShellName = "login_shell"
+)
+
+// leftOutKept is how long what was left out is kept.
+const leftOutKept = 24 * time.Hour
+
+// leftOutName is the file in the state folder that gets what a command of
+// the step, or script, with the name printed when it is left out of the
+// progress log.
+func leftOutName(name string) string { return "left-out-" + name + ".txt" }
+
+// dropLeftOut removes what was left out of what the name's last run printed.
+func (b *booter) dropLeftOut(name string) {
+	_ = os.Remove(filepath.Join(b.steps.stateDir, leftOutName(name)))
+}
+
+// dropOldLeftOut removes what was left out leftOutKept ago or longer. It
+// runs with each heartbeat, and with each try to reach the control server.
+func (a *Agent) dropOldLeftOut() {
+	// One that an agent was stopped while it wrote ends in ".new".
+	files, _ := filepath.Glob(filepath.Join(a.dir, leftOutName("*")+"*"))
+	for _, f := range files {
+		if info, err := os.Lstat(f); err == nil && a.clock.Now().Sub(info.ModTime()) >= leftOutKept {
+			_ = os.Remove(f)
+		}
+	}
+}
+
+// keepLoginShellOutput keeps what a usermod that failed for direct access
+// printed, which no progress log gets, with the secrets known masked. ""
+// drops what was kept.
+func (b *booter) keepLoginShellOutput(a gen.AgentAccount, printed string) {
+	if printed == "" {
+		b.dropLeftOut(loginShellName)
+		return
+	}
+	b.keepLeftOut(loginShellName, b.knownMasker(a, nil).own(printed), errors.New("it may hold a secret, and others may read this log"))
+}
+
+// keepLeftOut writes what a command of the step, or script, with the name
+// printed to a file only the agent's user may read, in the last one's place.
+// The log, which others may read, only says where.
+func (b *booter) keepLeftOut(name, printed string, unread error) {
+	p := filepath.Join(b.steps.stateDir, leftOutName(name))
+	attrs := []any{slog.String("step", name), slog.String("why", unread.Error()), slog.String("file", p)}
 	if err := replacePrivate(p, []byte(printed)); err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	b.log.Warn("agent: a step's output is left out of the progress log", attrs...)
+	b.log.Warn("agent: what a command printed is left out", attrs...)
 }
 
 // stepFunc is the step's work and its time limit.
@@ -904,6 +1006,7 @@ func (a *Agent) tunnelWork(ctx, runCtx context.Context, id Identity) {
 			a.account.Store(&p.Account)
 			a.off.set(p.Offline)
 			a.homes.set(p, serverID(id))
+			a.boot.steps.owner.rememberCredentials(p.NetworkHome)
 			a.direct.follow(p, serverID(id))
 			a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))
 			a.boot.plan(runCtx, p, seen)
@@ -984,6 +1087,7 @@ func (a *Agent) refreshes(ctx, runCtx context.Context, id Identity) {
 		wait.Reset()
 		a.applyTrust(p)
 		a.homes.set(p, serverID(id))
+		a.boot.steps.owner.rememberCredentials(p.NetworkHome)
 		a.account.Store(&p.Account)
 		a.direct.follow(p, serverID(id))
 		a.sync.configure(runCtx, p, a.syncRequesterFor(&id.Cert), serverID(id))

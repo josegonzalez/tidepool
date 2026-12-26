@@ -278,14 +278,19 @@ func TestMaskSecrets(t *testing.T) {
 		"token hunter2!":                   "token ***!",
 		"hunter2-and-more then hunter2":    "*** then ***",
 		"x a=b=c y a=b=c":                  "x *** y ***",
-		"ter2 was cut by the tail":         "*** was cut by the tail",
+		"2-and-more was cut by the tail":   "*** was cut by the tail",
+		"ter2 is too short to tell":        "ter2 is too short to tell",
 		"and-more is a longer cut hunter2": "*** is a longer cut ***",
 		"er2 is too short to tell":         "er2 is too short to tell",
-		// After the mark of a cut any end of a value is one.
-		"...\ner2 after the mark":     "...\n*** after the mark",
-		"...\n2 after the mark":       "...\n*** after the mark",
-		"...\nmore, then hunter2":     "...\n***, then ***",
-		"...\nnothing of a value":     "...\nnothing of a value",
+		// After the mark of a cut the first seven bytes may be the end of a
+		// value, and a longer end is masked whole.
+		"...\ner2 after the mark":     "...\n***er the mark",
+		"...\n2-and-more, a longer":   "...\n***, a longer",
+		"...\nmore, then hunter2":     "...\n***hen ***",
+		"...\nnothing of a value":     "...\n*** of a value",
+		"...\nabc":                    "...\n***",
+		"...\n":                       "...\n",
+		"...\nabcdef\u00e9\u00e9":     "...\n***\u00e9",
 		"a padded \nvalue and padded": "a***value and ***",
 		// Values that touch or overlap are one.
 		"hunter2hunter2":         "***",
@@ -305,8 +310,31 @@ func TestMaskSecrets(t *testing.T) {
 		t.Errorf("a value that overlaps itself = %q", got)
 	}
 	// Text known to be cut at its start.
-	if got := maskText("2 and hunter2", values, true); got != "*** and ***" {
+	if got := maskText("2 and a hunter2", values, true); got != "*** ***" {
 		t.Errorf("cut text = %q", got)
+	}
+	// A short guess of a value's end says nothing, right or wrong.
+	const secret = "p\u00e4ss-w0rd-\u00fcber-1234"
+	for _, value := range []string{secret, "abcd"} {
+		known := worthMasking([]string{value})
+		for n := 1; n <= min(hiddenAtCut, len(value)-1); n++ {
+			right, wrong := value[len(value)-n:], strings.Repeat("?", n)
+			for _, rest := range []string{"", " and more", "\n" + value + "\n"} {
+				if r, w := maskSecrets(cutMark+right+rest, known), maskSecrets(cutMark+wrong+rest, known); r != w {
+					t.Errorf("%q after the mark = %q, and a wrong guess %q", right, r, w)
+				}
+			}
+		}
+		// Nothing of a value that a cut split is left, wherever it was.
+		for i := 1; i < len(value); i++ {
+			out := newTail(len(value) - i + len(" and more"))
+			_, _ = io.WriteString(out, "before it "+value+" and more")
+			for _, got := range []string{strings.TrimPrefix(maskSecrets(out.String(), known), cutMark), maskOutput(out, known)} {
+				if rest, ok := strings.CutPrefix(got, masked); !ok || !strings.HasSuffix(" and more", rest) {
+					t.Errorf("cut %d bytes into %q = %q", i, value, got)
+				}
+			}
+		}
 	}
 	if got := maskSecrets("hunter2", nil); got != "hunter2" {
 		t.Errorf("no values masked %q", got)

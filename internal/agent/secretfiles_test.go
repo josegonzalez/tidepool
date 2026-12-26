@@ -708,6 +708,6 @@ func TestKilledWriterLeavesItsFilesOnTheRecord(t *testing.T) {
 
 // secretFiles are the values of the files that could be read.
 func (o *ownerSteps) secretFiles(a gen.AgentAccount) []string {
-	values, _ := o.heldValues(a)
+	values, _ := o.heldValues(context.Background(), a)
 	return values
 }

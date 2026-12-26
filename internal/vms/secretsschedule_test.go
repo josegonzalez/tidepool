@@ -488,6 +488,28 @@ func TestOverdueSecretsAreTriedForFiveMinutes(t *testing.T) {
 	}
 }
 
+// TestScheduledSecretsForgetAnOldTry: one failed ask doesn't count as a
+// failure at once for a try that was another refresh's, or from before the
+// owner was disabled.
+func TestScheduledSecretsForgetAnOldTry(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	s.agent.err = errors.New("no tunnel")
+	s.exec(`UPDATE vms SET secrets_refresh_tried_at = ? WHERE id = ?`, s.clock.Now().UTC(), s.id)
+	s.due()
+	if h := s.health(); h.Failures != 0 || len(s.agent.asked) != 1 {
+		t.Fatalf("with a try from before it was due: %+v, asked %v", h, s.agent.asked)
+	}
+	s.exec(`UPDATE users SET disabled_at = ? WHERE id = ?`, s.clock.Now(), vmstest.Ada)
+	s.check()
+	s.clock.Advance(time.Hour)
+	s.exec(`UPDATE users SET disabled_at = NULL WHERE id = ?`, vmstest.Ada)
+	s.check()
+	if h := s.health(); h.Failures != 0 || len(s.agent.asked) != 2 {
+		t.Errorf("after the owner was enabled again: %+v, asked %v", h, s.agent.asked)
+	}
+}
+
 // TestScheduledSecretsAfterAClockSetBack: times a clock that ran ahead left
 // don't stop the schedule.
 func TestScheduledSecretsAfterAClockSetBack(t *testing.T) {
