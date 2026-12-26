@@ -68,3 +68,22 @@ func TestTapMoshSession(t *testing.T) {
 	}
 	tp.Close(gateway.EndClient)
 }
+
+// A session whose end came before it started doesn't start: nothing would
+// end it.
+func TestTapStartsNothingAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("u-late")
+	e.server(u, "late", PolicyOutput)
+	tp := e.svc.Open(e.ctx, gateway.TapInfo{User: u, ClientIP: "192.0.2.1",
+		Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: serverID("late")}, Name: "late", Login: u.Username}})
+	tp.Close(gateway.EndMaxDuration)
+	if err := tp.Request(true, "shell", nil); err == nil {
+		t.Error("the session started")
+	}
+	var n int
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d sessions, %v", n, err)
+	}
+}

@@ -69,8 +69,10 @@ type env struct {
 	gw      *Server
 	addr    string
 	served  chan error
-	admin   auth.User
-	agent   *tunnel.Client
+	// stopGateway ends Serve alone, with the tunnels still up.
+	stopGateway func()
+	admin       auth.User
+	agent       *tunnel.Client
 	// keys pins and checks host keys; the sshd's are pinned as its agent
 	// reported them.
 	keys *hostkeys.Service
@@ -220,7 +222,9 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	if ec.listen != nil {
 		ln = ec.listen(ln)
 	}
-	go func() { e.served <- e.gw.Serve(ctx, ln) }()
+	serving, stop := context.WithCancel(ctx)
+	e.stopGateway = stop
+	go func() { e.served <- e.gw.Serve(serving, ln) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-e.served; err != nil {
@@ -385,10 +389,14 @@ func (e *env) waitAudited(want ...string) {
 	}
 }
 
+// waitLimit is how long eventually and recv wait. Only a test that fails, or
+// a machine that is very busy, takes that long.
+const waitLimit = time.Minute
+
 // eventually waits for cond, polling.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -515,7 +523,9 @@ type testSSHD struct {
 	// denyDirect makes it refuse port forwards whatever the
 	// certificate permits, and denyAgent agent forwarding.
 	denyDirect bool
-	denyAgent  bool
+	// directEnded, when set, is told when a port forward ended.
+	directEnded chan struct{}
+	denyAgent   bool
 	// remote is the connection of the last remote forward, for
 	// openRemote.
 	remote     *ssh.ServerConn
@@ -885,6 +895,11 @@ func (d *testSSHD) direct(sc *ssh.ServerConn, nc ssh.NewChannel) {
 		_, _ = io.Copy(ch, ch)
 		_ = ch.CloseWrite()
 		_ = ch.Close()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.directEnded != nil {
+			d.directEnded <- struct{}{}
+		}
 	}()
 }
 

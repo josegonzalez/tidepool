@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/devcontainer"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -607,7 +608,8 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 		return
 	}
 	defer ss.forwards.Add(-1)
-	defer ss.c.forwarding()()
+	used := sync.OnceFunc(ss.c.forwarding())
+	defer used()
 	var tap SessionTap
 	if fromUser && ss.c.onGlass() {
 		if tap = ss.noteForward(ctx, t, nc.ChannelType(), nc.ExtraData()); tap == nil {
@@ -646,7 +648,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	if !seen {
 		tap = ss.forwardTap(ctx, t, kind, command)
 	}
-	f := &forwarded{user: user, server: server, tap: tap, cut: &ss.c.cut}
+	f := &forwarded{user: user, server: server, tap: tap, cut: &ss.c.cut, closed: make(chan struct{})}
 	if !seen {
 		if err := tap.Request(fromUser, nc.ChannelType(), nil); err != nil {
 			// The watch can't see it, so it isn't relayed.
@@ -658,7 +660,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	slot := ss.forwardSlot(t)
 	f.slot = slot
 	slot.Start(func(string) {}, func(*Refusal) { f.close() })
-	f.relay()
+	relayed := f.relay(ss.srv.clock)
 	reason := f.reason()
 	switch ss.c.closedBy.Load() {
 	case byGateway:
@@ -673,6 +675,9 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	}
 	slot.Close()
 	tap.Close(reason)
+	used()
+	// One left behind counts until its channels end.
+	<-relayed
 }
 
 // forwardSlot is a forwarded channel's timer: the connection's session
@@ -708,14 +713,19 @@ type forwarded struct {
 	// idle timer.
 	slot *SessionSlot
 	once sync.Once
-	mu   sync.Mutex
+	// closed is closed as close begins.
+	closed chan struct{}
+	mu     sync.Mutex
 	// first is the side whose data ended first, or the gateway's when
 	// it closed the channel.
 	first string
 }
 
-// relay copies data both ways until both end or the channel is closed.
-func (f *forwarded) relay() {
+// relay copies data both ways until both end, or for limitEndWait after the
+// channel is closed: a side that doesn't read what it was sent, or doesn't
+// answer the close, holds it up no longer. The channel it returns is closed
+// once neither side is used any more.
+func (f *forwarded) relay(clk clock.Clock) <-chan struct{} {
 	in, out := f.tap.Input, f.tap.Output
 	if f.slot != nil {
 		in = func(p []byte) error { f.slot.Input(); return f.tap.Input(p) }
@@ -733,8 +743,19 @@ func (f *forwarded) relay() {
 		f.ended(EndTarget, err)
 		_ = f.user.CloseWrite()
 	})
-	wg.Wait()
-	f.close()
+	relayed := make(chan struct{})
+	go func() {
+		defer close(relayed)
+		wg.Wait()
+		f.close()
+	}()
+	select {
+	case <-relayed:
+		return relayed
+	case <-f.closed:
+	}
+	holdEnd(relayed, limitEndWait, clk)
+	return relayed
 }
 
 // unlessCut is see, refusing the data once the gateway cut the connection
@@ -767,10 +788,13 @@ func (f *forwarded) reason() string {
 	return f.first
 }
 
+// close closes both sides, each apart from the other: a tunnel or a
+// connection that takes nothing holds up its own.
 func (f *forwarded) close() {
 	f.once.Do(func() {
+		close(f.closed)
+		go func() { _ = f.server.Close() }()
 		_ = f.user.Close()
-		_ = f.server.Close()
 	})
 }
 

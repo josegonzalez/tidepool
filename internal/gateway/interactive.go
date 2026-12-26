@@ -276,11 +276,11 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 		if r := (&Refusal{}); errors.As(err, &r) {
 			msg = r.Message
 		}
-		f.refuse(msg)
 		tap.Close(EndTarget)
+		f.refuse(msg)
 		return false
 	}
-	granted := false
+	granted, noPTY := false, false
 	for _, r := range f.setup {
 		if !seen(r.Type, r.Payload) {
 			return
@@ -289,7 +289,7 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 		// refuses is told, as the session goes on without one.
 		ok, err := up.SendRequest(r.Type, r.Type == "pty-req" || r.WantReply, r.Payload)
 		if r.Type == "pty-req" && err == nil && !ok {
-			_, _ = io.WriteString(f.ch.Stderr(), "tidepool: the server refused a terminal; the session goes on without one\r\n")
+			noPTY = true
 		}
 		if r.Type == "pty-req" && err == nil && ok {
 			ptyGranted(tap)
@@ -307,8 +307,8 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	}
 	if ok, err := up.SendRequest(f.start.Type, true, f.start.Payload); err != nil || !ok {
 		_ = up.Close()
-		f.refuse("the server refused the session")
 		tap.Close(EndTarget)
+		f.refuse("the server refused the session")
 		return
 	}
 	defer f.done()
@@ -316,7 +316,11 @@ func (f *first) proxy(client *ssh.Client, tap SessionTap) {
 	if f.in != nil {
 		down = inputChannel{Channel: f.ch, in: f.in}
 	}
-	bridge(up, upReqs, down, f.reqs, tap, f.ss.srv.clock, true, f.liveStart(granted))
+	var notes []string
+	if noPTY {
+		notes = append(notes, "the server refused a terminal; the session goes on without one")
+	}
+	bridge(up, upReqs, down, f.reqs, tap, f.ss.srv.clock, true, f.liveStart(granted), notes...)
 }
 
 // inputChannel is a session channel whose input was read for the menu:

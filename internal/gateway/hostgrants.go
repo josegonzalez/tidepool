@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -175,14 +176,14 @@ func (s *Server) closeLapsed(c *conn) {
 }
 
 // use counts a session, a forward or a ProxyJump open on the connection
-// until the function it returns is called. One that goes on after its
+// until the function it returns is first called. One that goes on after its
 // grant ended closes with the last: open and unused, it would keep the
 // user's own account on the host for good.
 func (c *conn) use() (done func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.uses++
-	return func() {
+	return sync.OnceFunc(func() {
 		c.mu.Lock()
 		c.uses--
 		over := c.uses == 0 && c.reg != nil && c.reg.grant.lapsed
@@ -190,7 +191,7 @@ func (c *conn) use() (done func()) {
 		if over {
 			c.srv.closeLapsed(c)
 		}
-	}
+	})
 }
 
 // sudoAnswered notes on all of the user's open connections to their own

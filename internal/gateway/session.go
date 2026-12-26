@@ -198,8 +198,9 @@ func (ss *session) run(ctx context.Context) {
 				return
 			}
 			defer slot.Close()
-			defer ss.c.use()()
-			ss.first.proxy(client, ss.openTap(ctx, t, slot))
+			used := ss.c.use()
+			defer used()
+			ss.first.proxy(client, ss.openTap(ctx, t, slot, used))
 		})
 	}
 	for {
@@ -236,7 +237,7 @@ func (ss *session) run(ctx context.Context) {
 				return
 			}
 			defer slot.Close()
-			proxySession(client, nc, ss.openTap(ctx, t, slot), ss.srv.clock)
+			proxySession(client, nc, ss.openTap(ctx, t, slot, done), ss.srv.clock)
 		})
 	}
 	ss.c.closeBy(byUser)
@@ -438,16 +439,37 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap, clk clo
 // bridge relays an open session between the server's channel (up) and
 // the user's (down), with tap seeing all of it; started is set when the
 // session's shell, command or subsystem already started, and live when
-// that was a shell or a command with a terminal, which goes live.
+// that was a shell or a command with a terminal, which goes live. The
+// watch is told that the session ended once both channels did, or when an
+// end stops waiting for them (tapped.end). bridge returns only once they
+// did, at the latest as their connections close: until then the channel
+// counts against the user's. The user is given notes first.
 func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, clk clock.Clock,
-	started bool, live *liveStart) {
-	t := &tapped{tap: tap, down: down, up: up, started: started}
-	defer t.close()
+	started bool, live *liveStart, notes ...string) {
+	t := &tapped{tap: tap, down: newUserChannel(down), up: up, clk: clk, started: started, relayed: make(chan struct{}), letGo: make(chan struct{})}
 	t.bind()
+	for _, n := range notes {
+		t.notice(n)
+	}
 	if live != nil {
 		t.pty, t.cols, t.rows = true, live.cols, live.rows
 		t.goLive(live.cols, live.rows)
 	}
+	go func() {
+		defer close(t.relayed)
+		t.relay(upReqs, downReqs)
+	}()
+	select {
+	case <-t.relayed:
+	case <-t.letGo:
+	}
+	t.close()
+	<-t.relayed
+}
+
+// relay relays the session until both of its channels ended.
+func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
+	up, down, tap, clk := t.up, t.down, t.tap, t.clk
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
 	stderr := tap.Output
@@ -475,7 +497,7 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// would wait for the end for good.
 	begun := make(chan struct{})
 	begin := sync.OnceFunc(func() { close(begun) })
-	if started {
+	if t.started {
 		begin()
 	}
 	inputEnded := make(chan struct{})
@@ -486,14 +508,26 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 		// A read-write joiner's input can't race the end of the input.
 		t.upMu.Lock()
 		t.upEOF = true
-		_ = up.CloseWrite()
+		if !t.byTap.Load() {
+			_ = up.CloseWrite()
+		}
 		t.upMu.Unlock()
 	}()
 	// A request from the user holds turn from when it arrives until it
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
+	fromUser := t.request(true)
 	go func() {
-		forward(downReqs, up, toServer, nil, t.request(true), func(req *ssh.Request, granted bool) {
+		forward(downReqs, up, toServer, nil, func(req *ssh.Request) bool {
+			if t.byTap.Load() {
+				// The session is ending: nothing more starts in it.
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				return false
+			}
+			return fromUser(req)
+		}, func(req *ssh.Request, granted bool) {
 			t.answered(req, granted)
 			if granted && startRequests[req.Type] {
 				begin()
@@ -515,10 +549,15 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 	// keepalive, doesn't hold turn: the user's own requests, queued
 	// ahead of that answer, must keep moving for it to arrive.
 	open := false
+	fromServer := t.request(false)
 	forward(upReqs, down, toUser, func() {
 		data.Wait()
 		open = t.connOpen()
-	}, t.request(false), func(req *ssh.Request, sent bool) {
+	}, func(req *ssh.Request) bool {
+		// How the command ended once the watch ended the session isn't
+		// how the session did.
+		return (!isExit(req.Type) || !t.byTap.Load()) && fromServer(req)
+	}, func(req *ssh.Request, sent bool) {
 		if isExit(req.Type) {
 			if open {
 				t.targetEnded(sent)

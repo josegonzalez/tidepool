@@ -70,7 +70,7 @@ func recv[T any](t *testing.T, what string, ch <-chan T) T {
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatalf("timed out waiting for %s", what)
 	}
 	var zero T

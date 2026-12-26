@@ -25,6 +25,9 @@ const (
 	// resumeTimeout is how long the wrapper waits for a restarted agent
 	// to answer, while it reads a recording of up to 1 GiB through.
 	resumeTimeout = 2 * time.Minute
+	// maxNotices is the most notices that wait for a client that doesn't
+	// read.
+	maxNotices = 16
 )
 
 // errLinkDown means the session's link to the agent ended for good.
@@ -159,8 +162,17 @@ func (l *link) current() net.Conn {
 
 // watch reads the agent's frames: an Ack drops what it saved, a Notice
 // is written to the session's stderr, and an End, or the agent going away
-// for good, ends the session with a message.
+// for good, ends the session with a message. Notices are written apart, so
+// a client that doesn't read holds up neither what follows them nor the
+// session's end; those past maxNotices waiting are dropped.
 func (l *link) watch(ended chan<- string) {
+	notices := make(chan string, maxNotices)
+	defer close(notices)
+	go func() {
+		for msg := range notices {
+			l.w.notice(msg)
+		}
+	}()
 	for {
 		typ, b, err := ReadFrame(l.current())
 		if err != nil {
@@ -183,7 +195,10 @@ func (l *link) watch(ended chan<- string) {
 		case FrameNotice:
 			var m Message
 			if json.Unmarshal(b, &m) == nil && m.Message != "" {
-				l.w.notice(m.Message)
+				select {
+				case notices <- m.Message:
+				default:
+				}
 			}
 		case FrameEnd:
 			var m Message
