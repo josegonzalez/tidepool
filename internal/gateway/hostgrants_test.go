@@ -36,6 +36,21 @@ func (h *hostEnv) mayAskForSudo(p permissions.Permissions) {
 	h.accounts.Wait()
 }
 
+// dependsOnSudo checks that ivy's open connections have sudo by the grant:
+// one that gives nothing would leave nothing to end.
+func (h *hostEnv) dependsOnSudo(grant string) {
+	h.t.Helper()
+	conns := h.gw.userConns(h.ivy.ID, "")
+	if len(conns) == 0 {
+		h.t.Fatal("no open connection")
+	}
+	for _, c := range conns {
+		if r, ok := c.hostOf(); !ok || !r.sudo || r.grant.sudo != grant {
+			h.t.Fatalf("a connection has sudo %v by grant %q, want %q", r.sudo, r.grant.sudo, grant)
+		}
+	}
+}
+
 // newWhoami runs whoami in a new session, and reports whether it could.
 func newWhoami(c *ssh.Client) bool {
 	s, err := c.NewSession()
@@ -249,7 +264,9 @@ func TestSudoGrantWithoutSudo(t *testing.T) {
 			h.publish(`{"login_mode": "both", "sudo": true, "grant_expiry": "continue"}`)
 			first := h.mustDial("db-1", h.key)
 			tm := command(t, first, "hang")
+			h.mayAskForSudo(ownLogins(false, "@self"))
 			h.grant("g1", "@self", true, time.Hour)
+			h.dependsOnSudo("g1")
 			if had && !newWhoami(h.mustDial("db-1", h.key)) {
 				t.Fatal("a connection with sudo opens nothing")
 			}
@@ -286,7 +303,9 @@ func TestLateGrantWarning(t *testing.T) {
 	h := newAccountEnv(t, false)
 	first := h.mustDial("db-1", h.key)
 	tm := command(t, first, "hang")
+	h.mayAskForSudo(ownLogins(false, "@self"))
 	h.grant("g1", "@self", true, time.Hour)
+	h.dependsOnSudo("g1")
 	if !newWhoami(h.mustDial("db-1", h.key)) {
 		t.Fatal("a connection with sudo opens nothing")
 	}
@@ -321,7 +340,9 @@ func TestSudoAfterAnError(t *testing.T) {
 	if len(conns) != 1 {
 		t.Fatalf("%d connections", len(conns))
 	}
+	h.mayAskForSudo(ownLogins(false, "@self"))
 	h.grant("g1", "@self", true, time.Hour)
+	h.dependsOnSudo("g1")
 	h.gw.sudoAnswered(h.ivy.ID, h.host.ID, false, nil)
 	if r, _ := conns[0].hostOf(); r.sudo {
 		t.Error("sudo on a host without it")
