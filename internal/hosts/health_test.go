@@ -7,12 +7,14 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/events"
 )
@@ -394,6 +396,8 @@ func TestRunHealth(t *testing.T) {
 	logs := make(logged)
 	e.svc.log = slog.New(slog.NewTextHandler(logs, nil))
 	e.agentHost("h1", "web1", e.nas.ProfileID, nil)
+	clk := &sleepyClock{Fake: e.clock}
+	e.svc.clock = clk
 	ctx, stop := context.WithCancel(context.Background())
 	done, began := make(chan struct{}), make(chan struct{})
 	e.failOn("UPDATE", "hosts")
@@ -418,7 +422,8 @@ func TestRunHealth(t *testing.T) {
 		VALUES ('h3', 'web3', ?, 'agent', 'active', 'u1', ?, ?, ?)`, e.nas.ProfileID, start, start, start.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	e.clock.Advance(5 * time.Minute)
+	clk.slept.Store(int64(5 * time.Minute))
+	e.clock.Advance(healthEvery)
 	if l := <-logs; !strings.Contains(l, "looking at the health") || !strings.Contains(l, "boom") {
 		t.Errorf("logged %q", l)
 	}
@@ -477,6 +482,14 @@ func TestHealthFailures(t *testing.T) {
 	}
 }
 
+// sleepyClock is a clock whose machine slept, which its timers don't count.
+type sleepyClock struct {
+	*clock.Fake
+	slept atomic.Int64
+}
+
+func (c *sleepyClock) Now() time.Time { return c.Fake.Now().Add(time.Duration(c.slept.Load())) }
+
 // TestHealthClockJump: after the machine slept, the agents get their time to
 // connect again.
 func TestHealthClockJump(t *testing.T) {
@@ -495,6 +508,8 @@ func TestHealthClockJump(t *testing.T) {
 	if _, err := e.st.DB().Exec(`UPDATE hosts SET agent_last_seen_at = ?, health = 'ok', health_changed_at = ? WHERE id = 'h1'`, start, start); err != nil {
 		t.Fatal(err)
 	}
+	clk := &sleepyClock{Fake: e.clock}
+	e.svc.clock = clk
 	ctx, stop := context.WithCancel(t.Context())
 	checks, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -502,7 +517,15 @@ func TestHealthClockJump(t *testing.T) {
 		e.svc.RunHealth(ctx, func(context.Context, Host, []string) (ssh.PublicKey, error) { checks <- struct{}{}; return e.key, nil })
 	}()
 	<-checks
-	e.clock.Advance(time.Hour)
+	// A host whose check hasn't ended isn't checked again.
+	for busy := true; busy; time.Sleep(time.Millisecond) {
+		e.svc.probes.mu.Lock()
+		busy = e.svc.probes.hosts[e.nas.ID].running
+		e.svc.probes.mu.Unlock()
+	}
+	// The machine sleeps for an hour, in which nothing ticks.
+	clk.slept.Store(int64(time.Hour))
+	e.clock.Advance(healthEvery)
 	// The hosts with an agent were looked at before.
 	<-checks
 	e.want("h1", HealthOK, start, "")
