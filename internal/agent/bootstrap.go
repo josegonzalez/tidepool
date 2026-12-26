@@ -656,6 +656,8 @@ func ownWords(fn func(context.Context) (string, error)) func(context.Context) (s
 type masker struct {
 	b      *booter
 	values []string
+	// login is the account's, whose home's path stays (maskText).
+	login string
 	// unread is why the values aren't all of them.
 	unread error
 }
@@ -690,18 +692,18 @@ func (b *booter) masker(a gen.AgentAccount, unread error) masker {
 		return b.knownMasker(a, unread)
 	}
 	values, unread := b.steps.owner.maskValues(a)
-	return masker{b: b, values: values, unread: unread}
+	return masker{b: b, values: values, login: a.Login, unread: unread}
 }
 
 // knownMasker is masker that reads no file: unread is why the files weren't
 // all read before, nil when they were.
 func (b *booter) knownMasker(a gen.AgentAccount, unread error) masker {
 	values, _ := b.steps.owner.knownValues(a)
-	return masker{b: b, values: values, unread: unread}
+	return masker{b: b, values: values, login: a.Login, unread: unread}
 }
 
 // own is the agent's own words, masked.
-func (m masker) own(text string) string { return maskSecrets(text, m.values) }
+func (m masker) own(text string) string { return maskText(text, m.values, false, m.login) }
 
 // said is what the step, or script, with the name said, masked. What a
 // command printed is left out when a secret in it may not be known.

@@ -229,7 +229,7 @@ func TestLoginShellOutputIsPrintedOutput(t *testing.T) {
 				t.Errorf("result = %+v", r)
 			}
 			msgs := b.wire.stepMessages(t)
-			if got := *msgs[len(msgs)-1].Detail; !strings.Contains(got, "usermod failed: exit status 1\n"+tc.says) || strings.Contains(got, "tok_abc") {
+			if got := *msgs[len(msgs)-1].Detail; !strings.HasPrefix(got, "setting the account's login shell: usermod failed: exit status 1\n"+tc.says) || strings.Contains(got, "tok_abc") {
 				t.Errorf("the step says %q", got)
 			}
 		})
@@ -593,5 +593,67 @@ func TestFilesThatHoldNothingHoldNothingBack(t *testing.T) {
 	}
 	if err := b.unmountFailed(t.Context(), ada(false), "/home/ada", false); err == nil || !strings.Contains(err.Error(), "hasn't read the secret file") {
 		t.Errorf("when the mount went away = %v", err)
+	}
+}
+
+// TestShortReadDoesntHoldUpTheNext: a read of the secret files that only its
+// own shorter limit ended, as before an unmount, doesn't keep the next message
+// from reading them, and one that a file held up does.
+func TestShortReadDoesntHoldUpTheNext(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		limit time.Duration
+		why   error
+		reads bool
+	}{
+		"the shorter limit":          {readSecretTimeout, errors.New("signal: killed"), true},
+		"all the time there is":      {readSecretsTimeout, errors.New("signal: killed"), false},
+		"a read that can't be ended": {readSecretTimeout, &staysError{}, false},
+	} {
+		o, f := maskedOwner(t)
+		o.now = clock.NewFake(time.Now()).Now
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f.onProbe = func(string) error { cancel(); return tc.why }
+		if _, unread := o.maskValuesWithin(ctx, tc.limit, ada(false)); unread == nil {
+			t.Fatalf("%s: the file was read", name)
+		}
+		f.onProbe = nil
+		values, unread := o.maskValues(ada(false))
+		if got := unread == nil && slices.Contains(values, "tok_abc"); got != tc.reads {
+			t.Errorf("after %s: read %v, %v", name, got, unread)
+		}
+	}
+}
+
+// TestLoginAsCredential: a credential that is the account's login stays in
+// the path of its home, which everybody knows, and is masked elsewhere, so
+// that a password that is the login isn't shown.
+func TestLoginAsCredential(t *testing.T) {
+	t.Parallel()
+	b := newBooter(t)
+	b.steps.owner, _ = maskedOwner(t)
+	b.steps.owner.rememberCredentials(&gen.AgentNetworkHome{CredentialValues: map[string][]byte{"password": []byte("vera\n"), "other": []byte("hunter2")}})
+	vera := ada(false)
+	vera.Login = "vera"
+	for in, want := range map[string]string{
+		"mounted the network home at /home/vera": "mounted the network home at /home/vera",
+		"/home/vera/x, /home/vera.":              "/home/vera/x, /home/vera.",
+		"/home/vera2 and /homes/vera":            "/home/***2 and /homes/***",
+		"password=vera at /home/vera":            "password=*** at /home/vera",
+		"/home/hunter2":                          "/home/***",
+		// The credential's file ends with a line break, which stays too.
+		"/home/vera\nnext line":        "/home/vera\nnext line",
+		"/home/vera\n/home/vera\nvera": "/home/vera\n/home/vera\n***",
+		"/home/vera\nvera\nnext line":  "/home/vera\n***next line",
+	} {
+		for _, m := range []masker{b.masker(vera, nil).withCredentials(), b.knownMasker(vera, nil).withCredentials()} {
+			if got := m.own(in); got != want {
+				t.Errorf("%q = %q, want %q", in, got, want)
+			}
+		}
+	}
+	if got := b.knownMasker(ada(false), nil).withCredentials().own("/home/vera"); got != "/home/***" {
+		t.Errorf("another account's home = %q", got)
 	}
 }

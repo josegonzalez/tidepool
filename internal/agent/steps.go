@@ -655,12 +655,13 @@ func detail(err error) string {
 	return msg
 }
 
-// details is an error's message and the output that explains it.
+// details is an error's message, with what was said around an outputError,
+// and the output that explains it.
 func details(err error) (msg, output string) {
 	if oe, ok := errors.AsType[*outputError](err); ok {
-		return oe.err.Error(), oe.output
+		output = oe.output
 	}
-	return err.Error(), ""
+	return err.Error(), output
 }
 
 // account is accountStep with what it says as one text.

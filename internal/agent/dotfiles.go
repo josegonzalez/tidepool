@@ -328,12 +328,15 @@ func (o *ownerSteps) held(a gen.AgentAccount, from string) *heldFiles {
 // step and the home seed wrote, and what those they wrote before the agent
 // started hold now, read as the account. The error says which file is
 // there and couldn't be read, so its values aren't among them: the next
-// call reads it again, one that took too long after readAgainWait.
-func (o *ownerSteps) heldValues(ctx context.Context, a gen.AgentAccount) ([]string, error) {
+// call reads it again, one that took too long after readAgainWait. They are
+// read for at most limit, and until ctx ends.
+func (o *ownerSteps) heldValues(ctx context.Context, limit time.Duration, a gen.AgentAccount) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	out := []string{}
 	var unread error
 	for _, from := range []string{fromSecrets, fromSeed} {
-		values, err := o.heldOf(ctx, a, from)
+		values, err := o.heldOf(ctx, a, from, limit < readSecretsTimeout)
 		out = append(out, values...)
 		if unread == nil {
 			unread = err
@@ -361,8 +364,10 @@ func (o *ownerSteps) heldKnown(a gen.AgentAccount) ([]string, error) {
 	return out, unread
 }
 
-// heldOf is heldValues of the files one step keeps.
-func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string) ([]string, error) {
+// heldOf is heldValues of the files one step keeps. short is whether ctx gives
+// less time than others have to read them: when only it ran out, the next call
+// may read them at once.
+func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string, short bool) ([]string, error) {
 	o.fileMu.Lock()
 	defer o.fileMu.Unlock()
 	for {
@@ -393,7 +398,7 @@ func (o *ownerSteps) heldOf(ctx context.Context, a gen.AgentAccount, from string
 			h.looked = none
 		}
 		h.late = nil
-		if late {
+		if late && (!short || ctx.Err() == nil || errors.Is(err, errStays)) {
 			h.late, h.again = err, o.time().Add(readAgainWait)
 		}
 		return h.values, err
@@ -502,9 +507,7 @@ func (o *ownerSteps) secretValues(a gen.AgentAccount) []string {
 	if o == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), readSecretsTimeout)
-	defer cancel()
-	files, _ := o.heldValues(ctx, a)
+	files, _ := o.heldValues(context.Background(), readSecretsTimeout, a)
 	return o.valuesWith(a, files)
 }
 
@@ -521,9 +524,7 @@ func (o *ownerSteps) maskValuesWithin(ctx context.Context, limit time.Duration, 
 	if o == nil {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	files, unread := o.heldValues(ctx, a)
+	files, unread := o.heldValues(ctx, limit, a)
 	return o.valuesWith(a, files), unread
 }
 
@@ -568,7 +569,7 @@ func worthMasking(values []string) []string {
 // maskSecrets replaces each of values in text with "***", values that
 // overlap or touch with one. Text that starts with the mark of a cut
 // may begin with the end of a value, so its first bytes are masked too.
-func maskSecrets(text string, values []string) string { return maskText(text, values, false) }
+func maskSecrets(text string, values []string) string { return maskText(text, values, false, "") }
 
 // hiddenAtCut is how many bytes are masked where a cut may have split a
 // value, whatever they are. A mask only for what is the end of a value would
@@ -580,7 +581,12 @@ const hiddenAtCut = minCredentialPart - 1
 // not. Where a cut may have split a value, at the text's start or after
 // its mark, the first hiddenAtCut bytes are masked. An end of a value that
 // is longer is masked whole, there and at the start of any text.
-func maskText(text string, values []string, cut bool) string {
+//
+// A value that is login, "" for none, with or without the line break its
+// file ends with, stays in the path of the account's home, which everybody
+// who sees the text knows: a mask there would only tell them that a secret
+// is the login.
+func maskText(text string, values []string, cut bool, login string) string {
 	if text == "" || len(values) == 0 {
 		return text
 	}
@@ -592,7 +598,9 @@ func maskText(text string, values []string, cut bool) string {
 			if j < 0 {
 				break
 			}
-			spans = append(spans, span{i + j, i + j + len(v)})
+			if strings.TrimRight(v, " \t\r\n") != login || !inHomePath(text, i+j, i+j+len(login)) {
+				spans = append(spans, span{i + j, i + j + len(v)})
+			}
 			i += j + 1
 		}
 	}
@@ -641,13 +649,22 @@ func maskText(text string, values []string, cut bool) string {
 	return b.String()
 }
 
+// inHomePath reports whether the login at text[from:to] is the name of a
+// folder in /home.
+func inHomePath(text string, from, to int) bool {
+	if !strings.HasSuffix(text[:from], "/home/") {
+		return false
+	}
+	return to == len(text) || !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789_-", rune(text[to]))
+}
+
 // maskOutput is what a command printed, kept in t, with the secrets
 // masked: before anything cuts it further, so no cut splits a value.
 func maskOutput(t *tail, values []string) string {
 	t.mu.Lock()
 	raw, cut := string(t.buf), t.cut || len(t.buf) >= outputKeep
 	t.mu.Unlock()
-	return maskText(raw, values, cut)
+	return maskText(raw, values, cut, "")
 }
 
 // ownerResult is what one of the owner's steps did.
