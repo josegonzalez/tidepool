@@ -37,18 +37,27 @@ type Fake struct {
 	// Snapshots makes it support snapshot-create, snapshot-delete and
 	// volume-from-snapshot (§7.29), with Volumes.
 	Snapshots bool
+	// Unfinished makes a create that fails leave something behind that has
+	// no instance id: list reports it as pending until a create of the
+	// resource succeeds or a destroy, as OpenTofu does (§7.3.2).
+	Unfinished bool
+	// Gone are the instances that status says are gone though list still
+	// shows them, as when one of the two lags. Set it while nothing calls.
+	Gone map[string]bool
 
-	mu        sync.Mutex
-	snapshots map[string]*FakeSnapshot
-	snapSize  int64
-	monthly   float64
-	volumes   map[string]*FakeVolume
-	hourly    float64
-	next      int
-	instances map[string]*fakeInstance
-	calls     []providers.Request
-	fail      map[providers.Mode][]error
-	hang      *fakeHang
+	mu sync.Mutex
+	// unfinished are the labels of what failed creates left, by resource.
+	unfinished map[string]map[string]string
+	snapshots  map[string]*FakeSnapshot
+	snapSize   int64
+	monthly    float64
+	volumes    map[string]*FakeVolume
+	hourly     float64
+	next       int
+	instances  map[string]*fakeInstance
+	calls      []providers.Request
+	fail       map[providers.Mode][]error
+	hang       *fakeHang
 }
 
 type fakeHang struct {
@@ -203,6 +212,12 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 	}
 	if errs := f.fail[req.Mode]; len(errs) > 0 {
 		f.fail[req.Mode] = errs[1:]
+		if f.Unfinished && req.Mode == providers.ModeCreate {
+			if f.unfinished == nil {
+				f.unfinished = map[string]map[string]string{}
+			}
+			f.unfinished[req.Resource] = maps.Clone(req.Labels)
+		}
 		if pe, ok := errors.AsType[*providers.Error](errs[0]); ok {
 			return providers.Response{}, pe
 		}
@@ -210,6 +225,9 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 	}
 	if f.instances == nil {
 		f.instances = map[string]*fakeInstance{}
+	}
+	if req.Mode == providers.ModeCreate || req.Mode == providers.ModeDestroy {
+		delete(f.unfinished, req.Resource)
 	}
 	switch req.Mode {
 	case providers.ModeCreate:
@@ -240,6 +258,11 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 			in := f.instances[id]
 			if matches(in.labels, req.Labels) {
 				out.Instances = append(out.Instances, providers.Instance{InstanceID: id, State: in.state, Labels: maps.Clone(in.labels)})
+			}
+		}
+		for _, res := range slices.Sorted(maps.Keys(f.unfinished)) {
+			if matches(f.unfinished[res], req.Labels) {
+				out.Instances = append(out.Instances, providers.Instance{State: providers.StatePending, Labels: maps.Clone(f.unfinished[res])})
 			}
 		}
 		return result(out, nil), nil
@@ -306,6 +329,9 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 		gone := ""
 		return result(struct{}{}, &gone), nil
 	case providers.ModeStatus:
+		if f.Gone[req.InstanceID] {
+			return result(providers.StatusResult{State: providers.StateGone}, nil), nil
+		}
 		return result(providers.StatusResult{State: in.state}, nil), nil
 	}
 	return result(struct{}{}, nil), nil

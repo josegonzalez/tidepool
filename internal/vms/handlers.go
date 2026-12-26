@@ -307,7 +307,9 @@ func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
 	var found bool
 	tokenID := ""
 	if retry {
-		if res, tokenID, found, err = s.adopt(ctx, v); err != nil {
+		if res, tokenID, found, err = s.adopt(ctx, v); errors.Is(err, errGoneOnce) {
+			return err
+		} else if err != nil {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
@@ -419,33 +421,41 @@ var errSeveral = jobs.Safe(errors.New("the provider lists several instances for 
 var errOldAgent = jobs.Permanent(jobs.Safe(errors.New("an earlier attempt's instance was found, but its agent can no longer join: " +
 	"its join token and certificate were revoked or ran out")))
 
+// errGoneOnce has a create retry look again in a while, without counting the
+// attempt.
+var errGoneOnce = jobs.Defer("the provider lists an instance for the server, but says it is gone; looking again")
+
 // adopt returns the instance an earlier attempt made for the server, with
 // the addresses status reports: the one the server records, else the one
 // list finds by its labels (§7.1.4). A provider without list has none to
-// find, and several fail the attempt. It returns the id of the join token
+// find, and several fail the attempt. One that is gone is none, but one list
+// shows as live has to be gone twice in a row (errGoneOnce). It returns the id of the join token
 // of the attempt that made the instance too, "" when the instance doesn't
 // say or names none of the server's.
 func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, string, bool, error) {
-	id, tokenID := v.InstanceID, ""
+	id, attempt, tokenID := v.InstanceID, "", ""
 	if id == "" {
-		ids, attempts, err := s.findInstances(ctx, v)
-		if err != nil || len(ids) == 0 {
+		found, labels, err := s.findInstances(ctx, v)
+		if err != nil {
 			return providers.CreateResult{}, "", false, err
+		}
+		// A create that failed before it had an instance may be listed
+		// without an id: the next one finishes it.
+		var ids, attempts []string
+		for i, id := range found {
+			if id != "" {
+				ids, attempts = append(ids, id), append(attempts, labels[i])
+			}
+		}
+		if len(ids) == 0 {
+			s.goneOnce.Delete(v.ID)
+			return providers.CreateResult{}, "", false, nil
 		}
 		if len(ids) > 1 {
 			s.event(ctx, v.ID, "error", "the provider lists instances "+strings.Join(ids, ", ")+" for the server")
 			return providers.CreateResult{}, "", false, errSeveral
 		}
-		id = ids[0]
-		made, works, err := s.enroll.ServerToken(ctx, v.ID, attempts[0])
-		switch {
-		case err != nil:
-			return providers.CreateResult{}, "", false, err
-		case made && !works:
-			return providers.CreateResult{}, "", false, errOldAgent
-		case made:
-			tokenID = attempts[0]
-		}
+		id, attempt = ids[0], attempts[0]
 	}
 	resp, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStatus, InstanceID: id, Region: v.Region}, "")
 	if err != nil {
@@ -453,12 +463,34 @@ func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, stri
 	}
 	var st providers.StatusResult
 	_ = resp.Decode(&st)
+	if st.State == providers.StateGone {
+		// list has just shown one it found as live: one of the two may
+		// lag, and a second instance is worse than a wait.
+		if v.InstanceID == "" {
+			if before, _ := s.goneOnce.Swap(v.ID, id); before != id {
+				return providers.CreateResult{}, "", false, errGoneOnce
+			}
+		}
+		s.goneOnce.Delete(v.ID)
+		return providers.CreateResult{}, "", false, nil
+	}
+	s.goneOnce.Delete(v.ID)
+	made, works, err := s.enroll.ServerToken(ctx, v.ID, attempt)
+	switch {
+	case err != nil:
+		return providers.CreateResult{}, "", false, err
+	case made && !works:
+		return providers.CreateResult{}, "", false, errOldAgent
+	case made:
+		tokenID = attempt
+	}
 	return providers.CreateResult{InstanceID: id, Addresses: st.Addresses}, tokenID, true, nil
 }
 
 // findInstances returns the ids of the server's live instances that list
 // finds by its labels, each with the attempt it says made it; none with a
-// provider without list.
+// provider without list. What a create left that failed before it had an
+// instance has an empty id: a destroy without one ends it.
 func (s *Service) findInstances(ctx context.Context, v VM) (ids, attempts []string, err error) {
 	labels := map[string]string{LabelInstallation: s.installation, LabelVM: v.ID}
 	resp, err := s.callOn(ctx, v, "", providers.Request{Mode: providers.ModeList, Region: v.Region, Labels: labels}, "")
@@ -695,11 +727,20 @@ func (s *Service) destroy(ctx context.Context, v VM, id string) error {
 	var st providers.StatusResult
 	_ = resp.Decode(&st)
 	if st.State != providers.StateGone {
-		s.event(ctx, v.ID, "terminate", "the provider still reports instance "+id+" as "+st.State)
+		s.event(ctx, v.ID, "terminate", "the provider still reports "+instanceName(id)+" as "+st.State)
 		return errStillThere
 	}
-	s.event(ctx, v.ID, "terminate", "instance "+id+" destroyed")
+	s.event(ctx, v.ID, "terminate", instanceName(id)+" destroyed")
 	return nil
+}
+
+// instanceName names an instance in the progress log, or what a create
+// that failed before it had one left.
+func instanceName(id string) string {
+	if id == "" {
+		return "what an unfinished create left"
+	}
+	return "instance " + id
 }
 
 // errStillThere is a terminate whose instance the provider still

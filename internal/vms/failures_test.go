@@ -123,7 +123,7 @@ func TestCleanupWithoutInstance(t *testing.T) {
 	e.wantState(v.ID, vms.StateFailed)
 	e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, job.ID)
 	e.runOK(e.jobsOf(v.ID, vms.KindCleanup)[0])
-	if log := e.eventLog(v.ID); !strings.Contains(log, "nothing to destroy") {
+	if log := e.eventLog(v.ID); !strings.Contains(log, "no instance to destroy") {
 		t.Errorf("progress log = %s", log)
 	}
 	if details, actor := e.lastAudit(v.ID, "vm.cleanup"); actor != "system" || fmt.Sprint(details["instances"]) != "[]" {

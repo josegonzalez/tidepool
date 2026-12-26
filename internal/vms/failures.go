@@ -359,7 +359,8 @@ func (s *Service) cleanupJobTx(ctx context.Context, tx *sql.Tx, id string) error
 
 // destroyAll destroys every instance of the server: the one it records
 // and each live one list finds with its labels, as a create that failed
-// may have made one all the same. It returns the ids it destroyed.
+// may have made one all the same, or have left something without an id. It
+// returns the ids it destroyed.
 func (s *Service) destroyAll(ctx context.Context, v VM) ([]string, error) {
 	found, _, err := s.findInstances(ctx, v)
 	if err != nil {
@@ -379,7 +380,7 @@ func (s *Service) destroyAll(ctx context.Context, v VM) ([]string, error) {
 			return nil, err
 		}
 	}
-	return ids, nil
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" }), nil
 }
 
 // runCleanup destroys a failed server's instance (§7.34.2), never its
@@ -434,7 +435,7 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 			return err
 		}
 		if len(ids) == 0 {
-			if err := s.eventTx(wctx, tx, v.ID, "cleanup", "the server failed before it had an instance; nothing to destroy"); err != nil {
+			if err := s.eventTx(wctx, tx, v.ID, "cleanup", "the server failed before it had an instance; no instance to destroy"); err != nil {
 				return err
 			}
 			return s.rec.RecordTx(wctx, tx, audit.Entry{Action: "vm.cleanup", Target: target(cur),

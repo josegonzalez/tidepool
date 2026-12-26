@@ -372,7 +372,10 @@ type Service struct {
 	homeNoticed homeHooks
 	// homeOpen holds the servers whose agent's tunnel opened since their
 	// last home message (networkhome.go).
-	homeOpen  sync.Map
+	homeOpen sync.Map
+	// goneOnce holds the instance that list showed for a server whose
+	// create is retried and that status said is gone, once (adopt).
+	goneOnce  sync.Map
 	homes     *homefiles.Service
 	secrets   SecretSource
 	homeApply HomeApplier

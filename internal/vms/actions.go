@@ -724,6 +724,7 @@ func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, job
 // happened (§7.9.6); meanwhile it gets no plan and can't renew it.
 func (s *Service) terminated(ctx context.Context, v VM, job jobs.Job) {
 	s.homeOpen.Delete(v.ID)
+	s.goneOnce.Delete(v.ID)
 	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		s.log.Error("vms: cancelling a terminated server's jobs", "vm", v.ID, "error", err.Error())
 	}
