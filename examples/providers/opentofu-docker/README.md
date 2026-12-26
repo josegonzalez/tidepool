@@ -127,4 +127,4 @@ Bind mounts and the script's `agent` and `storage` options. The Docker script ex
 
 ## Testing
 
-`mise run lint` checks the module with `tofu fmt -check` and `tofu validate`. `mise run test:tofu-docker` runs the conformance suite and more through Tidepool's OpenTofu runner and its encrypted `http` state backend against the local Docker (`test/tofudocker`).
+`mise run lint` checks the module with `tofu fmt -check` and `tofu validate`. `mise run test:tofu-docker` runs the conformance suite and more through Tidepool's OpenTofu runner and its `http` state backend against the local Docker (`test/tofudocker`), one of its tests with encrypted states.
