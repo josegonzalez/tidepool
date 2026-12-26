@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 )
 
 // The agent runs the Engine in a worker process of its own binary,
@@ -26,7 +27,12 @@ type workerMessage struct {
 	Presign []Op    `json:"presign,omitempty"`
 	Result  *Result `json:"result,omitempty"`
 	Error   string  `json:"error,omitempty"`
+	// Progress says that the job gets on, and asks for nothing.
+	Progress bool `json:"progress,omitempty"`
 }
+
+// progressEvery is how often a worker says at most that it gets on.
+const progressEvery = 10 * time.Second
 
 // agentMessage is one line to the worker after the Job: the answer to a
 // presign.
@@ -75,7 +81,11 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, newEngine func(Job,
 	if newEngine == nil {
 		newEngine = func(j Job, b Broker) *Engine { return &Engine{Job: j, Broker: b} }
 	}
-	res, err := newEngine(job, broker).Run(ctx)
+	e := newEngine(job, broker)
+	if job.Progress {
+		e.Progress = sometimes(e.Now, func() { _ = w.write(workerMessage{Progress: true}) })
+	}
+	res, err := e.Run(ctx)
 	if err != nil {
 		_ = w.write(workerMessage{Error: err.Error()})
 		return 1
@@ -86,11 +96,39 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, newEngine func(Job,
 	return 0
 }
 
+// sometimes returns a function that calls f, at most every progressEvery
+// by now (time.Now when nil), however often it is called itself.
+func sometimes(now func() time.Time, f func()) func() {
+	if now == nil {
+		now = time.Now
+	}
+	var mu sync.Mutex
+	last := now()
+	return func() {
+		mu.Lock()
+		at := now()
+		due := at.Sub(last) >= progressEvery
+		if due {
+			last = at
+		}
+		mu.Unlock()
+		if due {
+			f()
+		}
+	}
+}
+
 // Drive is the agent's side: it sends job to the worker's stdin, w,
 // answers its presigns with broker, and returns its result, read from
 // its stdout, r.
 func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker) (Result, error) {
 	lw := &lineWriter{w: w}
+	job.Progress = job.OnProgress != nil
+	gotOn := func() {
+		if job.OnProgress != nil {
+			job.OnProgress()
+		}
+	}
 	if err := lw.write(job); err != nil {
 		return Result{}, fmt.Errorf("homesync: starting the worker: %w", err)
 	}
@@ -104,7 +142,10 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		if err := json.Unmarshal(line, &m); err != nil {
 			return Result{}, fmt.Errorf("homesync: the worker's answer isn't valid: %w", err)
 		}
+		gotOn()
 		switch {
+		case m.Progress:
+			continue
 		case m.Result != nil:
 			return *m.Result, nil
 		case m.Error != "":
@@ -120,6 +161,8 @@ func Drive(ctx context.Context, job Job, w io.Writer, r io.Reader, broker Broker
 		if err := lw.write(a); err != nil {
 			return Result{}, fmt.Errorf("homesync: answering the worker: %w", err)
 		}
+		// The wait for the control server's answer wasn't the worker's.
+		gotOn()
 	}
 }
 

@@ -1,0 +1,203 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/exectest"
+	"github.com/josegonzalez/tidepool/internal/homesync"
+	"github.com/josegonzalez/tidepool/internal/objstore"
+	"github.com/josegonzalez/tidepool/internal/objstore/objstoretest"
+)
+
+// stoppedWorker is a syncer whose real workers push a home with one file
+// to a fake object store, and whose first one is stopped, as its owner can
+// with SIGSTOP, once it asks for the URL to store that file. stopped is
+// closed then.
+func stoppedWorker(t *testing.T, clk clock.Clock) (s *syncer, c *syncControl, stopped chan struct{}) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := objstoretest.New(t, nil)
+	cl, err := objstore.New(store.Config(), time.Now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script, pids := filepath.Join(dir, "worker"), filepath.Join(dir, "pids")
+	exectest.Write(t, script, fmt.Sprintf("#!/bin/sh\necho $$ >> '%s'\nexec '%s' \"$@\"\n", pids, exe))
+	stopped = make(chan struct{})
+	var once sync.Once
+	c = writerLease()
+	c.presign = func(in gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+		var out gen.AgentSyncPresign
+		for _, op := range in.Ops {
+			after, size := "", int64(-1)
+			if op.After != nil {
+				after = *op.After
+			}
+			if op.Size != nil {
+				size = *op.Size
+				once.Do(func() {
+					b, _ := os.ReadFile(pids)
+					pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+					if pid < 2 || syscall.Kill(pid, syscall.SIGSTOP) != nil {
+						t.Errorf("stopping the worker %q failed", b)
+					}
+					close(stopped)
+				})
+			}
+			m, u, err := cl.Presign(string(op.Op), "h/"+op.Key, after, size, time.Minute)
+			if err != nil {
+				return out, err
+			}
+			out.Urls = append(out.Urls, gen.AgentSyncSigned{Method: m, Url: u})
+		}
+		return out, nil
+	}
+	s, _ = newSyncer(ExecSyncRunner{Executable: script}, clk)
+	s.configure(t.Context(), testSyncPlan(home), c.req, "vm-1")
+	s.stop()
+	return s, c, stopped
+}
+
+// TestFinalPushEndsAStoppedWorker: the push before a stop or terminate
+// ends the interval's push whose worker the owner stopped, and then pushes
+// the home itself.
+func TestFinalPushEndsAStoppedWorker(t *testing.T) {
+	t.Parallel()
+	s, c, stopped := stoppedWorker(t, clock.Real{})
+	interval := make(chan error, 1)
+	go func() {
+		_, err := s.pushIfHolder(t.Context(), false)
+		interval <- err
+	}()
+	within(t, "the stopped worker", stopped)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if pushed, err := s.pushIfHolder(ctx, true); !pushed || err != nil {
+		t.Errorf("the final push = %v, %v", pushed, err)
+	}
+	if err := within(t, "the interval's push", interval); err == nil {
+		t.Error("the interval's push succeeded")
+	}
+	if rep := c.lastReport(); !rep.Ok || *rep.Files != 1 {
+		t.Errorf("the report = %+v", rep)
+	}
+}
+
+// TestStalledPushEnds: an interval's push whose worker gets nowhere is
+// ended after pushStall, reported as such, and the next one pushes.
+func TestStalledPushEnds(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Now())
+	s, c, stopped := stoppedWorker(t, clk)
+	interval := make(chan error, 1)
+	go func() {
+		_, err := s.pushIfHolder(t.Context(), false)
+		interval <- err
+	}()
+	within(t, "the stopped worker", stopped)
+	var err error
+	// The answer to the worker's last question counts too, and may come
+	// after an advance.
+	eventually(t, "the push's end", func() bool {
+		clk.Advance(pushStall)
+		select {
+		case err = <-interval:
+			return true
+		default:
+			return false
+		}
+	})
+	if !errors.Is(err, errPushStalled) {
+		t.Errorf("the stopped push = %v", err)
+	}
+	if rep := c.lastReport(); rep.Ok || !strings.Contains(*rep.Error, "got nowhere for 10m0s") {
+		t.Errorf("the report = %+v", rep)
+	}
+	if pushed, err := s.pushIfHolder(t.Context(), false); !pushed || err != nil {
+		t.Errorf("the next push = %v, %v", pushed, err)
+	}
+}
+
+// movingRunner is a worker that gets on for as long as the test says.
+type movingRunner struct{ gotOn, moved chan struct{} }
+
+func (r movingRunner) Run(ctx context.Context, job homesync.Job, _, _ int, _ homesync.Broker) (homesync.Result, error) {
+	for range r.gotOn {
+		if ctx.Err() != nil {
+			return homesync.Result{}, ctx.Err()
+		}
+		if job.OnProgress != nil {
+			job.OnProgress()
+		}
+		r.moved <- struct{}{}
+	}
+	return homesync.Result{}, nil
+}
+
+// TestLongPushGoesOn: a push that gets on takes as long as it needs, and
+// one never begins beside a final push.
+func TestLongPushGoesOn(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Now())
+	r := movingRunner{gotOn: make(chan struct{}), moved: make(chan struct{}, 1<<16)}
+	s, _ := newSyncer(r, clk)
+	s.configure(t.Context(), testSyncPlan("/home/ada"), writerLease().req, "vm-1")
+	s.stop()
+	push := func(final bool) chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.pushIfHolder(t.Context(), final)
+			done <- err
+		}()
+		return done
+	}
+	long := push(false)
+	for range 20 {
+		r.gotOn <- struct{}{}
+		<-r.moved
+		clk.Advance(pushStall - time.Second)
+	}
+	r.gotOn <- struct{}{}
+	<-r.moved
+	final := push(true)
+	// The final push ends it as it next looks.
+	eventually(t, "the long push's end", func() bool {
+		select {
+		case r.gotOn <- struct{}{}:
+			return false
+		case <-r.moved:
+			return false
+		case err := <-long:
+			if !errors.Is(err, errFinalPush) {
+				t.Errorf("the long push = %v", err)
+			}
+			return true
+		}
+	})
+	if err := within(t, "a push beside the final one", push(false)); !errors.Is(err, errFinalPush) {
+		t.Errorf("a push beside the final one = %v", err)
+	}
+	close(r.gotOn)
+	if err := within(t, "the final push", final); err != nil {
+		t.Errorf("the final push = %v", err)
+	}
+}
