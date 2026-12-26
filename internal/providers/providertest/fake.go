@@ -34,6 +34,9 @@ type Fake struct {
 	// unsupported, as the Docker example does (§7.3.5).
 	Volumes  bool
 	NoAttach bool
+	// InUse has volume-detach fail while the volume's instance runs, as a
+	// provider that refuses to detach a volume in use does.
+	InUse bool
 	// Snapshots makes it support snapshot-create, snapshot-delete and
 	// volume-from-snapshot (§7.29), with Volumes.
 	Snapshots bool

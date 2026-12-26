@@ -145,7 +145,7 @@ func (s *Service) claimAttached(ctx context.Context, id string) error {
 // the instance with the volumes in its request.
 func (s *Service) reprovision(ctx context.Context, v VM) error {
 	s.event(ctx, v.ID, "pool", "the provider can't attach volumes to a running server; making a new instance with them")
-	if _, err := s.destroyAll(ctx, v); err != nil {
+	if _, err := s.destroyAll(ctx, v, false); err != nil {
 		return err
 	}
 	if name, err := s.providerName(ctx, v); err == nil {

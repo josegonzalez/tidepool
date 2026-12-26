@@ -106,6 +106,12 @@ func (f *Fake) volumeCall(req providers.Request) (providers.Response, error) {
 		}
 		v.Instance = req.InstanceID
 	case providers.ModeVolumeDetach:
+		if v.Instance != "" && v.Instance != req.InstanceID {
+			return providers.Response{}, f.err(req.Mode, providers.KindExit, fmt.Errorf("volume %q is attached to %s", v.ID, v.Instance))
+		}
+		if in := f.instances[v.Instance]; f.InUse && in != nil && in.state == providers.StateRunning {
+			return providers.Response{}, f.err(req.Mode, providers.KindExit, fmt.Errorf("volume %q is in use", v.ID))
+		}
 		v.Instance = ""
 	case providers.ModeVolumeResize:
 		if req.Volume.SizeBytes < v.SizeBytes {

@@ -360,11 +360,21 @@ func (s *Service) cleanupJobTx(ctx context.Context, tx *sql.Tx, id string) error
 // destroyAll destroys every instance of the server: the one it records
 // and each live one list finds with its labels, as a create that failed
 // may have made one all the same, or have left something without an id. It
-// returns the ids it destroyed.
-func (s *Service) destroyAll(ctx context.Context, v VM) ([]string, error) {
+// returns the ids it destroyed. With detach, the server's volumes are
+// detached from all of them first, where the provider can, and kept.
+func (s *Service) destroyAll(ctx context.Context, v VM, detach bool) ([]string, error) {
 	found, _, err := s.findInstances(ctx, v)
 	if err != nil {
 		return nil, err
+	}
+	// What list shows isn't gone, whatever status says.
+	for _, id := range found {
+		s.goneDetach.Delete(goneKey(v, id))
+	}
+	if detach {
+		if err := s.detachVolumes(ctx, v, found); err != nil {
+			return nil, err
+		}
 	}
 	var ids []string
 	if v.InstanceID != "" {
@@ -379,6 +389,7 @@ func (s *Service) destroyAll(ctx context.Context, v VM) ([]string, error) {
 		if err := s.destroy(ctx, v, id); err != nil {
 			return nil, err
 		}
+		s.goneDetach.Delete(goneKey(v, id))
 	}
 	return slices.DeleteFunc(ids, func(id string) bool { return id == "" }), nil
 }
@@ -401,10 +412,7 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	if kept, err := s.keepUnpushed(ctx, v); kept || err != nil {
 		return err
 	}
-	if err := s.detachVolumes(ctx, v); err != nil {
-		return err
-	}
-	ids, err := s.destroyAll(ctx, v)
+	ids, err := s.destroyAll(ctx, v, true)
 	if err != nil {
 		return err
 	}

@@ -155,7 +155,7 @@ func TestSuiteUsesWhatTheProviderMade(t *testing.T) {
 	want := map[providers.Mode][]string{
 		providers.ModeVolumeCreate:       {"vol-1"},
 		providers.ModeVolumeAttach:       {"v-1"},
-		providers.ModeVolumeDetach:       {"v-1"},
+		providers.ModeVolumeDetach:       {"v-1", "v-1"},
 		providers.ModeVolumeResize:       {"v-1"},
 		providers.ModeSnapshotCreate:     {"v-1"},
 		providers.ModeVolumeFromSnapshot: {"s-1"},
@@ -189,6 +189,7 @@ func TestSuiteNamesVolumeResources(t *testing.T) {
 		"volume-create volume:vol-1 ",
 		"create vm:vm-2 ",
 		`volume-attach volume:vol-1 {"n":1}`,
+		`volume-detach volume:vol-1 {"n":1}`,
 		`volume-detach volume:vol-1 {"n":1}`,
 		`destroy vm:vm-2 {"instance_id":"i-1"}`,
 		`volume-resize volume:vol-1 {"n":1}`,
