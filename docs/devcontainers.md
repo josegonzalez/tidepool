@@ -11,7 +11,7 @@ Admins, and users whose permission sets have `host_shell`, reach the server itse
 `tidepool forward`, and `ssh -L` to `localhost`, `127.0.0.1` or `::1`, reach the port in the devcontainer while it runs, and the server itself when it doesn't. A preview tries the devcontainer first and then the server itself. Forwards to other addresses, remote forwards (`-R`) and connections to `<server>~host` use the server itself.
 
 - When nothing in the devcontainer listens on the port, the forward is refused. For a service on the server itself, forward through `<server>~host`, as in `ssh -N -L 5432:localhost:5432 <server>~host@<gateway>`.
-- At most 16 forwarded connections into a server's devcontainer can be open at once.
+- At most 16 forwarded connections into a server's devcontainer can be open at once, and none can be opened while 40 connections to the server, forwards and previews are open. On a server without a running devcontainer, forwards go on through the server itself for up to a minute then, and are refused after that. A devcontainer started in that minute may not be noticed: the forward still reaches the server's own port.
 
 ## Rebuilding the container
 

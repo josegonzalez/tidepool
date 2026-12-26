@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,9 +33,8 @@ import (
 
 // agentTunnel opens a real agent tunnel for the server with the id: the
 // tunnel's handler on a TLS listener, and an agent's client that serves
-// its streams by dialing this machine's loopback, as tidepool agent
-// does. It returns the hub the tunnel is in.
-func agentTunnel(t *testing.T, id string) *tunnel.Hub {
+// its streams with h. Each way takes away longer. It returns the hub the tunnel is in.
+func agentTunnel(t *testing.T, id string, away time.Duration, h tunnel.StreamHandler) *tunnel.Hub {
 	t.Helper()
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	issue := func(serial int64, tmpl *x509.Certificate, parent *x509.Certificate) (tls.Certificate, *x509.Certificate) {
@@ -74,13 +75,23 @@ func agentTunnel(t *testing.T, id string) *tunnel.Hub {
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool,
 		MinVersion: tls.VersionTLS13}
 	ts.StartTLS()
-	agent, err := tunnel.Dial(t.Context(), tunnel.DialOptions{URL: ts.URL, Logger: log, Hello: tunnel.Hello{Version: "1.0.0"},
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil || away == 0 {
+			return c, err
+		}
+		here, there := net.Pipe()
+		go carry(there, c, away)
+		go carry(c, there, away)
+		return here, nil
+	}
+	agent, err := tunnel.Dial(t.Context(), tunnel.DialOptions{URL: ts.URL, Logger: log, DialContext: dial, Hello: tunnel.Hello{Version: "1.0.0"},
 		TLS: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{agentCert}, MinVersion: tls.VersionTLS13}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	go agent.Serve(ctx, tunnel.LoopbackDialer{})
+	go agent.Serve(ctx, h)
 	t.Cleanup(func() {
 		cancel()
 		_ = agent.Close()
@@ -93,6 +104,93 @@ func agentTunnel(t *testing.T, id string) *tunnel.Hub {
 		t.Fatal("the tunnel didn't open")
 	}
 	return hub
+}
+
+// carry copies from to to, each piece away after it came, as a network
+// does, and closes to after the last.
+func carry(to, from net.Conn, away time.Duration) {
+	type piece struct {
+		b   []byte
+		due time.Time
+	}
+	pieces := make(chan piece, 4096)
+	go func() {
+		defer close(pieces)
+		for {
+			b := make([]byte, 32<<10)
+			n, err := from.Read(b)
+			if n > 0 {
+				pieces <- piece{b[:n], time.Now().Add(away)}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = to.Close() }()
+	for p := range pieces {
+		<-time.After(time.Until(p.due))
+		if _, err := to.Write(p.b); err != nil {
+			_ = from.Close()
+		}
+	}
+}
+
+// olderAgent is an agent of a version without container streams: each
+// connection of a preview takes a second stream.
+type olderAgent struct{}
+
+func (olderAgent) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
+	if h.Type == tunnel.TypeContainer {
+		s.RefuseNoContainer()
+		return
+	}
+	tunnel.LoopbackDialer{}.ServeStream(ctx, h, s)
+}
+
+// TestPageLoadThroughTunnel: a page that asks for many things at once, over
+// a tunnel some way off, gets them all, also with more requests at a time
+// than the server's previews have places.
+func TestPageLoadThroughTunnel(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		at, all int
+		agent   tunnel.StreamHandler
+	}{
+		"24 at a time":                 {24, 192, tunnel.LoopbackDialer{}},
+		"60 at a time":                 {60, 180, tunnel.LoopbackDialer{}},
+		"24 at a time, an older agent": {24, 192, olderAgent{}},
+		"60 at a time, an older agent": {60, 180, olderAgent{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Its clock stands still: a request with no stream to come would
+			// wait for good.
+			e := newEnv(t)
+			v := e.running("brave-otter")
+			p := e.add(v, previews.AddRequest{Port: e.appPort, Access: previews.AccessPublic})
+			hub := agentTunnel(t, v.ID, 10*time.Millisecond, tc.agent)
+			e.mu.Lock()
+			e.hub = hub
+			e.mu.Unlock()
+			var failed, left atomic.Int32
+			left.Store(int32(tc.all))
+			var wg sync.WaitGroup
+			for range tc.at {
+				wg.Go(func() {
+					for left.Add(-1) >= 0 {
+						if resp, body := e.do(http.MethodGet, host(p), "/x"); resp.StatusCode != http.StatusOK || body != "app:/x" {
+							failed.Add(1)
+						}
+					}
+				})
+			}
+			wg.Wait()
+			if n := failed.Load(); n != 0 {
+				t.Errorf("%d of %d requests failed", n, tc.all)
+			}
+		})
+	}
 }
 
 // TestThroughTunnel serves previews through a real agent tunnel: the
@@ -111,7 +209,7 @@ func TestThroughTunnel(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	closed := e.add(v, previews.AddRequest{Port: conn.LocalAddr().(*net.TCPAddr).Port, Access: previews.AccessPublic})
-	hub := agentTunnel(t, v.ID)
+	hub := agentTunnel(t, v.ID, 0, tunnel.LoopbackDialer{})
 	e.mu.Lock()
 	e.hub = hub
 	e.mu.Unlock()

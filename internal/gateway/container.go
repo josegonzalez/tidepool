@@ -91,7 +91,7 @@ func (ss *session) openContainer(ctx context.Context, t Target, host string, por
 				tunnel.MaxContainerForwards, t.Name)
 		case errors.Is(err, tunnel.ErrTooManyStreams):
 			reason = ssh.ResourceShortage
-			msg = fmt.Sprintf("server %q has as many connections through its agent as it may; close one and try again", t.Name)
+			msg = fmt.Sprintf("server %q has too many connections open for another forward; close one of yours you don't need, or try again in a moment", t.Name)
 		}
 		return nil, nil, &ssh.OpenChannelError{Reason: reason, Message: msg}
 	}

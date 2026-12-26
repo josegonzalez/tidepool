@@ -32,7 +32,8 @@ import (
 var (
 	// ErrNoTunnel means the agent has no tunnel open.
 	ErrNoTunnel = errors.New("tunnel: the agent has no tunnel open")
-	// ErrTooManyStreams means the tunnel has MaxStreams open.
+	// ErrTooManyStreams means the tunnel has MaxStreams open, or as many
+	// as streams of the kind, or the user, may bring it to.
 	ErrTooManyStreams = errors.New("tunnel: the tunnel has as many streams open as it may")
 	// ErrRefused means the agent refused the stream.
 	ErrRefused = errors.New("tunnel: the agent refused the stream")
@@ -97,12 +98,35 @@ type Tunnel struct {
 	// forwards and lookups bound the forwards into the devcontainer
 	// (DialForward).
 	forwards, lookups slots
-	// noContainer is set while the agent's last answer to a forward was
-	// that no devcontainer runs.
-	noContainer atomic.Bool
-	// taking is held to take one of slots.
+	// noContainer is when the agent's last answer to a forward came, while
+	// that was that no devcontainer runs, and clock tells how old it is.
+	noContainer atomic.Pointer[time.Time]
+	clock       clock.Clock
+	// taking is held to take one of slots or give it back, and guards
+	// users, how many of them each user's connections hold (DialUser), and
+	// freed, closed when one is given back, nil when nobody waits for that.
 	taking sync.Mutex
+	users  map[string]int
+	freed  chan struct{}
 }
+
+// How the streams of a tunnel are shared out, so that a few users can't
+// take them all (DialUser).
+const (
+	// keptStreams are the streams connections never take, so the control
+	// server's own get through, as those that end a user's access.
+	keptStreams = 8
+	// fewConns is how many connections a user has before the next one
+	// leaves keptForFew more streams, for users who have fewer.
+	fewConns   = 4
+	keptForFew = 16
+	// keptFromOthers is what forwards into the devcontainer and previews
+	// leave, as a user with many connections does.
+	keptFromOthers = keptStreams + keptForFew
+	// keptFromPublic is what public previews leave: more than private ones
+	// do, so anonymous visitors can't take the last a private one may have.
+	keptFromPublic = keptFromOthers + 8
+)
 
 // Close ends the tunnel and every stream in it.
 func (t *Tunnel) Close() error { return t.sess.Close() }
@@ -131,6 +155,31 @@ func From(ctx context.Context) *Tunnel {
 // and returns it once the agent has connected it.
 func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 	return t.open(ctx, Header{Type: TypeDial, Port: port})
+}
+
+// DialUser is Dial for a connection of the user's, which can't take the
+// last of the tunnel's streams: ErrTooManyStreams when fewer than
+// keptStreams would be left, or, for a user with fewConns connections or
+// more in the tunnel, fewer than keptForFew besides. A connection counts as
+// its user's until its stream is gone. With account, the connection keeps a
+// second stream free for the request for its user's account
+// (GuestRequest.Conn) until that is made or the connection closes.
+func (t *Tunnel) DialUser(ctx context.Context, user string, port int, account bool) (net.Conn, error) {
+	n := 1
+	if account {
+		n = 2
+	}
+	c, err := t.openTaken(ctx, Header{Type: TypeDial, Port: port}, t.takeUserSlots(user, n), func() { t.giveUserSlot(user) })
+	switch {
+	case !account || errors.Is(err, ErrTooManyStreams):
+	case err != nil:
+		t.giveSlot()
+	default:
+		sc := c.(*slotConn)
+		sc.spareOf = t
+		sc.spare.Store(true)
+	}
+	return c, err
 }
 
 // Refresh tells the agent that the keys it trusts changed, so it reads
@@ -391,18 +440,105 @@ func (t *Tunnel) takeSlot(kept int) bool {
 	return len(t.slots) < cap(t.slots)-kept && t.slots.take()
 }
 
+// takeUserSlots takes n slots for a connection of the user's (DialUser),
+// which counts once.
+func (t *Tunnel) takeUserSlots(user string, n int) bool {
+	t.taking.Lock()
+	defer t.taking.Unlock()
+	kept := keptStreams
+	if t.users[user] >= fewConns {
+		kept = keptFromOthers
+	}
+	if len(t.slots)+n > cap(t.slots)-kept {
+		return false
+	}
+	for range n {
+		t.slots.take()
+	}
+	t.count(user)
+	return true
+}
+
+// count counts one more stream of the user's, with taking held.
+func (t *Tunnel) count(user string) {
+	if t.users == nil {
+		t.users = map[string]int{}
+	}
+	t.users[user]++
+}
+
+// giveUserSlot gives back a slot that counts for the user.
+func (t *Tunnel) giveUserSlot(user string) {
+	t.taking.Lock()
+	defer t.taking.Unlock()
+	if t.users[user]--; t.users[user] == 0 {
+		delete(t.users, user)
+	}
+	t.freeSlot()
+}
+
+// giveSlot gives back what takeSlot took.
+func (t *Tunnel) giveSlot() {
+	t.taking.Lock()
+	defer t.taking.Unlock()
+	t.freeSlot()
+}
+
+// freeSlot frees a slot and tells those waiting for one, with taking held.
+func (t *Tunnel) freeSlot() {
+	t.slots.give()
+	if t.freed != nil {
+		close(t.freed)
+		t.freed = nil
+	}
+}
+
+// nextFreed returns what closes once a stream is gone from the tunnel.
+func (t *Tunnel) nextFreed() <-chan struct{} {
+	t.taking.Lock()
+	defer t.taking.Unlock()
+	if t.freed == nil {
+		t.freed = make(chan struct{})
+	}
+	return t.freed
+}
+
+// openAccount is open for the request for the user's account, which counts
+// among their connections until its stream is gone (DialUser). It takes the
+// slot that conn, when it is the connection that waits for the account,
+// kept for it, and otherwise one of its own, as when the agent opened
+// another tunnel since.
+func (t *Tunnel) openAccount(ctx context.Context, user string, conn net.Conn) (net.Conn, error) {
+	var taken bool
+	if sc, ok := conn.(*slotConn); ok && sc.spareOf == t && sc.spare.CompareAndSwap(true, false) {
+		t.taking.Lock()
+		t.count(user)
+		t.taking.Unlock()
+		taken = true
+	} else {
+		taken = t.takeUserSlots(user, 1)
+	}
+	return t.openTaken(ctx, Header{Type: TypeGuest}, taken, func() { t.giveUserSlot(user) })
+}
+
 // openKeeping is open for a stream that leaves kept slots free.
 func (t *Tunnel) openKeeping(ctx context.Context, hdr Header, kept int) (net.Conn, error) {
-	if !t.takeSlot(kept) {
+	return t.openTaken(ctx, hdr, t.takeSlot(kept), t.giveSlot)
+}
+
+// openTaken is open for a stream whose slot was taken, or not, and that
+// give gives back once the stream is gone.
+func (t *Tunnel) openTaken(ctx context.Context, hdr Header, taken bool, give func()) (net.Conn, error) {
+	if !taken {
 		return nil, ErrTooManyStreams
 	}
 	yst, err := t.sess.OpenStream()
 	if err != nil {
-		t.slots.give()
+		give()
 		return nil, fmt.Errorf("tunnel: opening a stream: %w", err)
 	}
 	st := t.mux.stream(yst)
-	c := newSlotConn(st, t.slots)
+	c := newSlotConn(st, give)
 	c.ended = t.Done()
 	// The header and the reply are bounded by dialTimeout, and by ctx.
 	_ = st.SetDeadline(time.Now().Add(dialTimeout))
@@ -519,13 +655,14 @@ func refresh(ctx context.Context, h *Hub, t *Tunnel, clk clock.Clock, log *slog.
 }
 
 // DialAgent opens a stream to port on agent's loopback through its
-// tunnel, for the gateway (§7.11).
-func DialAgent(ctx context.Context, h *Hub, agent pki.Identity, port int) (net.Conn, error) {
+// tunnel, for a connection of the user's through the gateway (§7.11,
+// DialUser).
+func DialAgent(ctx context.Context, h *Hub, agent pki.Identity, user string, port int, account bool) (net.Conn, error) {
 	t, ok := h.Get(agent)
 	if !ok {
 		return nil, ErrNoTunnel
 	}
-	return t.Dial(ctx, port)
+	return t.DialUser(ctx, user, port, account)
 }
 
 // HandlerOptions configures Handler.
@@ -609,7 +746,7 @@ func Handler(o HandlerOptions) http.Handler {
 		sess, _ := yamux.Server(newFrameGuard(mux, time.Now), muxConfig(o.Logger))
 		addr := audit.RequestFrom(r.Context()).ClientIP
 		t := &Tunnel{Agent: agent, Serial: serial, Addr: addr, sess: sess, mux: mux, slots: make(slots, MaxStreams),
-			forwards: make(slots, MaxContainerForwards), lookups: make(slots, containerLookups)}
+			forwards: make(slots, MaxContainerForwards), lookups: make(slots, containerLookups), clock: clock.New()}
 		ctx = WithTunnel(ctx, t)
 		log := o.Logger.With(slog.String("agent", agent.String()), slog.String("serial", serial), slog.String("client_ip", addr))
 		// The tunnel is dialable, and replaces the agent's earlier one,

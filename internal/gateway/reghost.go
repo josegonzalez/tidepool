@@ -424,6 +424,9 @@ func (s *Server) openHost(ctx context.Context, c *conn, u auth.User, t Target) (
 		}
 		if c.seeHost(gen, a) {
 			s.watchGrant(c, u.ID, a)
+			if h, ok := c.hostOf(); ok && h.own {
+				ctx = context.WithValue(ctx, withAccount{}, true)
+			}
 			nc, err := s.o.DialHost(ctx, a.Host)
 			if errors.Is(err, hosts.ErrAddressRefused) {
 				s.log.Warn("gateway: not connecting to a host", slog.String("host", a.Host.ID), slog.String("name", a.Host.Name),

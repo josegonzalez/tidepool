@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -29,11 +30,11 @@ const (
 	// answer at once. The next waits for one of them: on a server
 	// without a devcontainer every forward asks first.
 	containerLookups = 8
-	// keptStreams are the streams a forward never takes, so sessions,
-	// previews and the control server's own streams get through.
-	keptStreams = 8
 	// maxChunk is the most a frame of a forward's holds.
 	maxChunk = 32 << 10
+	// containerAnswerFor is how long the agent's answer that no
+	// devcontainer runs holds for forwards it can't be asked about.
+	containerAnswerFor = time.Minute
 )
 
 var (
@@ -48,8 +49,9 @@ var (
 // or ::1, in the owner's devcontainer. It is ErrNoContainer when the
 // agent answers that none is running, or is of a version without
 // container streams, or when it can't be asked for want of a stream and
-// its last answer was that. The connection has a CloseWrite, after which it
-// can be read for as long as the other side takes.
+// its last answer, at most containerAnswerFor ago, was that. The connection has a CloseWrite, after which it
+// can be read for as long as the other side takes. It leaves
+// keptFromOthers streams free.
 func (t *Tunnel) DialForward(ctx context.Context, host string, port int) (net.Conn, error) {
 	if len(t.forwards) == cap(t.forwards) {
 		return nil, ErrTooManyForwards
@@ -62,17 +64,22 @@ func (t *Tunnel) DialForward(ctx context.Context, host string, port int) (net.Co
 	case <-t.Done():
 		return nil, ErrNoTunnel
 	}
-	c, err := t.openKeeping(ctx, Header{Type: TypeContainer, Host: host, Port: port, Framed: true}, keptStreams)
+	c, err := t.openKeeping(ctx, Header{Type: TypeContainer, Host: host, Port: port, Framed: true}, keptFromOthers)
 	var refused *RefusedError
 	if errors.Is(err, ErrTooManyStreams) || (errors.As(err, &refused) && refused.Full) {
 		// The question couldn't be asked.
-		if t.noContainer.Load() {
+		if at := t.noContainer.Load(); at != nil && t.clock.Since(*at) < containerAnswerFor {
 			return nil, ErrNoContainer
 		}
 		return nil, ErrTooManyStreams
 	}
 	if none := errors.Is(err, ErrNoContainer); none || err == nil || refused != nil {
-		t.noContainer.Store(none)
+		var at *time.Time
+		if none {
+			now := t.clock.Now()
+			at = &now
+		}
+		t.noContainer.Store(at)
 	}
 	if err != nil {
 		return nil, err
@@ -88,15 +95,34 @@ func (t *Tunnel) DialForward(ctx context.Context, host string, port int) (net.Co
 
 // DialPreview opens a stream to the port in the owner's devcontainer, or
 // on the server's own loopback when none is running or nothing in it
-// listens on the port.
-func (t *Tunnel) DialPreview(ctx context.Context, port int) (net.Conn, error) {
-	c, err := t.open(ctx, Header{Type: TypeContainer, Port: port, Fallback: true})
+// listens on the port. It leaves keptFromOthers free, or for a public
+// preview keptFromPublic, and answers a *CrowdedError when it can't.
+func (t *Tunnel) DialPreview(ctx context.Context, port int, public bool) (net.Conn, error) {
+	kept := keptFromOthers
+	if public {
+		kept = keptFromPublic
+	}
+	// Before the stream is asked for, so none that is freed meanwhile is
+	// missed.
+	freed := t.nextFreed()
+	c, err := t.openKeeping(ctx, Header{Type: TypeContainer, Port: port, Fallback: true}, kept)
 	if errors.Is(err, ErrNoContainer) {
 		// An agent without container streams.
-		return t.Dial(ctx, port)
+		c, err = t.openKeeping(ctx, Header{Type: TypeDial, Port: port}, kept)
+	}
+	if errors.Is(err, ErrTooManyStreams) {
+		return nil, &CrowdedError{Freed: freed}
 	}
 	return c, err
 }
+
+// CrowdedError is ErrTooManyStreams for a caller that may wait: Freed
+// closes once a stream is gone, when it can try again.
+type CrowdedError struct{ Freed <-chan struct{} }
+
+func (*CrowdedError) Error() string { return ErrTooManyStreams.Error() }
+
+func (*CrowdedError) Unwrap() error { return ErrTooManyStreams }
 
 // DialAgentForward is DialForward through the agent's open tunnel,
 // ErrNoTunnel when it has none.
@@ -110,12 +136,12 @@ func DialAgentForward(ctx context.Context, h *Hub, agent pki.Identity, host stri
 
 // DialAgentPreview is DialPreview through the agent's open tunnel,
 // ErrNoTunnel when it has none.
-func DialAgentPreview(ctx context.Context, h *Hub, agent pki.Identity, port int) (net.Conn, error) {
+func DialAgentPreview(ctx context.Context, h *Hub, agent pki.Identity, port int, public bool) (net.Conn, error) {
 	t, ok := h.Get(agent)
 	if !ok {
 		return nil, ErrNoTunnel
 	}
-	return t.DialPreview(ctx, port)
+	return t.DialPreview(ctx, port, public)
 }
 
 // ServeContainer relays an accepted container stream to c, the

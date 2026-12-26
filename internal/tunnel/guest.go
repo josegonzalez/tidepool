@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -34,6 +35,14 @@ type GuestRequest struct {
 	// removed, so no certificate logs in to it, and its processes are
 	// killed. The account and its home stay.
 	Remove bool `json:"remove,omitempty"`
+	// User is the id of the user whose connection waits for the account,
+	// which the request then counts for as one of theirs (DialUser). It is
+	// "" for the control server's own requests, as those that take
+	// something away, which may use every stream. The agent isn't told.
+	User string `json:"-"`
+	// Conn is that connection when it was opened before the account is
+	// asked for, with a stream kept for this (DialUser).
+	Conn net.Conn `json:"-"`
 }
 
 // GuestResult is what a guest stream's agent writes once it is done.
@@ -74,7 +83,13 @@ func WriteGuestResult(s *Stream, r GuestResult) error {
 // error, and the result it wrote; an agent without guest streams answers
 // ErrRefused.
 func (t *Tunnel) Guest(ctx context.Context, req GuestRequest) (GuestResult, error) {
-	c, err := t.open(ctx, Header{Type: TypeGuest})
+	var c net.Conn
+	var err error
+	if req.User != "" {
+		c, err = t.openAccount(ctx, req.User, req.Conn)
+	} else {
+		c, err = t.open(ctx, Header{Type: TypeGuest})
+	}
 	if err != nil {
 		return GuestResult{}, err
 	}

@@ -28,6 +28,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -620,11 +621,16 @@ func (s slots) give() { <-s }
 // drain starts once it has returned.
 type slotConn struct {
 	net.Conn
-	once  sync.Once
-	slots slots
+	once sync.Once
+	// give gives the slot back.
+	give func()
 	// also, when set, holds one more slot, given back with the stream's:
 	// that of a forward into the devcontainer.
 	also slots
+	// spare is set while the connection keeps one more slot for the request
+	// for its user's account, one of spareOf's (DialUser).
+	spare   atomic.Bool
+	spareOf *Tunnel
 	// reader is held by the stream's one reader: a Read while it reads,
 	// then the drain, which keeps it for good.
 	reader chan struct{}
@@ -635,8 +641,8 @@ type slotConn struct {
 	ended <-chan struct{}
 }
 
-func newSlotConn(c net.Conn, s slots) *slotConn {
-	return &slotConn{Conn: c, slots: s, reader: make(chan struct{}, 1), closed: make(chan struct{})}
+func newSlotConn(c net.Conn, give func()) *slotConn {
+	return &slotConn{Conn: c, give: give, reader: make(chan struct{}, 1), closed: make(chan struct{})}
 }
 
 // Read reads the stream until Close, one reader at a time.
@@ -709,6 +715,9 @@ func (c *slotConn) Close() error {
 	})
 	err := c.Conn.Close()
 	if first {
+		if c.spare.CompareAndSwap(true, false) {
+			c.spareOf.giveSlot()
+		}
 		// yamux's own close timer started in Close above, so the drain
 		// doesn't end before yamux drops the stream.
 		deadline := time.Now().Add(closeTimeout)
@@ -717,7 +726,7 @@ func (c *slotConn) Close() error {
 				if c.also != nil {
 					c.also.give()
 				}
-				c.slots.give()
+				c.give()
 			}()
 			// The drain keeps the reader for good.
 			c.reader <- struct{}{}

@@ -305,9 +305,23 @@ func TestHostAgentWithoutAccounts(t *testing.T) {
 	t.Parallel()
 	h := newAccountEnv(t, false)
 	h.agent.fail(&tunnel.RefusedError{Reason: "busy", Full: true})
-	_ = h.refused("db-1", h.key)
+	if msg := h.refused("db-1", h.key); !strings.Contains(msg, `host "db-1" has too many connections open`) {
+		t.Errorf("a busy host: %q", msg)
+	}
+	h.agent.mu.Lock()
+	kept := h.agent.last.Conn
+	h.agent.mu.Unlock()
+	if kept == nil {
+		t.Error("the account wasn't asked for with its connection")
+	}
 	h.accounts.TunnelOpened(h.host.ID)
 	h.accounts.Wait()
+	h.agent.mu.Lock()
+	user := h.agent.last.User
+	h.agent.mu.Unlock()
+	if user != "" {
+		t.Errorf("ending an account counts for %q", user)
+	}
 	h.accounts.TunnelOpened(h.host.ID)
 	h.want("busy", "make ivy", "end ivy", "end ivy")
 	h.agent.fail(&tunnel.RefusedError{Reason: "no guest streams"})

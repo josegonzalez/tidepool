@@ -66,7 +66,7 @@ func newSharedPreviews(t *testing.T) *sharedPreviews {
 			a, err := s.auth.ServerAccess(ctx, userID, vmID)
 			return a.Shared, err
 		},
-		Dial: func(ctx context.Context, _ string, _ int) (net.Conn, error) {
+		Dial: func(ctx context.Context, _ string, _ int, _ bool) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", app.Listener.Addr().String())
 		}})

@@ -129,7 +129,7 @@ func newEnv(t *testing.T) *env {
 			}
 			return ok, err
 		},
-		Dial: func(ctx context.Context, vmID string, port int) (net.Conn, error) {
+		Dial: func(ctx context.Context, vmID string, port int, public bool) (net.Conn, error) {
 			e.mu.Lock()
 			e.dialed = append(e.dialed, fmt.Sprintf("%s:%d", vmID, port))
 			err, hub := e.dialErr, e.hub
@@ -138,7 +138,7 @@ func newEnv(t *testing.T) *env {
 				return nil, err
 			}
 			if hub != nil {
-				return previews.TunnelDialer(hub)(ctx, vmID, port)
+				return previews.TunnelDialer(hub)(ctx, vmID, port, public)
 			}
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", app.Listener.Addr().String())

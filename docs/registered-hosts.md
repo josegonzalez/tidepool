@@ -62,6 +62,8 @@ The host's profile sets how sessions are recorded (all output and input by defau
 
 The gateway connects only to a host whose SSH host key Tidepool has pinned, as described under [Host keys](#host-keys).
 
+All connections to a host with an agent share one tunnel, which has room for 56 at once, web terminals, mosh and `ssh -J` included. One user can have up to 20. Once 40 are open, only users with fewer than 4 connections to that host get another. The gateway then tells the others that the host has too many connections open. The same goes for servers, where previews and forwards into a devcontainer take from the same 56 and stop at 40 too, public previews at 32.
+
 An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`, and two lines that `tidepool hosts add` prints, see [Certificates for one host only](#certificates-for-one-host-only). When the gateway says that a host didn't accept a login, check that file, those lines, that there are none with the id of an earlier registration (sshd reads the first ones only), and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
 
 From OpenSSH 9.8 on, sshd turns an address away for a while after a few failed logins from it, or after connections that never log in. All users of an agentless host share the address the gateway comes from, so one user's failures can keep everyone out. When the gateway says that the host's sshd takes no new connections right now, exempt that address in the host's `sshd_config` and reload sshd:

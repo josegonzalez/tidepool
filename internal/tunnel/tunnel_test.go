@@ -277,7 +277,7 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 		t.Errorf("opened %q", id)
 	}
 	port := echoServer(t)
-	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, port)
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", port, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 	_ = conn.Close()
 	// A preview's dial reaches a server without a devcontainer on its
 	// own loopback, and a forward is told there is none.
-	conn, err = DialAgentPreview(t.Context(), e.hub, tn.Agent, port)
+	conn, err = DialAgentPreview(t.Context(), e.hub, tn.Agent, port, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,13 +879,13 @@ func TestDialEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := DialAgent(ctx, e.hub, tn.Agent, 22); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := DialAgent(ctx, e.hub, tn.Agent, "u1", 22, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Dial = %v", err)
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Dial took %v after its context ended", d)
 	}
-	if _, err := DialAgent(ctx, e.hub, pki.Identity{Kind: pki.KindVM, ID: "nobody"}, 22); !errors.Is(err, ErrNoTunnel) {
+	if _, err := DialAgent(ctx, e.hub, pki.Identity{Kind: pki.KindVM, ID: "nobody"}, "u1", 22, false); !errors.Is(err, ErrNoTunnel) {
 		t.Errorf("DialAgent(no tunnel) = %v", err)
 	}
 }
@@ -898,7 +898,7 @@ func TestSlotConnHalfClose(t *testing.T) {
 	defer func() { _ = b.Close() }()
 	s := make(slots, 1)
 	s.take()
-	c := newSlotConn(a, s)
+	c := newSlotConn(a, s.give)
 	_ = c.CloseWrite()
 	if s.take() {
 		t.Fatal("CloseWrite gave the slot back")
@@ -921,7 +921,7 @@ func TestSlotConnCloseDuringRead(t *testing.T) {
 	s := make(slots, 1)
 	s.take()
 	rc := &readCountConn{Conn: a, entered: make(chan struct{}, 4), overlap: make(chan struct{}, 1)}
-	c := newSlotConn(rc, s)
+	c := newSlotConn(rc, s.give)
 	read := make(chan error, 1)
 	go func() {
 		_, err := c.Read(make([]byte, 1))
@@ -992,7 +992,7 @@ func TestDialAgentCloseDuringRead(t *testing.T) {
 	c := e.dial(t, "vm1", 10)
 	go c.Serve(t.Context(), LoopbackDialer{})
 	tn := e.waitTunnel(t, "vm1")
-	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, echoServer(t))
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", echoServer(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}

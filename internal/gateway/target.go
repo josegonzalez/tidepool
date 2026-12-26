@@ -194,10 +194,40 @@ func RequireProxySignIn(stale func(auth.User) bool) func(context.Context, auth.U
 	}
 }
 
-// TunnelDialer dials a target's sshd at port through its agent's tunnel.
+// dialUser is the key of the id of the user a target is dialed for.
+type dialUser struct{}
+
+// withAccount is the key set when the user's own account is asked for over
+// the target's tunnel once the connection is open, and accountConn that of
+// the connection then (tunnel.GuestRequest.Conn).
+type (
+	withAccount struct{}
+	accountConn struct{}
+)
+
+// crowded reports whether err is that of a tunnel with no stream left for
+// what was asked.
+func crowded(err error) bool {
+	refused, ok := errors.AsType[*tunnel.RefusedError](err)
+	return errors.Is(err, tunnel.ErrTooManyStreams) || ok && refused.Full
+}
+
+// tooCrowded refuses a connection to a target whose tunnel is crowded.
+func tooCrowded(t Target) *Refusal {
+	return &Refusal{Code: CodeTooMany, Message: fmt.Sprintf(
+		"%s %q has too many connections open; close one of yours you don't need, or try again in a moment", t.kind(), t.Name)}
+}
+
+// TunnelDialer dials a target's sshd at port through its agent's tunnel,
+// for the user the hop is for, whose share of its streams is limited
+// (tunnel.Tunnel.DialUser).
 func TunnelDialer(hub *tunnel.Hub, port int) Dialer {
 	return func(ctx context.Context, t Target) (net.Conn, error) {
-		c, err := tunnel.DialAgent(ctx, hub, t.Agent, port)
+		user, _ := ctx.Value(dialUser{}).(string)
+		c, err := tunnel.DialAgent(ctx, hub, t.Agent, user, port, ctx.Value(withAccount{}) != nil)
+		if crowded(err) {
+			return nil, tooCrowded(t)
+		}
 		if errors.Is(err, tunnel.ErrNoTunnel) {
 			return nil, &Refusal{Code: CodeAgentOffline,
 				Message: fmt.Sprintf("%s %q is not connected to Tidepool right now; try again in a moment", t.kind(), t.Name)}
