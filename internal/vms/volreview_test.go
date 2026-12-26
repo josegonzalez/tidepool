@@ -310,7 +310,7 @@ func TestFailedChangesGiveBack(t *testing.T) {
 	if _, err := e.svc.AttachVolume(e.ctx, da.ID, c.ID); err != nil {
 		t.Fatal(err)
 	}
-	h := e.fake.HangNext()
+	h := e.fake.HangOn(providers.ModeVolumeDetach)
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.svc.DetachVolume(e.ctx, da.ID)

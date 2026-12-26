@@ -82,7 +82,7 @@ The module has one host, and it doesn't use the server's region. Use one provide
 | `sizes` | `1cpu-1g`, `2cpu-4g`, `4cpu-8g` | The sizes templates may choose, a list of `{ name, cpus, memory, hourly_cents }`, with `memory` in MiB and `hourly_cents` optional. A template's `size` must be one of them; without one, a server gets the first. With `hourly_cents`, the module reports it as the server's cost estimate. |
 | `runtimes` | `["runc", "runsc"]` | The runtimes templates may choose, among `runc`, `runsc` (gVisor), `sysbox-runc` and `privileged`. The first is used without the option. `privileged` is root on the host. |
 | `networks` | `[]` | The Docker networks templates may join. With none, containers use Docker's bridge and the agent's tunnel. |
-| `stop_timeout` | `10` | Seconds a container has to stop on stop and destroy before it is killed. |
+| `stop_timeout` | `10` | Seconds a container has to stop on stop and destroy before it is killed. Keep it well below the provider's `timeout`. |
 | `helper_image` | `busybox:1.37` pinned by digest | The image snapshots are archived and restored in, with `tar`, as the Docker script's `DOCKER_PROVIDER_HELPER_IMAGE`. |
 
 ## Template options

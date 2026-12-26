@@ -205,9 +205,44 @@ func (s *Service) AttachVolume(ctx context.Context, id, targetID string) (Volume
 	})
 }
 
+// checkOff asks the provider whether the instance of the stopped server
+// that the data volume is attached to is off: a stop may have returned
+// before it was. What else keeps the volume from a detach is begin's to
+// say.
+func (s *Service) checkOff(ctx context.Context, id string) error {
+	v, err := s.GetVolume(ctx, id)
+	if err != nil || v.Kind != VolumeData || v.AttachedVMID == "" || busy(v.State) {
+		return err
+	}
+	t, err := s.Get(ctx, v.AttachedVMID)
+	if err != nil || t.State != StateStopped || t.InstanceID == "" {
+		return err
+	}
+	name, err := s.providerName(ctx, t)
+	if err != nil {
+		return err
+	}
+	resp, err := s.provs.Call(ctx, name, resource(t), providers.Request{Mode: providers.ModeStatus, InstanceID: t.InstanceID, Region: t.Region})
+	if err != nil {
+		return err
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	switch st.State {
+	case providers.StateStopped:
+		return nil
+	case providers.StateGone:
+		return &VolumeStateError{Problem: "the provider says the instance of " + t.Name + " is gone; terminate the server to free the volume"}
+	}
+	return &VolumeStateError{Problem: "the provider doesn't report " + t.Name + " as stopped yet; try again once it is off"}
+}
+
 // DetachVolume detaches the data volume from its server, which must be
-// stopped (§7.9.4). Audited as volume.detach.
+// stopped, also for the provider (§7.9.4). Audited as volume.detach.
 func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
+	if err := s.checkOff(ctx, id); err != nil {
+		return Volume{}, err
+	}
 	var t VM
 	v, err := s.begin(ctx, id, VolumeDetaching, func(tx *sql.Tx, v Volume) error {
 		if v.AttachedVMID == "" {
