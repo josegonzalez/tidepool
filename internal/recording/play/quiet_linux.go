@@ -9,3 +9,6 @@ const (
 	setSettings   = unix.TCSETS
 	setAndDiscard = unix.TCSETSF
 )
+
+// dropInput drops what was typed and not read.
+func dropInput(fd int) error { return unix.IoctlSetInt(fd, unix.TCFLSH, unix.TCIFLUSH) }
