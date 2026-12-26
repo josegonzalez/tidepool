@@ -14,10 +14,43 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store/internal/storeseam"
 )
 
-// template is a migrated database file's bytes, made once per test
-// binary: copying it is much faster than applying every migration to a
+// template is a migrated database file's bytes, read or made once per
+// test binary: copying it is much faster than applying every migration to a
 // new file, most of all under the race detector.
-var template = sync.OnceValues(func() ([]byte, error) { return newTemplate(os.TempDir()) })
+var template = sync.OnceValues(func() ([]byte, error) { return sharedTemplate(os.Getenv(templatesEnv)) })
+
+// templatesEnv names a folder, new for each run of the tests, that the
+// run's test binaries share the migrated database in, so only the first
+// of them applies the migrations. scripts/coverage.sh sets it. A folder
+// kept between runs would hand out the database of older migrations.
+const templatesEnv = "TIDEPOOL_STORETEST_TEMPLATES"
+
+// sharedTemplate returns the migrated database in dir, making it when it
+// isn't there yet. Without a dir it makes one for this binary alone.
+func sharedTemplate(dir string) ([]byte, error) {
+	if dir == "" {
+		return newTemplate(os.TempDir())
+	}
+	path := filepath.Join(dir, "tidepool.db")
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- the folder the run made.
+	if !errors.Is(err, os.ErrNotExist) {
+		return data, err
+	}
+	if data, err = newTemplate(dir); err != nil {
+		return nil, err
+	}
+	// Binaries that start together may each make one; whichever is
+	// there is whole.
+	f, err := os.CreateTemp(dir, "tidepool-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return nil, err
+	}
+	return data, os.Rename(f.Name(), path) // #nosec G703 -- the folder the run made.
+}
 
 // New opens a new database in a temporary directory of the test, with
 // every migration applied, and closes it when the test ends. Each call
@@ -74,14 +107,14 @@ func newTemplate(parent string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() { _ = os.RemoveAll(dir) }() // #nosec G703 -- the folder this function made.
 	path := filepath.Join(dir, "tidepool.db")
 	s, err := store.Open(context.Background(), path, withoutSync())
 	if err != nil {
 		return nil, err
 	}
 	cerr := s.Close()
-	data, rerr := os.ReadFile(path) // #nosec G304 -- the file this function just made in its own temporary folder.
+	data, rerr := os.ReadFile(path) // #nosec G304 G703 -- the file this function just made in its own temporary folder.
 	return data, errors.Join(cerr, rerr)
 }
 

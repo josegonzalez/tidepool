@@ -177,3 +177,27 @@ func TestCloseStore(t *testing.T) {
 		t.Errorf("errors after a failed close = %v", tb.errors)
 	}
 }
+
+// TestSharedTemplate: the binaries of a run make one template between
+// them, and one that can't be read or written is an error.
+func TestSharedTemplate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, err := sharedTemplate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := sharedTemplate(dir)
+	if err != nil || !bytes.Equal(first, second) {
+		t.Errorf("the second template differs: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Errorf("the folder has %v, %v", files, err)
+	}
+	if _, err := sharedTemplate(filepath.Join(dir, "missing")); err == nil {
+		t.Error("made a template in a missing folder")
+	}
+	if own, err := sharedTemplate(""); err != nil || len(own) == 0 {
+		t.Errorf("without a folder: %d bytes, %v", len(own), err)
+	}
+}
