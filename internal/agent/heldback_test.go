@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,9 +15,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
-	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/directsession"
-	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -88,9 +87,10 @@ func TestDirectAccessWithoutTheShell(t *testing.T) {
 	apply(false, on, true, k1, k2, k3)
 	logsIn()
 	open(true)
-	// Without a recording there is nothing to skip.
+	// Without a recording either, as a session the agent doesn't know of
+	// couldn't be ended.
 	apply(false, off, true, k1, k2, k3)
-	logsIn(forwards+k1, forwards+k2)
+	logsIn()
 	open(true)
 	apply(false, on, true, k1, k2, k3)
 	logsIn()
@@ -139,6 +139,56 @@ func TestDirectAccessWithoutTheShell(t *testing.T) {
 	open(false)
 }
 
+// TestDirectAccessTakenAwayFirst: what a plan takes away is gone before
+// the login shell is set, which another program can hold up for minutes,
+// and until it is set nobody logs in with another shell.
+func TestDirectAccessTakenAwayFirst(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	f.Write("/etc/passwd", shellPasswd("/bin/bash"))
+	k1, _ := authorizedKey(t)
+	k2, _ := authorizedKey(t)
+	k3, _ := authorizedKey(t)
+	var user int
+	var during func()
+	sys := HostSystem{Root: f.Root, Kill: f.Kill, Command: func(ctx context.Context, out io.Writer, name string, args ...string) error {
+		if strings.HasSuffix(name, "usermod") && during != nil {
+			during()
+		}
+		return f.Run(ctx, out, name, args...)
+	}}
+	d := newDirectSessions(sys, t.TempDir(), "", "", f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
+	file := func() string { return f.Read(AuthorizedKeysDir + "/" + fakeLogin) }
+	apply := func(keys ...string) {
+		t.Helper()
+		if err := d.apply(plan(fakeLogin, fakeUID, gen.AgentBootstrapRecordingOutput, false, false, keys...), "vm-1"); err != nil {
+			t.Errorf("apply = %v", err)
+		}
+		d.ending.Wait()
+	}
+	apply(k1, k2)
+	user = f.logIn(f.accept("0B007BCB:C350"))
+	f.Write("/etc/passwd", shellPasswd("/bin/bash"))
+	ran := false
+	during = func() {
+		ran = true
+		d.ending.Wait()
+		if _, err := os.Stat(f.Path(fmt.Sprintf("/proc/%d", user))); err == nil {
+			t.Error("the connection is there while the shell is set")
+		}
+		if got := file(); strings.Contains(got, k2) || strings.Contains(got, k3) || !strings.Contains(got, k1) || len(loginKeys(got)) != 0 {
+			t.Errorf("the keys while the shell is set are\n%s", got)
+		}
+	}
+	apply(k1, k3)
+	if !ran {
+		t.Error("the shell wasn't set")
+	}
+	if got, want := loginKeys(file()), []string{"restrict,pty " + k1, "restrict,pty " + k3}; !slices.Equal(got, want) {
+		t.Errorf("the keys that log in are %q, want %q", got, want)
+	}
+}
+
 // TestDirectAccessTriesAgain: an agent whose plan's keys aren't all in
 // place reads the plan again soon, not only at its next turn.
 func TestDirectAccessTriesAgain(t *testing.T) {
@@ -156,10 +206,12 @@ func TestDirectAccessTriesAgain(t *testing.T) {
 	e.setPlan(http.StatusOK, string(b))
 	run(t, e.newAgentOn(t, t.TempDir(), HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}))
 	tries := func() int { return strings.Count(e.agentLg.String(), "direct access isn't as the plan says yet") }
-	advanced := time.Duration(0)
+	// The clock goes slowly enough for the agent to keep up, and never as
+	// far as its next turn.
+	advanced, last := time.Duration(0), time.Now()
 	step := func() {
-		if advanced < planEvery/2 {
-			advanced += time.Second
+		if advanced < planEvery/2 && time.Since(last) >= 50*time.Millisecond {
+			advanced, last = advanced+time.Second, time.Now()
 			e.clock.Advance(time.Second)
 		}
 	}

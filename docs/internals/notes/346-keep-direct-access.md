@@ -6,24 +6,24 @@
 
 ## What was done
 
-A failure to set the shell no longer empties the keys file. The keys and forwardings that both the last plan and the new one have stay, and nothing is added. What the new plan takes away goes at once and ends the sessions, as ever.
+A failure to set the shell no longer empties the keys file. The agent first writes the keys and forwardings that both the last plan and the new one have, which ends the sessions when the new plan takes something away. Then it sets the shell, and only then it adds what is new.
 
-When the shell isn't Tidepool's after the failure, and the policy has sessions recorded, the keys are held back: they are in the file as comments that start with `#held back: `, which sshd skips. Open sessions go on.
+While the shell isn't Tidepool's, the keys are held back under every policy: they are in the file as comments that start with `#held back: `, which sshd skips. Open sessions go on.
 
 The agent reads its plan again with its backoff until the keys are in place, also when writing the keys file failed.
 
-A periodic push of a sync home has a limit of one hour.
-
 Three rare gaps in how a revocation ends what was open (#335) are closed too, described in that issue's note: a mosh session that waits to be resumed after the clock was set back, a disk so slow that the keys are written more than a few seconds after the account is noted, and a process of the account's whose monitor goes just as the agent looks.
 
-PRD sections updated: §7.12, §7.9.5.
+Four things are left as they are. That the login shell can't be set shows only in the agent's log, not to admins: a heartbeat has nothing to carry such a failure in, so it would take a new field in the API, a place to keep it and one to show it. And after an owner's `chsh` their keys stay in use, with the shell they chose, until the agent reads its next plan, within 5 minutes while its tunnel is open. An agent from before this change, after a rollback, reads the keys held back as comments: it doesn't know of them, so one that is taken away meanwhile doesn't end the sessions it opened. And plans are applied one after the other, so when a key is taken away while an earlier plan's `usermod` waits for the account files, its open sessions end up to 2 minutes later; the key itself logs nobody in meanwhile, as it is held back.
+
+PRD section updated: §7.12.
 
 ## Why
 
 An owner who ran `chsh`, or a `usermod` that found the account files locked, had all their direct sessions ended, because an empty keys file looks like a revocation.
 
-With a shell such as bash, a direct login reads the user's own files before the recorder runs, so the keys can't stay in use when sessions are to be recorded. With the policy `off` there is no recording to skip.
+Setting the shell can take two minutes when the account files stay locked. A key that was taken away must not log in, or keep a session open, for as long.
+
+With a shell such as bash, a direct login reads the user's own files before the recorder runs, so the keys can't stay in use. That holds for the policy `off` too: §7.12 has sessions fail closed there, as the session would be unknown to Tidepool.
 
 The keys that are held back have to be on disk. The next agent compares a plan with the keys file to find what was taken away, and without them a key that is deleted while the agent restarts would leave its sessions open.
-
-A sync worker runs as the owner, who can stop it, and pushes wait for one another. A push that is cut short loses nothing, since the next one skips the files that are stored already. An hour leaves room for one large file on a slow connection.

@@ -190,11 +190,11 @@ func (d *directSessions) changed() {
 // and the account, kept in the state directory, and the owner's keys,
 // written for sshd, none when the template doesn't allow direct access.
 //
-// When the account's login shell can't be made Tidepool's, access stays
-// as the last plan had it, less what this one takes away: the keys and
-// forwardings both have. Where the shell isn't Tidepool's by then, a
-// login could skip the recorder, so if the plan has sessions recorded
-// those keys are held back: they log nobody in, and end no session.
+// What the plan takes away goes first, since setting the login shell can
+// take minutes. Until the shell is Tidepool's, access stays as the last
+// plan had it, less that: the keys and forwardings both have. A login
+// with another shell could skip the recorder, so meanwhile those keys are
+// held back, whatever the policy: they log nobody in, and end no session.
 //
 // It returns an error when the plan's keys aren't all in place and it
 // should be applied again.
@@ -218,26 +218,6 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	if p.DirectKeys != nil {
 		keys = *p.DirectKeys
 	}
-	var failed error
-	hold := false
-	if len(keys) > 0 {
-		// A key logs in only to an account whose login shell runs the
-		// recorder first; an account the account step hasn't made yet
-		// gets its keys once it has (steps.accountReady).
-		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
-		shell := loginShell{sys: d.sys, self: d.self}
-		err := shell.ensure(ctx, cfg.Login)
-		cancel()
-		switch {
-		case errors.Is(err, errNoAccount):
-			keys = nil
-		case err != nil:
-			failed = fmt.Errorf("setting the login shell for direct access: %w", err)
-			hold = policy != recording.PolicyOff && !shell.set(cfg.Login)
-			d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
-				slog.String("error", err.Error()), slog.Bool("logins_refused", hold))
-		}
-	}
 	opts := "restrict,pty"
 	if p.DirectPortForwarding != nil && *p.DirectPortForwarding {
 		opts += ",port-forwarding"
@@ -245,22 +225,50 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	if p.DirectAgentForwarding != nil && *p.DirectAgentForwarding {
 		opts += ",agent-forwarding"
 	}
-	who := revokee{Login: cfg.Login, UID: cfg.UID}
 	d.mu.Lock()
 	last := d.allowed
 	d.mu.Unlock()
-	granted := func(string) (string, bool) { return opts, true }
-	if failed != nil {
-		granted = func(fp string) (string, bool) {
-			had, ok := last[fp]
-			return common(opts, had), ok
+	// kept is what the last plan and this one share.
+	kept := func(fp string) (string, bool) {
+		had, ok := last[fp]
+		return common(opts, had), ok
+	}
+	if len(keys) > 0 {
+		shell := loginShell{sys: d.sys, self: d.self}
+		if len(last) > 0 {
+			if err := d.grant(cfg, keys, kept, !shell.set(cfg.Login)); err != nil {
+				return err
+			}
+		}
+		// A key logs in only to an account whose login shell runs the
+		// recorder first; an account the account step hasn't made yet
+		// gets its keys once it has (steps.accountReady).
+		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+		err := shell.ensure(ctx, cfg.Login)
+		cancel()
+		switch {
+		case errors.Is(err, errNoAccount):
+			keys = nil
+		case err != nil:
+			hold := !shell.set(cfg.Login)
+			d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
+				slog.String("error", err.Error()), slog.Bool("logins_refused", hold))
+			return errors.Join(fmt.Errorf("setting the login shell for direct access: %w", err), d.grant(cfg, keys, kept, hold))
 		}
 	}
+	return d.grant(cfg, keys, func(string) (string, bool) { return opts, true }, false)
+}
+
+// grant writes the account's keys file, of the keys that granted gives
+// options, and ends the account's direct connections when that takes a key
+// or an option away. applying is held.
+func (d *directSessions) grant(cfg directConfig, keys []string, granted func(fp string) (string, bool), hold bool) error {
+	who := revokee{Login: cfg.Login, UID: cfg.UID}
 	allowed, file, err := d.keysFile(cfg.Login, keys, granted, hold)
 	if err != nil {
 		// The agent writes no keys for such an account at all.
 		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
-		return failed
+		return nil
 	}
 	d.mu.Lock()
 	revoke := d.allowed != nil && revoked(d.allowed, allowed)
@@ -290,7 +298,7 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 		}
 		d.endAll(who, moment{})
 	}
-	return failed
+	return nil
 }
 
 // common are the options of a that b has too.
