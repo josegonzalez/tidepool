@@ -152,13 +152,6 @@ func TestShellEntersTheDevcontainer(t *testing.T) {
 	if ran, _ := shellRun(t, o, "tidepool-shell", "-x", "y", "z"); ran[0] != "/bin/zsh" {
 		t.Errorf("other ran %q", ran)
 	}
-	// An interactive session with agent forwarding is told it stops at
-	// the server.
-	o, output, _ = containerSetup(t, goodRecord(), map[string]string{"SSH_CONNECTION": "x", "SSH_AUTH_SOCK": "/tmp/a"})
-	shellRun(t, o, "-tidepool-shell")
-	if _, errOut := output(); !strings.Contains(errOut, devcontainer.NoticeAgent) {
-		t.Errorf("stderr = %q", errOut)
-	}
 	// docker that can't start.
 	o, output, _ = containerSetup(t, goodRecord(), ssh)
 	exectest.Write(t, o.DockerPaths[0], "")

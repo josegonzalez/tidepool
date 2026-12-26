@@ -138,14 +138,16 @@ jobs:
       # What the kill helper reaches, and what can reach it, is the
       # kernel's to say, and only root can start processes of other uids.
       # Entering another network namespace, as a forward into a
-      # devcontainer does, needs root too.
+      # devcontainer does, or another mount namespace, as its SSH agent's
+      # socket does, needs root too.
       # They run in the test binary the unit tests ran in. Building it again
       # compiled most packages a second time: go test compiles the packages
       # it is told to test differently from those they import.
       # A test that is renamed or skipped fails the step.
       - name: Agent tests that need root
         run: |
-          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial)
+          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial TestGiveUpRoot TestContainerSocket
+            TestSocketFolderIsTheUsers)
           status=0
           sudo "$RUNNER_TEMP/agent.test" -test.run "^($(IFS='|'; echo "${tests[*]}"))\$" -test.v -test.timeout 1m > "$RUNNER_TEMP/agent.out" || status=$?
           cat "$RUNNER_TEMP/agent.out"

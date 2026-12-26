@@ -151,9 +151,7 @@ func (w *wrapper) enter(ctx context.Context, r devcontainer.Request) *devcontain
 	if !p.Enter {
 		return nil
 	}
-	if r.Kind == devcontainer.KindShell && w.getenv("SSH_AUTH_SOCK") != "" {
-		w.notice(devcontainer.NoticeAgent)
-	}
+	w.forwardAgent(ctx, r, &p)
 	return &p
 }
 
@@ -174,8 +172,10 @@ func (w *wrapper) enterDirect(ctx context.Context, h Hello) *devcontainer.Plan {
 	return w.enter(ctx, r)
 }
 
-// cleanup ends what the plan's session left running in the container.
+// cleanup ends what the plan's session left running in the container, and
+// first its way to the user's SSH agent.
 func (w *wrapper) cleanup(ctx context.Context, p *devcontainer.Plan) {
+	w.agent.close()
 	if p != nil {
 		p.Cleanup(ctx, w.o.Inspect)
 	}

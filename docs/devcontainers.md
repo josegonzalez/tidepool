@@ -13,6 +13,15 @@ Admins, and users whose permission sets have `host_shell`, reach the server itse
 - When nothing in the devcontainer listens on the port, the forward is refused. For a service on the server itself, forward through `<server>~host`, as in `ssh -N -L 5432:localhost:5432 <server>~host@<gateway>`.
 - At most 16 forwarded connections into a server's devcontainer can be open at once, and none can be opened while 40 connections to the server, forwards and previews are open. On a server without a running devcontainer, forwards go on through the server itself for up to a minute then, and are refused after that. A devcontainer started in that minute may not be noticed: the forward still reaches the server's own port.
 
+## Your SSH agent
+
+When you connect with a forwarded agent (`ssh -A`), `SSH_AUTH_SOCK` works in the devcontainer too, for as long as the session lasts, so `git push` over SSH uses your keys. You need the `agent_forwarding` permission.
+
+- Any program that runs as the devcontainer's remote user can use your agent while such a session is open, your other sessions there and the repository's own code included. Sessions of the same user can't be kept apart, as on a server without a devcontainer. To keep your agent from the repository's code, connect without `-A`, or use it on [the server itself](#reaching-the-server-itself), as in `ssh -A <server>~host@<gateway>`.
+- A `tmux` server you leave running loses the agent with the session that started it. New windows get the agent of the session you attach from, old ones don't.
+- An `SSH_AUTH_SOCK` in the devcontainer's `remoteEnv` is used instead of yours.
+- `sftp`, mosh and the web terminal don't forward your agent.
+
 ## Rebuilding the container
 
 After you change `devcontainer.json`, run `devcontainer up --remove-existing-container --workspace-folder .` in the repository on the server itself. Within 30 seconds new sessions enter the new container, with the remote user, workspace folder and `remoteEnv` it has now. The same goes for a container you start by hand after its first build failed.

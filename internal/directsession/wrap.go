@@ -99,6 +99,11 @@ type WrapOptions struct {
 	// DefaultResumeWindow and DefaultMaxBuffer when zero.
 	ResumeWindow time.Duration
 	MaxBuffer    int
+	// agentPeer reports whether what connected to an agent socket is in the
+	// container with the control groups; peerInCgroups when nil. procCgroup
+	// reads the control groups of a process; from /proc when nil.
+	agentPeer  func(c *net.UnixConn, groups []string) bool
+	procCgroup func(pid int) ([]byte, error)
 }
 
 // drainTime is how long a terminal's output is read after its shell
@@ -190,6 +195,9 @@ type wrapper struct {
 	o    WrapOptions
 	clk  clock.Clock
 	link *link
+	// agent relays the session's SSH agent into the devcontainer, nil when
+	// it doesn't.
+	agent *agentRelay
 }
 
 // notice writes the agent's notice on stderr, which is the session's
@@ -432,6 +440,7 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	env := w.o.secretEnv(w.o.Environ)
 	var extra []*os.File
 	plan := w.enterDirect(ctx, h)
+	defer w.agent.close()
 	if plan != nil {
 		argv, env = append([]string{plan.Path}, plan.Argv...), plan.Env
 		envFile, err := envPipe(plan)
