@@ -75,7 +75,8 @@ type apartStep struct {
 
 // apart is the steps that run beside steps once the suite's server is
 // created, since most of their time is waiting: for a server to start,
-// for an idle timeout, for a job. The owner's home volume is on one
+// for an idle timeout, for a job. The e2e task lets them all run at once,
+// however few cores there are. The owner's home volume is on one
 // server at a time, so their servers start while the suite's holds it
 // and get a home of their own, as they would after it in order, and
 // stepRecreate lets go of it only after each called placed.
@@ -83,13 +84,13 @@ var apart = []apartStep{
 	{"job", stepJob},
 	{"stop on idle", stepIdle},
 	{"registered host", stepHost},
-	{"connections", stepConnections},
+	{"host settings refused", stepHostRefused},
+	{"host settings reloads", stepHostReloads},
 }
 
 // TestDocker runs the steps against the real server, the Docker example
-// provider and the local Docker: the suite's server is created, and then
-// goes through the rest of steps in order while the steps in apart run
-// beside it on servers of their own.
+// provider and the local Docker, and beside them stepConnections, which
+// needs only the servers' image.
 func TestDocker(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("the docker CLI isn't installed")
@@ -100,6 +101,22 @@ func TestDocker(t *testing.T) {
 	arch := dockerArch(t)
 	serverBin, agentBin := binaries(t, arch)
 	buildImage(t, agentBin, arch)
+	t.Run("beside", func(t *testing.T) {
+		t.Run("connections", func(t *testing.T) {
+			t.Parallel()
+			stepConnections(t)
+		})
+		t.Run("steps", func(t *testing.T) {
+			t.Parallel()
+			runSteps(t, serverBin, agentBin, arch)
+		})
+	})
+}
+
+// runSteps starts the server and creates the suite's server on it, which
+// then goes through the rest of steps in order while the steps in apart
+// run beside it on servers of their own.
+func runSteps(t *testing.T, serverBin, agentBin, arch string) {
 	srv := startServer(t, serverBin, agentBin, arch)
 	dir := t.TempDir()
 	s := &suite{srv: srv, api: signIn(t, srv.base), dir: dir, bin: serverBin}

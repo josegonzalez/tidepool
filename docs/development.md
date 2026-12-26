@@ -237,7 +237,7 @@ The OpenTofu runner (`internal/providers/tofu`) copies a module into the call's 
 | `test/ui/` | Browser tests (Playwright) that build and run the binary. |
 | `test/bats/` | bats tests for `scripts/` and the example provider scripts. |
 | `test/dockerprovider/` | The Docker example provider against a real Docker (build tag `dockere2e`, `mise run test:docker`). |
-| `test/e2e/` | The end-to-end suite: the built server, the Docker example provider, a real agent and OpenSSH against a real Docker (build tag `e2e`, `mise run e2e`). Its server goes through `steps` in order, where later milestones add theirs, while the steps in `apart`, which make a server or containers of their own, run beside them. |
+| `test/e2e/` | The end-to-end suite: the built server, the Docker example provider, a real agent and OpenSSH against a real Docker (build tag `e2e`, `mise run e2e`). Its server goes through `steps` in order, where later milestones add theirs, while the steps in `apart`, which make a server or containers of their own, run beside them. An agent may open 5 tunnels at once and one more each 10 seconds, so a step that starts one host's agent more often than that waits for it: give such cases another host. |
 | `test/image/` | Checks of the images a snapshot build loads into Docker (`mise run test:image`). |
 | `docs/` | Documentation, with design and process docs in `docs/internals/`. |
 
