@@ -56,20 +56,31 @@ func enterAndDial(pid int, check func() error, dial func() (net.Conn, error)) (n
 	if err := check(); err != nil {
 		return nil, err
 	}
+	var c net.Conn
+	err = onNetns(ns, "its", func() (err error) {
+		c, err = dial()
+		return err
+	})
+	return c, err
+}
+
+// onNetns runs f on a thread in the network namespace ns, called whose in
+// errors. It needs a goroutine of its own, as the thread may not get back.
+func onNetns(ns *os.File, whose string, f func() error) error {
 	runtime.LockOSThread()
 	self, err := os.Open(fmt.Sprintf("/proc/self/task/%d/ns/net", unix.Gettid()))
 	if err != nil {
 		runtime.UnlockOSThread()
-		return nil, fmt.Errorf("the agent's own network can't be opened: %w", err)
+		return fmt.Errorf("the agent's own network can't be opened: %w", err)
 	}
 	defer func() { _ = self.Close() }()
 	if err := unix.Setns(int(ns.Fd()), unix.CLONE_NEWNET); err != nil {
 		runtime.UnlockOSThread()
-		return nil, fmt.Errorf("its network can't be entered: %w", err)
+		return fmt.Errorf("%s network can't be entered: %w", whose, err)
 	}
-	c, err := dial()
+	err = f()
 	if unix.Setns(int(self.Fd()), unix.CLONE_NEWNET) == nil {
 		runtime.UnlockOSThread()
 	}
-	return c, err
+	return err
 }

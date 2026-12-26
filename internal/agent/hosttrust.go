@@ -525,6 +525,8 @@ type sshdConf struct {
 	dirs []string
 	// exempt is the first PerSourcePenaltyExemptList besides the agent's.
 	exempt string
+	// matchPort is set by a Match block for the port a login came to.
+	matchPort bool
 }
 
 // scanSSHD reads conf, and the files it includes, into c. inMatch is set
@@ -545,6 +547,7 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 		}
 		switch name {
 		case "match":
+			c.matchPort = c.matchPort || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(strings.ToLower(a), "localport") })
 			inMatch = outer || len(args) != 1 || !strings.EqualFold(args[0], "all")
 		case "trustedusercakeys":
 			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {

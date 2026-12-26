@@ -92,6 +92,9 @@ type gatewayConns struct {
 	log   *slog.Logger
 	// connect makes the connections; a net.Dialer's when nil.
 	connect func(ctx context.Context, network, addr string) (net.Conn, error)
+	// own starts an sshd for each connection to sshd, past its listener,
+	// which they otherwise go to. nil for none.
+	own *ownSSHD
 
 	mu sync.Mutex
 	// unknown are the open connections whose monitor isn't found.
@@ -111,6 +114,8 @@ type gatewayConn struct {
 	// local and remote are the connection's addresses, which no other
 	// connection has both of while it is open.
 	local, remote *net.TCPAddr
+	// sockets reads the tables of the network it is in.
+	sockets readSockets
 	// ready is closed once what the gateway sends may reach sshd.
 	ready    chan struct{}
 	closed   chan struct{}
@@ -122,6 +127,13 @@ type gatewayConn struct {
 // dial connects for a stream of the tunnel. A connection to sshd is the
 // gateway's, and its monitor is looked for.
 func (g *gatewayConns) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if g.own != nil && addr == sshdAddr {
+		if c, err := g.own.dial(ctx); err == nil {
+			return g.serve(c, c.sockets, c.monitor), nil
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 	connect := g.connect
 	if connect == nil {
 		connect = (&net.Dialer{}).DialContext
@@ -130,17 +142,39 @@ func (g *gatewayConns) dial(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
+	return g.serve(nc, readTables(g.sys), procID{}), nil
+}
+
+// serve is a connection of the gateway's. That to an sshd it looks for the
+// monitor of, unless monitor is that.
+func (g *gatewayConns) serve(nc net.Conn, sockets readSockets, monitor procID) net.Conn {
+	if monitor != (procID{}) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.note(monitor)
+		return nc
+	}
 	local, ok := nc.LocalAddr().(*net.TCPAddr)
 	remote, rok := nc.RemoteAddr().(*net.TCPAddr)
 	if !ok || !rok || remote.Port != sshdPort {
-		return nc, nil
+		return nc
 	}
-	c := &gatewayConn{Conn: nc, local: local, remote: remote, ready: make(chan struct{}), closed: make(chan struct{}), g: g}
+	c := &gatewayConn{Conn: nc, local: local, remote: remote, sockets: sockets, ready: make(chan struct{}), closed: make(chan struct{}), g: g}
 	g.mu.Lock()
 	g.unknown[c] = true
 	g.mu.Unlock()
 	go c.search()
-	return c, nil
+	return c
+}
+
+// note keeps a monitor, and drops those that are gone. g.mu is held.
+func (g *gatewayConns) note(id procID) {
+	for old := range g.monitors {
+		if p, ok := readSSHD(g.sys, old.pid); !ok || p.procID != old {
+			delete(g.monitors, old)
+		}
+	}
+	g.monitors[id] = true
 }
 
 func (c *gatewayConn) release() { c.released.Do(func() { close(c.ready) }) }
@@ -207,7 +241,7 @@ var (
 
 // find looks once for the monitor of c, and notes it.
 func (g *gatewayConns) find(c *gatewayConn) error {
-	inode, listening, err := acceptedSocket(g.sys, c.remote, c.local)
+	inode, listening, err := acceptedSocket(c.sockets, c.remote, c.local)
 	if err != nil {
 		return err
 	}
@@ -223,12 +257,7 @@ func (g *gatewayConns) find(c *gatewayConn) error {
 		return errNoMonitor
 	default:
 	}
-	for old := range g.monitors {
-		if p, ok := readSSHD(g.sys, old.pid); !ok || p.procID != old {
-			delete(g.monitors, old)
-		}
-	}
-	g.monitors[id] = true
+	g.note(id)
 	delete(g.unknown, c)
 	return nil
 }
@@ -680,19 +709,28 @@ const (
 	tcpListen      = "0A"
 )
 
+// readSockets reads a kernel's table of a network's TCP sockets, "tcp" or
+// "tcp6".
+type readSockets func(table string) ([]byte, error)
+
+// readTables reads those of the agent's network.
+func readTables(sys System) readSockets {
+	return func(table string) ([]byte, error) { return sys.ReadFile(procDir + "/net/" + table) }
+}
+
 // acceptedSocket is the inode of the socket accepted at the address
 // local for the connection from peer, and the inodes of every listening
 // socket. A socket no process has accepted has the inode 0. Both whole
 // addresses count: a connection from ::1 can have the port of one from
 // 127.0.0.1.
-func acceptedSocket(sys System, local, peer *net.TCPAddr) (inode string, listening map[string]bool, err error) {
+func acceptedSocket(sockets readSockets, local, peer *net.TCPAddr) (inode string, listening map[string]bool, err error) {
 	listening = map[string]bool{}
 	read, waiting := false, false
 	for _, table := range []struct {
 		path string
 		ip   func(net.IP) net.IP
-	}{{"/net/tcp", net.IP.To4}, {"/net/tcp6", net.IP.To16}} {
-		b, err := sys.ReadFile(procDir + table.path)
+	}{{"tcp", net.IP.To4}, {"tcp6", net.IP.To16}} {
+		b, err := sockets(table.path)
 		if err != nil {
 			continue
 		}
