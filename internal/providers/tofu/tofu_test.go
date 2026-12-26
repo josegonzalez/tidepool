@@ -96,6 +96,8 @@ func describe(err error) string {
 
 func testKey() []byte { return []byte("0123456789abcdef0123456789abcdef") }
 
+// TestTofuConforms runs with encrypted states, as the product does. It is
+// the only pass of the conformance suite that does (test/tofudocker).
 func TestTofuConforms(t *testing.T) {
 	t.Parallel()
 	bin := tofuBinary(t)

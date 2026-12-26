@@ -94,9 +94,18 @@ type setup struct {
 	p  providers.Provider
 }
 
-// newSetup returns the module as a declared OpenTofu provider, with state
-// encryption on, env on top of the test's Docker host, PATH and sizes.
+// newSetup returns the module as a declared OpenTofu provider, env on top
+// of the test's Docker host, PATH and sizes. It has no state encryption,
+// which costs each OpenTofu run several times what the run itself does:
+// TestTofuConforms runs the conformance suite with it, and
+// TestKeepsContainerAndEncryptsState this module.
 func newSetup(t *testing.T, env map[string]string) setup {
+	t.Helper()
+	return newSetupWithKey(t, env, nil)
+}
+
+// newSetupWithKey is newSetup with the states encrypted under key.
+func newSetupWithKey(t *testing.T, env map[string]string, key []byte) setup {
 	t.Helper()
 	bin, err := exec.LookPath("tofu")
 	if err != nil {
@@ -128,14 +137,14 @@ func newSetup(t *testing.T, env map[string]string) setup {
 	st := storetest.New(t)
 	backend := tofu.NewBackend(tofu.BackendOptions{Store: st})
 	t.Cleanup(func() { _ = backend.Close() })
-	o := config.OpenTofu{Binary: bin, StateEncryption: true, CancelGrace: config.Duration(time.Minute)}
+	o := config.OpenTofu{Binary: bin, StateEncryption: key != nil, CancelGrace: config.Duration(time.Minute)}
 	// The run folders are deep in the test's temporary folder, too long
 	// for a Unix socket on macOS; the plugin's socket isn't made there.
 	return setup{st: st, p: tofu.New(decl, tofu.Options{
 		RunDir:   filepath.Join(t.TempDir(), "runs"),
 		CacheDir: pluginCache,
 		OpenTofu: func() config.OpenTofu { return o },
-		Key:      testKey(),
+		Key:      key,
 		Backend:  backend,
 		Store:    st,
 	})}
@@ -254,7 +263,7 @@ func dockerExec(t *testing.T, args ...string) string {
 // the database, and the same container kept through stop and start.
 func TestKeepsContainerAndEncryptsState(t *testing.T) {
 	t.Parallel()
-	s := newSetup(t, nil)
+	s := newSetupWithKey(t, nil, testKey())
 	// The server's image has a tag of its own, which the test moves.
 	tpl := template(nil)
 	tpl.Image = image + "-power"
