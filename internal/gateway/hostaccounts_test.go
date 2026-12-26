@@ -308,6 +308,12 @@ func TestHostAgentWithoutAccounts(t *testing.T) {
 	if msg := h.refused("db-1", h.key); !strings.Contains(msg, `host "db-1" has too many connections open`) {
 		t.Errorf("a busy host: %q", msg)
 	}
+	h.agent.mu.Lock()
+	kept := h.agent.last.Conn
+	h.agent.mu.Unlock()
+	if kept == nil {
+		t.Error("the account wasn't asked for with its connection")
+	}
 	h.accounts.TunnelOpened(h.host.ID)
 	h.accounts.Wait()
 	h.agent.mu.Lock()

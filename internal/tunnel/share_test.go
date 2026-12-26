@@ -28,7 +28,7 @@ func TestUsersShareATunnel(t *testing.T) {
 		t.Helper()
 		got := 0
 		for range n {
-			conn, err := tn.DialUser(t.Context(), user, port)
+			conn, err := tn.DialUser(t.Context(), user, port, false)
 			if err != nil {
 				if !errors.Is(err, ErrTooManyStreams) {
 					t.Fatal(err)
@@ -163,7 +163,7 @@ func TestGuestWhoHangsUp(t *testing.T) {
 	port := echoServer(t)
 	for user, n := range map[string]int{"ada": 20, "bob": 19} {
 		for range n {
-			if _, err := tn.DialUser(t.Context(), user, port); err != nil {
+			if _, err := tn.DialUser(t.Context(), user, port, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -194,7 +194,7 @@ func TestGuestWhoHangsUp(t *testing.T) {
 	if made != fewConns || refused != 30-fewConns {
 		t.Errorf("the agent was asked %d times, and %d were refused", made, refused)
 	}
-	if conn, err := tn.DialUser(t.Context(), "owner", port); err != nil {
+	if conn, err := tn.DialUser(t.Context(), "owner", port, false); err != nil {
 		t.Errorf("the owner's connection = %v", err)
 	} else {
 		_ = conn.Close()
@@ -234,4 +234,105 @@ func (h slowGuests) ServeStream(ctx context.Context, hdr Header, s *Stream) {
 		<-h.over
 	}
 	_ = WriteGuestResult(s, GuestResult{OK: true, Killed: 1})
+}
+
+// TestAccountOfAnOpenConnection: a connection that is open before its
+// user's account is asked for keeps a stream for that, so what let it in
+// does for the account too, and nobody gets at the control server's.
+func TestAccountOfAnOpenConnection(t *testing.T) {
+	t.Parallel()
+	e := newTEnv(t)
+	c := e.dial(t, "vm1", 10)
+	h := slowGuests{asked: make(chan struct{}), over: make(chan struct{})}
+	go c.Serve(t.Context(), h)
+	tn := e.waitTunnel(t, "vm1")
+	port := echoServer(t)
+	used := func() int {
+		tn.taking.Lock()
+		defer tn.taking.Unlock()
+		return len(tn.slots)
+	}
+	fill := func(n int) {
+		t.Helper()
+		for used() < n {
+			if !tn.takeSlot(0) {
+				t.Fatal("no slot")
+			}
+		}
+	}
+	// connect opens a connection of the user's and has its account made,
+	// hanging up before it is.
+	connect := func(user string) error {
+		t.Helper()
+		conn, err := tn.DialUser(t.Context(), user, port, true)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		ctx, hangUp := context.WithCancel(t.Context())
+		defer hangUp()
+		got := make(chan error, 1)
+		go func() {
+			_, err := tn.Guest(ctx, GuestRequest{Login: user, User: user, Conn: conn})
+			got <- err
+		}()
+		select {
+		case <-h.asked:
+			hangUp()
+			if err := <-got; !errors.Is(err, context.Canceled) {
+				t.Errorf("a user who hung up = %v", err)
+			}
+			return nil
+		case err := <-got:
+			return err
+		}
+	}
+	for range fewConns - 1 {
+		if _, err := tn.DialUser(t.Context(), "ivy", port, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fourth connection, with only what is kept for few left.
+	fill(MaxStreams - keptFromOthers)
+	if err := connect("ivy"); err != nil {
+		t.Errorf("a fourth connection's account = %v", err)
+	}
+	// One that closes without asking gives the stream back, also when the
+	// account was asked for through another tunnel.
+	conn, err := tn.DialUser(t.Context(), "jan", port, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go e.dial(t, "vm2", 11).Serve(t.Context(), guestHandler{result: GuestResult{OK: true}})
+	other := e.waitTunnel(t, "vm2")
+	if _, err := other.Guest(t.Context(), GuestRequest{Login: "jan", User: "jan", Conn: conn}); err != nil {
+		t.Errorf("an account through another tunnel = %v", err)
+	}
+	eventuallyFree(t, other)
+	_ = conn.Close()
+	eventually(t, func() bool { return used() == MaxStreams-keptFromOthers+1 })
+	// The last two do for a new user, and one doesn't.
+	fill(MaxStreams - keptStreams - 2)
+	if err := connect("kim"); err != nil {
+		t.Errorf("the last connection's account = %v", err)
+	}
+	eventually(t, func() bool { return used() == MaxStreams-keptStreams-1 })
+	for range 5 {
+		if err := connect("lou"); !errors.Is(err, ErrTooManyStreams) {
+			t.Errorf("a connection without room for its account = %v", err)
+		}
+	}
+	// A dial that fails keeps nothing.
+	before := used()
+	tn.giveSlot()
+	if _, err := tn.DialUser(t.Context(), "lou", 0, true); err == nil || errors.Is(err, ErrTooManyStreams) {
+		t.Errorf("dialing port 0 = %v", err)
+	}
+	eventually(t, func() bool { return used() == before-1 })
+	close(h.over)
+	eventually(t, func() bool {
+		tn.taking.Lock()
+		defer tn.taking.Unlock()
+		return tn.users["ivy"] == fewConns-1 && tn.users["kim"] == 0 && tn.users["lou"] == 0
+	})
 }

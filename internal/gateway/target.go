@@ -197,6 +197,14 @@ func RequireProxySignIn(stale func(auth.User) bool) func(context.Context, auth.U
 // dialUser is the key of the id of the user a target is dialed for.
 type dialUser struct{}
 
+// withAccount is the key set when the user's own account is asked for over
+// the target's tunnel once the connection is open, and accountConn that of
+// the connection then (tunnel.GuestRequest.Conn).
+type (
+	withAccount struct{}
+	accountConn struct{}
+)
+
 // crowded reports whether err is that of a tunnel with no stream left for
 // what was asked.
 func crowded(err error) bool {
@@ -216,7 +224,7 @@ func tooCrowded(t Target) *Refusal {
 func TunnelDialer(hub *tunnel.Hub, port int) Dialer {
 	return func(ctx context.Context, t Target) (net.Conn, error) {
 		user, _ := ctx.Value(dialUser{}).(string)
-		c, err := tunnel.DialAgent(ctx, hub, t.Agent, user, port)
+		c, err := tunnel.DialAgent(ctx, hub, t.Agent, user, port, ctx.Value(withAccount{}) != nil)
 		if crowded(err) {
 			return nil, tooCrowded(t)
 		}

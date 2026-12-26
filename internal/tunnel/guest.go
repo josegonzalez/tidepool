@@ -40,6 +40,9 @@ type GuestRequest struct {
 	// "" for the control server's own requests, as those that take
 	// something away, which may use every stream. The agent isn't told.
 	User string `json:"-"`
+	// Conn is that connection when it was opened before the account is
+	// asked for, with a stream kept for this (DialUser).
+	Conn net.Conn `json:"-"`
 }
 
 // GuestResult is what a guest stream's agent writes once it is done.
@@ -80,11 +83,13 @@ func WriteGuestResult(s *Stream, r GuestResult) error {
 // error, and the result it wrote; an agent without guest streams answers
 // ErrRefused.
 func (t *Tunnel) Guest(ctx context.Context, req GuestRequest) (GuestResult, error) {
-	open := t.open
+	var c net.Conn
+	var err error
 	if req.User != "" {
-		open = func(ctx context.Context, hdr Header) (net.Conn, error) { return t.openFor(ctx, req.User, hdr) }
+		c, err = t.openAccount(ctx, req.User, req.Conn)
+	} else {
+		c, err = t.open(ctx, Header{Type: TypeGuest})
 	}
-	c, err := open(ctx, Header{Type: TypeGuest})
 	if err != nil {
 		return GuestResult{}, err
 	}

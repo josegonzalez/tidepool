@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -195,6 +196,7 @@ func (g *GuestAccounts) EnsureHost(ctx context.Context, u auth.User, t Target) (
 	a.Sudo = a.Sudo && acc.Sudo
 	req := g.request(a)
 	req.User = u.ID
+	req.Conn, _ = ctx.Value(accountConn{}).(net.Conn)
 	r, err := g.o.Agent(ctx, t.Agent.ID, req)
 	switch {
 	case err == nil:

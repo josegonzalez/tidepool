@@ -136,7 +136,7 @@ func TestRegistryClose(t *testing.T) {
 func TestDialAgentWithoutTunnel(t *testing.T) {
 	t.Parallel()
 	h := NewTunnelHub(RegistryOptions{})
-	if _, err := DialAgent(context.Background(), h, vm1, "u1", 22); err != ErrNoTunnel {
+	if _, err := DialAgent(context.Background(), h, vm1, "u1", 22, false); err != ErrNoTunnel {
 		t.Errorf("DialAgent = %v", err)
 	}
 	if _, err := DialAgentPreview(context.Background(), h, vm1, 22, false); err != ErrNoTunnel {

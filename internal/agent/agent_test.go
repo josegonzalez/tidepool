@@ -44,7 +44,7 @@ func TestAgentJoinsTunnelsAndRenews(t *testing.T) {
 	run(t, e.newAgent(t, t.TempDir()))
 	first := e.tunnelSerial(t, "")
 
-	conn, err := tunnel.DialAgent(t.Context(), e.hub, vm1, "u1", echo(t))
+	conn, err := tunnel.DialAgent(t.Context(), e.hub, vm1, "u1", echo(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,4 +22,4 @@ Three users with 20 connections each and one with 4 took all 64, so nobody else 
 
 It is no protection against many accounts that work together: 2 users with 20 connections and 4 more with 4 each still fill the 56. The control server gets through then too.
 
-Asking the agent for a guest's account counts as one of the guest's connections, until the agent is done with it, also when they hang up before: a guest who connects and hangs up again and again would otherwise take the streams that are kept free. Only the control server's own requests, as ending an account or taking its sudo away, may take the last 8.
+Asking the agent for a guest's account counts as one of the guest's connections, until the agent is done with it, also when they hang up before: a guest who connects and hangs up again and again would otherwise take the streams that are kept free. A registered host shows its key before the account is asked for, so the connection is open by then: it takes a second stream when it opens and keeps it for that request, which so never fails for want of one. Only the control server's own requests, as ending an account or taking its sudo away, may take the last 8.

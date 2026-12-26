@@ -161,9 +161,25 @@ func (t *Tunnel) Dial(ctx context.Context, port int) (net.Conn, error) {
 // last of the tunnel's streams: ErrTooManyStreams when fewer than
 // keptStreams would be left, or, for a user with fewConns connections or
 // more in the tunnel, fewer than keptForFew besides. A connection counts as
-// its user's until its stream is gone.
-func (t *Tunnel) DialUser(ctx context.Context, user string, port int) (net.Conn, error) {
-	return t.openFor(ctx, user, Header{Type: TypeDial, Port: port})
+// its user's until its stream is gone. With account, the connection keeps a
+// second stream free for the request for its user's account
+// (GuestRequest.Conn) until that is made or the connection closes.
+func (t *Tunnel) DialUser(ctx context.Context, user string, port int, account bool) (net.Conn, error) {
+	n := 1
+	if account {
+		n = 2
+	}
+	c, err := t.openTaken(ctx, Header{Type: TypeDial, Port: port}, t.takeUserSlots(user, n), func() { t.giveUserSlot(user) })
+	switch {
+	case !account || errors.Is(err, ErrTooManyStreams):
+	case err != nil:
+		t.giveSlot()
+	default:
+		sc := c.(*slotConn)
+		sc.spareOf = t
+		sc.spare.Store(true)
+	}
+	return c, err
 }
 
 // Refresh tells the agent that the keys it trusts changed, so it reads
@@ -424,25 +440,34 @@ func (t *Tunnel) takeSlot(kept int) bool {
 	return len(t.slots) < cap(t.slots)-kept && t.slots.take()
 }
 
-// takeUserSlot takes a slot for a connection of the user's (DialUser).
-func (t *Tunnel) takeUserSlot(user string) bool {
+// takeUserSlots takes n slots for a connection of the user's (DialUser),
+// which counts once.
+func (t *Tunnel) takeUserSlots(user string, n int) bool {
 	t.taking.Lock()
 	defer t.taking.Unlock()
 	kept := keptStreams
 	if t.users[user] >= fewConns {
 		kept = keptFromOthers
 	}
-	if len(t.slots) >= cap(t.slots)-kept || !t.slots.take() {
+	if len(t.slots)+n > cap(t.slots)-kept {
 		return false
 	}
+	for range n {
+		t.slots.take()
+	}
+	t.count(user)
+	return true
+}
+
+// count counts one more stream of the user's, with taking held.
+func (t *Tunnel) count(user string) {
 	if t.users == nil {
 		t.users = map[string]int{}
 	}
 	t.users[user]++
-	return true
 }
 
-// giveUserSlot gives back what takeUserSlot took.
+// giveUserSlot gives back a slot that counts for the user.
 func (t *Tunnel) giveUserSlot(user string) {
 	t.taking.Lock()
 	defer t.taking.Unlock()
@@ -478,10 +503,22 @@ func (t *Tunnel) nextFreed() <-chan struct{} {
 	return t.freed
 }
 
-// openFor is open for a stream of the user's, which counts among their
-// connections until it is gone (DialUser).
-func (t *Tunnel) openFor(ctx context.Context, user string, hdr Header) (net.Conn, error) {
-	return t.openTaken(ctx, hdr, t.takeUserSlot(user), func() { t.giveUserSlot(user) })
+// openAccount is open for the request for the user's account, which counts
+// among their connections until its stream is gone (DialUser). It takes the
+// slot that conn, when it is the connection that waits for the account,
+// kept for it, and otherwise one of its own, as when the agent opened
+// another tunnel since.
+func (t *Tunnel) openAccount(ctx context.Context, user string, conn net.Conn) (net.Conn, error) {
+	var taken bool
+	if sc, ok := conn.(*slotConn); ok && sc.spareOf == t && sc.spare.CompareAndSwap(true, false) {
+		t.taking.Lock()
+		t.count(user)
+		t.taking.Unlock()
+		taken = true
+	} else {
+		taken = t.takeUserSlots(user, 1)
+	}
+	return t.openTaken(ctx, Header{Type: TypeGuest}, taken, func() { t.giveUserSlot(user) })
 }
 
 // openKeeping is open for a stream that leaves kept slots free.
@@ -620,12 +657,12 @@ func refresh(ctx context.Context, h *Hub, t *Tunnel, clk clock.Clock, log *slog.
 // DialAgent opens a stream to port on agent's loopback through its
 // tunnel, for a connection of the user's through the gateway (§7.11,
 // DialUser).
-func DialAgent(ctx context.Context, h *Hub, agent pki.Identity, user string, port int) (net.Conn, error) {
+func DialAgent(ctx context.Context, h *Hub, agent pki.Identity, user string, port int, account bool) (net.Conn, error) {
 	t, ok := h.Get(agent)
 	if !ok {
 		return nil, ErrNoTunnel
 	}
-	return t.DialUser(ctx, user, port)
+	return t.DialUser(ctx, user, port, account)
 }
 
 // HandlerOptions configures Handler.

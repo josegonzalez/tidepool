@@ -277,7 +277,7 @@ func TestTunnelDialsThroughTheAgent(t *testing.T) {
 		t.Errorf("opened %q", id)
 	}
 	port := echoServer(t)
-	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", port)
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", port, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,13 +879,13 @@ func TestDialEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := DialAgent(ctx, e.hub, tn.Agent, "u1", 22); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := DialAgent(ctx, e.hub, tn.Agent, "u1", 22, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Dial = %v", err)
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Dial took %v after its context ended", d)
 	}
-	if _, err := DialAgent(ctx, e.hub, pki.Identity{Kind: pki.KindVM, ID: "nobody"}, "u1", 22); !errors.Is(err, ErrNoTunnel) {
+	if _, err := DialAgent(ctx, e.hub, pki.Identity{Kind: pki.KindVM, ID: "nobody"}, "u1", 22, false); !errors.Is(err, ErrNoTunnel) {
 		t.Errorf("DialAgent(no tunnel) = %v", err)
 	}
 }
@@ -992,7 +992,7 @@ func TestDialAgentCloseDuringRead(t *testing.T) {
 	c := e.dial(t, "vm1", 10)
 	go c.Serve(t.Context(), LoopbackDialer{})
 	tn := e.waitTunnel(t, "vm1")
-	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", echoServer(t))
+	conn, err := DialAgent(t.Context(), e.hub, tn.Agent, "u1", echoServer(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}

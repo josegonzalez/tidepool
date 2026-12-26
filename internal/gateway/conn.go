@@ -910,7 +910,7 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		if err := hostKeyRefusal(t, s.o.HostKeys.Check(ctx, t.Agent, key)); err != nil {
 			return err
 		}
-		return s.ownAccount(ctx, c, u, t)
+		return s.ownAccount(context.WithValue(ctx, accountConn{}, nc), c, u, t)
 	}
 	greeted := &greeting{Conn: nc}
 	cc, chans, reqs, err := ssh.NewClientConn(greeted, net.JoinHostPort(t.Name, strconv.Itoa(SSHPort)), &ssh.ClientConfig{
