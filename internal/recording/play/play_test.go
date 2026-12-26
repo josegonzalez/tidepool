@@ -393,7 +393,9 @@ func TestQuiet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restore := Quiet(fd)
+	// Without discard, which would take the typed text before it can be
+	// waited for.
+	restore := silence(fd)
 	during, err := unix.IoctlGetTermios(fd, getSettings)
 	if err != nil {
 		t.Fatal(err)
@@ -403,6 +405,10 @@ func TestQuiet(t *testing.T) {
 	}
 	if _, err := ptm.WriteString("typed\n"); err != nil {
 		t.Fatal(err)
+	}
+	// On Linux what is typed reaches the terminal a moment after the write.
+	if n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 60_000); n != 1 || err != nil { //nolint:gosec // G115: file descriptors are small
+		t.Fatalf("what was typed didn't arrive: %d, %v", n, err)
 	}
 	restore()
 	after, err := unix.IoctlGetTermios(fd, getSettings)
@@ -419,6 +425,32 @@ func TestQuiet(t *testing.T) {
 	buf := make([]byte, 64)
 	if n, err := pts.Read(buf); err != nil || string(buf[:n]) != "next\n" {
 		t.Errorf("read %q, %v", buf[:n], err)
+	}
+}
+
+// TestQuietPaste: a paste larger than a terminal holds is dropped too. Were
+// it kept, the terminal would take no more of it, and no signal keys.
+func TestQuietPaste(t *testing.T) {
+	t.Parallel()
+	ptm, pts, err := directsession.OpenPTY()
+	if err != nil {
+		t.Skip("no pty:", err)
+	}
+	defer func() { _ = ptm.Close(); _ = pts.Close() }()
+	restore := Quiet(int(pts.Fd()))
+	defer restore()
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := ptm.WriteString(strings.Repeat("typed\n", 50_000))
+		wrote <- err
+	}()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the terminal takes no more")
 	}
 }
 

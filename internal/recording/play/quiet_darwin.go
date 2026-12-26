@@ -9,3 +9,6 @@ const (
 	setSettings   = unix.TIOCSETA
 	setAndDiscard = unix.TIOCSETAF
 )
+
+// dropInput drops what was typed and not read, FREAD of sys/fcntl.h.
+func dropInput(fd int) error { return unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, 1) }
