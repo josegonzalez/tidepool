@@ -81,14 +81,13 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 	}
 }
 
-// server is the id of the server whose agent made the request, or "" when
-// it isn't a server's agent, which it has answered.
-func (a *agentAPI) server(w http.ResponseWriter, r *http.Request) (pki.Identity, bool) {
+// agent is the server or registered host whose agent made the request.
+func (a *agentAPI) agent(w http.ResponseWriter, r *http.Request) (pki.Identity, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	// AgentGate's authenticator always sets the agent on these routes.
 	agent, _ := enrollapi.AgentFrom(r.Context())
-	if agent.Identity.Kind != pki.KindVM {
-		server.WriteError(w, http.StatusForbidden, "not_a_server", "Only servers' agents record direct sessions.")
+	if agent.Identity.Kind != pki.KindVM && agent.Identity.Kind != pki.KindHost {
+		server.WriteError(w, http.StatusForbidden, "not_a_server", "Only the agents of servers and registered hosts record direct sessions.")
 		return pki.Identity{}, false
 	}
 	return agent.Identity, true
@@ -106,7 +105,7 @@ func (a *agentAPI) report(w http.ResponseWriter, id pki.Identity) bool {
 }
 
 func (a *agentAPI) start(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.server(w, r)
+	id, ok := a.agent(w, r)
 	if !ok || !a.report(w, id) {
 		return
 	}
@@ -116,14 +115,14 @@ func (a *agentAPI) start(w http.ResponseWriter, r *http.Request) {
 	}
 	d := recording.DirectStart{Ref: in.Ref, Kind: string(in.Kind), Login: in.Login, Command: deref(in.Command),
 		PTY:       in.Pty,
-		StartedAt: in.StartedAt, ClientAddr: deref(in.ClientAddr), KeyFingerprint: deref(in.KeyFingerprint)}
+		StartedAt: in.StartedAt, ClientAddr: deref(in.ClientAddr), KeyFingerprint: deref(in.KeyFingerprint), Lease: deref(in.Lease)}
 	if in.CommandBytes != nil {
 		d.CommandBytes = *in.CommandBytes
 	}
 	if in.Transfer != nil {
 		d.Transfer = string(*in.Transfer)
 	}
-	s, err := a.svc.StartDirect(r.Context(), id.ID, d)
+	s, err := a.svc.StartDirect(r.Context(), id, d)
 	if err != nil {
 		a.writeErr(w, id, err)
 		return
@@ -141,7 +140,7 @@ func (a *agentAPI) start(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *agentAPI) end(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.server(w, r)
+	id, ok := a.agent(w, r)
 	if !ok || !a.report(w, id) {
 		return
 	}
@@ -166,7 +165,7 @@ func (a *agentAPI) end(w http.ResponseWriter, r *http.Request) {
 	if rec := in.Recording; rec != nil {
 		e.Recording = &recording.DirectRecording{Size: rec.SizeBytes, SHA256: rec.Sha256, Incomplete: rec.Incomplete}
 	}
-	if err := a.svc.EndDirect(r.Context(), id.ID, chi.URLParam(r, "id"), e); err != nil {
+	if err := a.svc.EndDirect(r.Context(), id, chi.URLParam(r, "id"), e); err != nil {
 		a.writeErr(w, id, err)
 		return
 	}
@@ -174,7 +173,7 @@ func (a *agentAPI) end(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *agentAPI) append(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.server(w, r)
+	id, ok := a.agent(w, r)
 	if !ok {
 		return
 	}
@@ -201,7 +200,7 @@ func (a *agentAPI) append(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.release(id)
 	server.LimitBody(w, r, MaxPiece)
-	size, err := a.svc.AppendDirect(r.Context(), id.ID, chi.URLParam(r, "session"), offset, r.Body, n)
+	size, err := a.svc.AppendDirect(r.Context(), id, chi.URLParam(r, "session"), offset, r.Body, n)
 	if err != nil {
 		a.writeErr(w, id, err)
 		return

@@ -71,7 +71,7 @@ func newAgentEnv(t *testing.T) *agentEnv {
 			defer e.mu.Unlock()
 			return recording.TargetInfo{Policy: e.policy}, nil
 		},
-		DataDir: func() string { return dir }, Clock: e.Clock})
+		DirectHosts: hostLeases{}, DataDir: func() string { return dir }, Clock: e.Clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,20 +317,75 @@ func TestAgentDirectSessionLimits(t *testing.T) {
 	if r := e.postJSON(t, c, "/agent/sessions", gen.AgentSessionStart{Ref: "r10", Kind: "ssh", Login: "ada"}); code(r) != "429 rate_limited" {
 		t.Errorf("start past the budget = %s", code(r))
 	}
-	// A host's agent records no direct sessions.
-	k, r2 := csr(t)
-	hc, err := e.PKI.IssueAgent(pki.Identity{Kind: pki.KindHost, ID: "h1"}, r2)
+}
+
+// hostLeases has ada's lease l1 to deploy on the host h1.
+type hostLeases struct{}
+
+func (hostLeases) DirectOwner(_ context.Context, host, lease string) (recording.DirectOwner, error) {
+	if host != "h1" || lease != "l1" {
+		return recording.DirectOwner{}, recording.ErrDirectInvalid
+	}
+	return recording.DirectOwner{HostName: "web1", UserID: vmstest.Ada, Username: "ada", Login: "deploy", Policy: recording.PolicyOutput}, nil
+}
+
+func (hostLeases) DirectOpened(context.Context, string, string) error { return nil }
+
+// issued is a client with a certificate for the identity.
+func (e *agentEnv) issued(t *testing.T, id pki.Identity) *http.Client {
+	t.Helper()
+	k, r := csr(t)
+	c, err := e.PKI.IssueAgent(id, r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Store.DB().Exec(`INSERT INTO agent_certs (serial, agent_kind, agent_id, not_before, not_after, issued_at)
-		VALUES (?, 'host', 'h1', ?, ?, ?)`, hc.Serial, hc.NotBefore, hc.NotAfter, e.Clock.Now()); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?)`, c.Serial, id.Kind, id.ID, c.NotBefore, c.NotAfter, e.Clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	hcl := e.client(k, hc.PEM)
-	for _, p := range []string{"/agent/sessions", "/agent/sessions/x/end", "/agent/recordings/x?offset=0"} {
-		if r := e.post(t, hcl, p, "application/json", []byte("{}")); code(r) != "403 not_a_server" {
-			t.Errorf("host %s = %s", p, code(r))
+	return e.client(k, c.PEM)
+}
+
+// TestAgentHostSessions: a registered host's agent reports the sessions of its
+// leases, and no others.
+func TestAgentHostSessions(t *testing.T) {
+	t.Parallel()
+	e := newAgentEnv(t)
+	c := e.issued(t, pki.Identity{Kind: pki.KindHost, ID: "h1"})
+	lease, other := "l1", "l2"
+	start := gen.AgentSessionStart{Ref: "r1", Kind: "ssh", Login: "deploy", StartedAt: e.Clock.Now(), Lease: &lease}
+	for name, change := range map[string]func(*gen.AgentSessionStart){
+		"no lease":      func(s *gen.AgentSessionStart) { s.Lease = nil },
+		"another lease": func(s *gen.AgentSessionStart) { s.Lease = &other },
+		"another login": func(s *gen.AgentSessionStart) { s.Login = "root" },
+	} {
+		s := start
+		change(&s)
+		if r := e.postJSON(t, c, "/agent/sessions", s); code(r) != "400 bad_request" {
+			t.Errorf("%s = %s", name, code(r))
 		}
+	}
+	r := e.postJSON(t, c, "/agent/sessions", start)
+	var s gen.AgentSession
+	if err := json.Unmarshal(r.Body, &s); err != nil || r.StatusCode != http.StatusOK {
+		t.Fatalf("start = %d %s, %v", r.StatusCode, r.Body, err)
+	}
+	cast := []byte(`{"version":2,"width":80,"height":24}` + "\n")
+	// Another host's agent has no part in it.
+	h2 := e.issued(t, pki.Identity{Kind: pki.KindHost, ID: "h2"})
+	if r := e.post(t, h2, "/agent/recordings/"+s.Id+"?offset=0", "application/octet-stream", cast); code(r) != "404 unknown_session" {
+		t.Errorf("another host = %s", code(r))
+	}
+	if r := e.post(t, c, "/agent/recordings/"+s.Id+"?offset=0", "application/octet-stream", cast); r.StatusCode != http.StatusOK {
+		t.Fatalf("append = %d %s", r.StatusCode, r.Body)
+	}
+	sum := sha256.Sum256(cast)
+	if r := e.postJSON(t, c, "/agent/sessions/"+s.Id+"/end", gen.AgentSessionEnd{EndedAt: e.Clock.Now(), Reason: "exit",
+		Recording: &gen.AgentRecordingResult{SizeBytes: int64(len(cast)), Sha256: hex.EncodeToString(sum[:])}}); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("end = %d %s", r.StatusCode, r.Body)
+	}
+	got, err := e.svc.Get(t.Context(), s.Id)
+	if err != nil || got.TargetKind != pki.KindHost || got.TargetID != "h1" || got.UserID != vmstest.Ada || got.Recording == nil || got.Recording.Incomplete {
+		t.Errorf("session = %+v, %v", got, err)
 	}
 }

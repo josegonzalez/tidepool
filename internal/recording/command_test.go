@@ -97,7 +97,7 @@ func TestCutDirectCommand(t *testing.T) {
 		"wholels":  {"ls", 0, 0, transferSCP, ""},
 		"wholescp": {"scp -f /a", 0, 0, "", transferSCP},
 	} {
-		s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: ref, Kind: KindExec, Login: directLogin(u), Command: tc.command,
+		s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: ref, Kind: KindExec, Login: directLogin(u), Command: tc.command,
 			CommandBytes: tc.said, Transfer: tc.transfer, StartedAt: start.Add(30 * time.Second)})
 		if err != nil {
 			t.Fatal(err)
@@ -108,7 +108,7 @@ func TestCutDirectCommand(t *testing.T) {
 			t.Errorf("%s: transfer = %q, want %q", ref, got.Transfer, tc.kept)
 		}
 	}
-	if _, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: "bad", Kind: KindExec, Login: directLogin(u), Transfer: "ftp"}); !errors.Is(err, ErrDirectInvalid) {
+	if _, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: "bad", Kind: KindExec, Login: directLogin(u), Transfer: "ftp"}); !errors.Is(err, ErrDirectInvalid) {
 		t.Errorf("an unknown protocol: %v", err)
 	}
 }
@@ -143,13 +143,13 @@ func TestCutDirectTransferListsItsFiles(t *testing.T) {
 		"incomplete": {"", transferSCP, DirectEnd{FilesIncomplete: true}, 0},
 		"nofiles":    {"", "", DirectEnd{}, 0},
 	} {
-		s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: ref, Kind: KindExec, Login: directLogin(u), Command: list[0].Command,
+		s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: ref, Kind: KindExec, Login: directLogin(u), Command: list[0].Command,
 			CommandBytes: list[0].CommandBytes, Transfer: tc.transfer})
 		if err != nil {
 			t.Fatal(err)
 		}
 		tc.end.Reason = EndExit
-		if err := e.svc.EndDirect(e.ctx, vm, s.ID, tc.end); err != nil {
+		if err := e.svc.EndDirect(e.ctx, vmID(vm), s.ID, tc.end); err != nil {
 			t.Fatal(err)
 		}
 		got, err := e.svc.Files(e.ctx, s.ID)

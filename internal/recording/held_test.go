@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +249,9 @@ func TestSpoolResumeEndsMeanwhile(t *testing.T) {
 	}
 	// Access taken away from a session no attempt has ends it at once.
 	sp, id, token = heldSpool(t, clk, 0, "x")
+	if !sp.Holds(id) || sp.Holds("nope") || !slices.Equal(sp.HeldLogins(), []string{"ada"}) {
+		t.Errorf("holds %v of %q", sp.Holds(id), sp.HeldLogins())
+	}
 	if n := sp.EndHeld("bob", 0)(); n != 0 {
 		t.Errorf("ended %d of another account", n)
 	}

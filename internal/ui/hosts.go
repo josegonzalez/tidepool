@@ -733,7 +733,7 @@ func waysIn(h hosts.Host, e hosts.Enforcement) string {
 	case e.InForce:
 		out = "gateway only; " + why
 	case e.Policy == hosts.EnforceDirectAllowed && e.Problem == "":
-		out = "direct logins too, which Tidepool doesn't record"
+		out = "its own keys and passwords too, which Tidepool doesn't record"
 	case e.Problem == hosts.ProblemProfile:
 		out = "still open"
 	default:

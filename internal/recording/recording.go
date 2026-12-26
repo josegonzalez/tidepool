@@ -199,6 +199,9 @@ type Options struct {
 	// Lookup finds the owner of a session's target and the policy it is
 	// recorded with. Required.
 	Lookup func(ctx context.Context, info gateway.TapInfo) (TargetInfo, error)
+	// DirectHosts says whose the direct sessions on registered hosts are.
+	// Without it their agents' sessions are refused.
+	DirectHosts DirectHosts
 	// DataDir returns the data directory; recordings go in its
 	// recordings folder. Required.
 	DataDir func() string
@@ -465,19 +468,24 @@ func (s *Service) Recover(ctx context.Context) (int, error) {
 	s.sweep(ctx)
 	// A direct session is its agent's to end (§7.12), unless its server
 	// is gone.
-	return s.closeOpen(ctx, `s.path != 'direct' OR v.id IS NULL OR v.state = 'terminated'`, EndServerRestart)
+	return s.closeOpen(ctx, `s.path != 'direct' OR `+goneTarget, EndServerRestart)
 }
+
+// goneTarget is that the session's server is terminated or gone, or its host
+// deregistered.
+const goneTarget = `(s.target_kind = 'vm' AND (v.id IS NULL OR v.state = 'terminated') OR
+	s.target_kind = 'host' AND NOT EXISTS (SELECT 1 FROM hosts h WHERE h.id = s.target_id AND h.deregistered_at IS NULL))`
 
 // DirectSweepEvery is how often the control server ends the open direct
 // sessions of servers that are gone (RunDirectSweep).
 const DirectSweepEvery = time.Minute
 
 // CloseGoneDirect ends the open direct sessions of servers that are
-// terminated or gone, whose agents can't end them any more, as the
+// terminated or gone, and of deregistered hosts, whose agents can't end them any more, as the
 // server closing them: each recording is cut to its last whole line and
 // marked incomplete (§7.12). It returns how many it ended.
 func (s *Service) CloseGoneDirect(ctx context.Context) (int, error) {
-	return s.closeOpen(ctx, `s.path = 'direct' AND (v.id IS NULL OR v.state = 'terminated')`, gateway.EndTarget)
+	return s.closeOpen(ctx, `s.path = 'direct' AND `+goneTarget, gateway.EndTarget)
 }
 
 // RunDirectSweep runs CloseGoneDirect every DirectSweepEvery until ctx

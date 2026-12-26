@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
@@ -62,7 +63,17 @@ func (c *HostProfilesShowCommand) FlagSet() *flag.FlagSet {
 func hostSettingsText(s gen.HostProfileSettings, set []string) string {
 	out := valuesText(s, nil, set)
 	if s.Enforcement != nil && *s.Enforcement == gen.HostProfileSpecEnforcementDirectAllowed {
-		out += "\nWith direct_allowed, Tidepool doesn't record logins that don't go through the gateway, and issues no certificates for direct logins yet."
+		out += "\nWith direct_allowed, Tidepool doesn't record logins with the host's own keys and passwords. Users can also log in to the host's direct address with certificates from Tidepool: " + avoidable + "."
+		var more []string
+		if s.Recording != nil && *s.Recording == gen.HostProfileSpecRecordingOutputInput {
+			more = append(more, "recording is output_input")
+		}
+		if s.StandingAccess != nil && !*s.StandingAccess {
+			more = append(more, "standing_access is off")
+		}
+		if len(more) > 0 {
+			out += "\nThis profile's " + strings.Join(more, " and ") + ". If you count on complete recordings, set enforcement to gateway_only."
+		}
 	}
 	return out
 }

@@ -99,6 +99,9 @@ type Hello struct {
 	// Key is the SHA256 fingerprint of the key the session logged in
 	// with, from the file sshd names in SSH_USER_AUTH (ExposeAuthInfo).
 	Key string `json:"key,omitempty"`
+	// Lease is the lease of a direct login to a registered host (§7.35.4),
+	// which its forced command names.
+	Lease string `json:"lease,omitempty"`
 }
 
 // Accepted is an Accept frame's payload. A session the agent can resume

@@ -45,9 +45,12 @@ const (
 
 // directLogin is a login that a user may use directly, under a lease.
 type directLogin struct {
-	Lease, Login string
+	Lease string `json:"lease"`
+	Login string `json:"login"`
 	// Agent says that they may forward their SSH agent.
-	Agent bool
+	Agent bool `json:"agent,omitempty"`
+	// Recording is the policy their sessions are recorded with.
+	Recording string `json:"recording"`
 }
 
 // leaseRE is what a lease's id may be: it becomes a word of the forced
@@ -367,12 +370,15 @@ type hostDirectLogins struct {
 	mu sync.Mutex
 	// revision is that of the set in place, on the tunnel that is open.
 	revision int64
-	// last is that set.
-	last []directLogin
+	// last and ended are that set's logins and the leases that ended.
+	last  []directLogin
+	ended []string
 	// ready is set once sshd reads the files. said is what the control
 	// server was told of that last, "" before.
 	ready bool
 	said  string
+	// sessions records them, nil in tests of the files alone.
+	sessions *directSessions
 }
 
 // opened forgets what an earlier tunnel brought: another control server,
@@ -380,27 +386,37 @@ type hostDirectLogins struct {
 func (l *hostDirectLogins) opened() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.revision, l.last, l.ready, l.said = 0, nil, false, ""
+	l.revision, l.last, l.ended, l.ready, l.said = 0, nil, nil, false, ""
 }
 
 // errDirectOff is that sshd doesn't let direct logins in.
 var errDirectOff = errors.New("sshd doesn't take the certificates of direct logins on this host")
 
 // put writes the set, or the newer one there was, and none when sshd isn't
-// ready for it. It returns the logins that sshd lets in for no shell.
-func (l *hostDirectLogins) put(ctx context.Context, s steps, host string, revision int64, list []directLogin) (refused []string, err error) {
+// ready for it. It then ends the open sessions of the leases that have ended.
+// It returns the logins that sshd lets in for no shell.
+func (l *hostDirectLogins) put(ctx context.Context, s steps, host string, revision int64, list []directLogin, ended []string) (refused []string, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.ready {
-		_, err := s.writeDirect(ctx, host, nil)
-		return nil, errors.Join(errDirectOff, err)
-	}
 	if revision < l.revision {
 		// Its lines may have been taken away (applyDirect).
-		revision, list = l.revision, l.last
+		revision, list, ended = l.revision, l.last, l.ended
 	}
-	if refused, err = s.writeDirect(ctx, host, list); err == nil {
-		l.revision, l.last = revision, list
+	put := list
+	if !l.ready {
+		err, put = errDirectOff, nil
+	}
+	if l.sessions != nil {
+		// Before the lines, so that a login finds its lease.
+		err = errors.Join(err, l.sessions.takeLeases(hostLeases{Host: host, Logins: put, Ended: ended}))
+	}
+	refused, werr := s.writeDirect(ctx, host, put)
+	err = errors.Join(err, werr)
+	if l.sessions != nil {
+		l.sessions.endLeased()
+	}
+	if err == nil {
+		l.revision, l.last, l.ended = revision, list, ended
 	}
 	return refused, err
 }
@@ -418,7 +434,7 @@ func noDirect(p *gen.AgentHostDirectPlan) *gen.AgentHostDirectPlan {
 	if p == nil {
 		return nil
 	}
-	return &gen.AgentHostDirectPlan{Revision: p.Revision, Logins: []gen.AgentHostDirectLogin{}}
+	return &gen.AgentHostDirectPlan{Revision: p.Revision, Logins: []gen.AgentHostDirectLogin{}, Ended: p.Ended}
 }
 
 // applyDirect has sshd let in the plan's direct logins, or none, and tells
@@ -451,13 +467,19 @@ func (a *Agent) applyDirect(ctx context.Context, s steps, id Identity, p *gen.Ag
 	if err != nil {
 		msg, output = details(err)
 	}
+	if p != nil && !on {
+		// The sessions that are to end do, though nobody is let in.
+		if _, perr := a.logins.put(ctx, s, hostID(id), p.Revision, nil, p.Ended); perr != nil && !errors.Is(perr, errDirectOff) {
+			a.log.Warn("agent: ending direct sessions failed", slog.String("error", perr.Error()))
+		}
+	}
 	if on {
 		a.logins.set(err == nil)
 		list := make([]directLogin, len(p.Logins))
 		for i, l := range p.Logins {
-			list[i] = directLogin{Lease: l.Lease, Login: l.Login, Agent: l.AgentForwarding}
+			list[i] = directLogin{Lease: l.Lease, Login: l.Login, Agent: l.AgentForwarding, Recording: string(l.Recording)}
 		}
-		if _, werr := a.logins.put(ctx, s, hostID(id), p.Revision, list); werr != nil && err == nil {
+		if _, werr := a.logins.put(ctx, s, hostID(id), p.Revision, list, p.Ended); werr != nil && err == nil {
 			msg = "the files for direct logins: " + werr.Error()
 			a.logins.set(false)
 			// A host that isn't ready is given no lists, so a lease that ends
@@ -468,6 +490,9 @@ func (a *Agent) applyDirect(ctx context.Context, s steps, id Identity, p *gen.Ag
 		}
 	}
 	if p == nil {
+		if msg != "" {
+			a.log.Warn("agent: sshd's setting for direct logins couldn't be taken out; trying again with the next plan", slog.String("reason", msg), slog.String("output", output))
+		}
 		return false
 	}
 	said := fmt.Sprint(on, " ", msg)
@@ -505,14 +530,14 @@ func (a *Agent) directStream(ctx context.Context, st *tunnel.Stream) {
 	if err == nil {
 		var list []directLogin
 		for _, l := range d.Logins {
-			list = append(list, directLogin{Lease: l.Lease, Login: l.Login, Agent: l.AgentForwarding})
+			list = append(list, directLogin{Lease: l.Lease, Login: l.Login, Agent: l.AgentForwarding, Recording: l.Recording})
 		}
 		dctx, cancel := context.WithTimeout(ctx, directTimeout)
 		host := ""
 		if id, ierr := loadIdentity(a.dir); ierr == nil {
 			host = hostID(id)
 		}
-		refused, err = a.logins.put(dctx, steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, self: a.boot.steps.self, rootUID: a.boot.steps.rootUID}, host, d.Revision, list)
+		refused, err = a.logins.put(dctx, steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, self: a.boot.steps.self, rootUID: a.boot.steps.rootUID}, host, d.Revision, list, d.Ended)
 		cancel()
 	}
 	r := tunnel.DirectResult{OK: err == nil, Refused: refused}

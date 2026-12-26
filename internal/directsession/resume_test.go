@@ -117,6 +117,8 @@ func (rs *resumer) Open(_ context.Context, info gateway.TapInfo) gateway.Session
 	return rs.open(info)
 }
 
+func (rs *resumer) Holds(id string) bool { return id != "gone" }
+
 func (rs *resumer) Resume(_ context.Context, id, token, login string) (gateway.SessionTap, uint64, error) {
 	rs.logins <- login
 	if rs.err != nil {

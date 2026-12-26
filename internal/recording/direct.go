@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,7 +28,8 @@ import (
 // written, and EndDirect when it has ended and its recording has been
 // sent. Everything the agent says is about its own server: the server's
 // id comes from its certificate, never from what it sends, a session
-// belongs to the account of that server's owner, and only a direct
+// belongs to the account of that server's owner or, on a registered host, to
+// the user of the lease it logged in with (§7.35.4), and only a direct
 // session of that server that hasn't ended takes bytes or an end. So an
 // agent can neither write another server's sessions nor touch a gateway
 // session. What the agent records is only as trustworthy as the server
@@ -94,10 +96,13 @@ var directEnds = []string{EndExit, EndSignal, gateway.EndClient, gateway.EndTarg
 
 // directDetails are a direct session's start audit details; a key
 // fingerprint is marked unverified, as the server reported it.
-func directDetails(sess Session, policy, key string) map[string]any {
+func directDetails(sess Session, policy string, start DirectStart) map[string]any {
 	d := map[string]any{"session": sess.ID, "kind": sess.Kind, "login": sess.Login, "path": PathDirect, "policy": policy}
-	if key != "" {
-		d["key_fingerprint"], d["key_fingerprint_verified"] = cut(key, maxAddr), false
+	if start.KeyFingerprint != "" {
+		d["key_fingerprint"], d["key_fingerprint_verified"] = cut(start.KeyFingerprint, maxAddr), false
+	}
+	if start.Lease != "" {
+		d["lease"] = start.Lease
 	}
 	return d
 }
@@ -109,7 +114,9 @@ type DirectStart struct {
 	// Kind is ssh, exec, sftp or mosh.
 	Kind string
 	// Login is the account it logged in to.
-	Login   string
+	Login string
+	// Lease is the lease it logged in with, on a registered host.
+	Lease   string
 	Command string
 	// CommandBytes is its full length when the agent sent only its start.
 	CommandBytes int64
@@ -149,29 +156,65 @@ type DirectRecording struct {
 	Incomplete bool
 }
 
-// directServer is a server as a direct session needs it.
-type directServer struct {
-	name, ownerID, username, login string
-	createdAt                      time.Time
-	policy                         string
-	retention                      Retention
+// DirectHosts says whose the direct sessions on registered hosts are
+// (§7.35.4).
+type DirectHosts interface {
+	// DirectOwner reads whose a session is that logged in with the lease,
+	// ErrDirectInvalid for a lease that isn't the host's.
+	DirectOwner(ctx context.Context, hostID, lease string) (DirectOwner, error)
+	// DirectOpened is called once a session of the lease is kept.
+	DirectOpened(ctx context.Context, hostID, lease string) error
+}
+
+// DirectOwner is whose a direct session on a registered host is.
+type DirectOwner struct {
+	HostName, UserID, Username, Login string
+	// Since is when the lease was made.
+	Since     time.Time
+	Policy    string
+	Retention Retention
+}
+
+// directTarget is a server or registered host as a direct session needs it.
+// ownerID is "" for a host, which nobody owns.
+type directTarget struct {
+	name, ownerID, userID, username, login string
+	since                                  time.Time
+	policy                                 string
+	retention                              Retention
+}
+
+// directTarget reads the target with the id for a direct session, which on a
+// host logged in with the lease.
+func (s *Service) directTarget(ctx context.Context, id pki.Identity, lease string) (directTarget, error) {
+	if id.Kind != pki.KindHost {
+		return s.directServer(ctx, id.ID)
+	}
+	if s.o.DirectHosts == nil {
+		return directTarget{}, ErrDirectServer
+	}
+	o, err := s.o.DirectHosts.DirectOwner(ctx, id.ID, lease)
+	if err != nil {
+		return directTarget{}, err
+	}
+	return directTarget{name: o.HostName, userID: o.UserID, username: o.Username, login: o.Login, since: o.Since, policy: o.Policy, retention: o.Retention}, nil
 }
 
 // directServer reads the server with the id for a direct session.
-func (s *Service) directServer(ctx context.Context, id string) (directServer, error) {
-	var d directServer
+func (s *Service) directServer(ctx context.Context, id string) (directTarget, error) {
+	var d directTarget
 	var uid int
 	var state string
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT v.name, v.owner_id, u.username, u.uid, v.created_at, v.state
 		FROM vms v JOIN users u ON u.id = v.owner_id WHERE v.id = ?`, id).
-		Scan(&d.name, &d.ownerID, &d.username, &uid, &d.createdAt, &state)
+		Scan(&d.name, &d.ownerID, &d.username, &uid, &d.since, &state)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (state == string(vms.StateTerminating) || state == string(vms.StateTerminated)) {
 		return d, ErrDirectServer
 	}
 	if err != nil {
 		return d, err
 	}
-	d.login = vms.Login(d.username, uid)
+	d.userID, d.login = d.ownerID, vms.Login(d.username, uid)
 	ti, err := s.o.Lookup(ctx, gateway.TapInfo{User: auth.User{ID: d.ownerID, Username: d.username},
 		Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: id}, Name: d.name, Login: d.login}})
 	if err != nil {
@@ -181,19 +224,22 @@ func (s *Service) directServer(ctx context.Context, id string) (directServer, er
 	return d, nil
 }
 
-// StartDirect keeps a direct session the agent of the server with the
-// id reports, and returns it. A session the agent reported before under
+// StartDirect keeps a direct session the agent of the server or host with
+// the id reports, and returns it. A session the agent reported before under
 // the same Ref is returned as it is, so a report sent again doesn't make
 // another. A start time outside the server's life is taken as now.
-func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStart) (Session, error) {
+func (s *Service) StartDirect(ctx context.Context, id pki.Identity, d DirectStart) (Session, error) {
 	if !refRE.MatchString(d.Ref) || !slices.Contains(directKinds, d.Kind) ||
 		!slices.Contains([]string{"", transferSCP, transferSFTP, transferRsync}, d.Transfer) {
 		return Session{}, ErrDirectInvalid
 	}
-	if sess, err := s.directByRef(ctx, serverID, d.Ref); !errors.Is(err, ErrNotFound) {
+	if (d.Lease != "") != (id.Kind == pki.KindHost) {
+		return Session{}, ErrDirectInvalid
+	}
+	if sess, err := s.directByRef(ctx, id, d.Ref); !errors.Is(err, ErrNotFound) {
 		return sess, err
 	}
-	srv, err := s.directServer(ctx, serverID)
+	srv, err := s.directTarget(ctx, id, d.Lease)
 	if err != nil {
 		return Session{}, err
 	}
@@ -202,11 +248,11 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	}
 	now := s.clk.Now()
 	at := d.StartedAt
-	if at.IsZero() || at.After(now) || at.Before(srv.createdAt) {
+	if at.IsZero() || at.After(now) || at.Before(srv.since) {
 		at = now
 	}
-	sess := Session{ID: newID(), TargetKind: pki.KindVM, TargetID: serverID, TargetName: srv.name, OwnerID: srv.ownerID,
-		UserID: srv.ownerID, Username: srv.username, Login: srv.login, Kind: d.Kind, Path: PathDirect,
+	sess := Session{ID: newID(), TargetKind: id.Kind, TargetID: id.ID, TargetName: srv.name, OwnerID: srv.ownerID,
+		UserID: srv.userID, Username: srv.username, Login: srv.login, Kind: d.Kind, Path: PathDirect,
 		PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
 	sess.Command, sess.CommandBytes = cutCommand(d.Command)
 	sess.CommandBytes = max(sess.CommandBytes, d.CommandBytes)
@@ -219,23 +265,23 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	}
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var open int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE target_kind = 'vm' AND target_id = ?
-			AND path = 'direct' AND ended_at IS NULL`, serverID).Scan(&open); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE target_kind = ? AND target_id = ?
+			AND path = 'direct' AND ended_at IS NULL`, id.Kind, id.ID).Scan(&open); err != nil {
 			return err
 		}
 		if open >= MaxDirectOpen {
 			return ErrDirectTooMany
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, command_bytes, pty, started_at, client_addr, transfer, agent_ref)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, command, command_bytes, pty, started_at, client_addr, transfer, agent_ref, direct_lease)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sess.ID, sess.TargetKind, sess.TargetID, sess.TargetName, sess.UserID, sess.Login, sess.Kind, PathDirect,
-			nullString(sess.Command), nullBytes(sess.CommandBytes), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref); err != nil {
+			nullString(sess.Command), nullBytes(sess.CommandBytes), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref, nullString(d.Lease)); err != nil {
 			return err
 		}
 		if err := s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: at, Action: auditStart, Actor: directActor(sess),
 			Target:  audit.Target{Type: sess.TargetKind, ID: sess.TargetID, Name: sess.TargetName},
-			Details: directDetails(sess, srv.policy, d.KeyFingerprint)}); err != nil {
+			Details: directDetails(sess, srv.policy, d)}); err != nil {
 			return err
 		}
 		return record(activity.Entry{At: at, Kind: activity.KindSession, Action: auditStart, ActorID: sess.UserID,
@@ -244,10 +290,16 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	})
 	if err != nil {
 		// Two reports of one session at once: the other made it.
-		if again, gerr := s.directByRef(ctx, serverID, d.Ref); gerr == nil {
+		if again, gerr := s.directByRef(ctx, id, d.Ref); gerr == nil {
 			return again, nil
 		}
 		return Session{}, err
+	}
+	if d.Lease != "" {
+		// The session is kept, and every lease is looked at each minute.
+		if err := s.o.DirectHosts.DirectOpened(ctx, id.ID, d.Lease); err != nil {
+			s.log.Warn("recording: a direct session of a host", slog.String("session", sess.ID), slog.String("error", err.Error()))
+		}
 	}
 	return sess, nil
 }
@@ -258,20 +310,20 @@ func directActor(s Session) *audit.Actor {
 	return &audit.Actor{Kind: audit.KindUser, ID: s.UserID, Name: s.Username}
 }
 
-// directByRef is the session the server's agent reported under ref.
-func (s *Service) directByRef(ctx context.Context, serverID, ref string) (Session, error) {
-	return scanSession(s.st.ReadDB().QueryRowContext(ctx, sessionQuery+` WHERE s.target_kind = 'vm' AND s.target_id = ?
-		AND s.agent_ref = ?`, serverID, ref))
+// directByRef is the session the agent reported under ref.
+func (s *Service) directByRef(ctx context.Context, id pki.Identity, ref string) (Session, error) {
+	return scanSession(s.st.ReadDB().QueryRowContext(ctx, sessionQuery+` WHERE s.target_kind = ? AND s.target_id = ?
+		AND s.agent_ref = ?`, id.Kind, id.ID, ref))
 }
 
-// direct is the direct session with the id on the server, which only its
+// direct is the direct session with the id on the agent's server or host, which only its
 // agent may write: ErrNotFound for any other.
-func (s *Service) direct(ctx context.Context, serverID, id string) (Session, error) {
+func (s *Service) direct(ctx context.Context, agent pki.Identity, id string) (Session, error) {
 	sess, err := s.Get(ctx, id)
 	if err != nil {
 		return Session{}, err
 	}
-	if sess.Path != PathDirect || sess.TargetKind != pki.KindVM || sess.TargetID != serverID {
+	if sess.Path != PathDirect || sess.TargetKind != agent.Kind || sess.TargetID != agent.ID {
 		return Session{}, ErrNotFound
 	}
 	return sess, nil
@@ -282,11 +334,11 @@ func (s *Service) direct(ctx context.Context, serverID, id string) (Session, err
 // (an OffsetError says where it does). The first bytes make the
 // recording, under the policy of the session's template. Each append is
 // fsynced before it is acknowledged. It returns the recording's size.
-func (s *Service) AppendDirect(ctx context.Context, serverID, id string, offset int64, r io.Reader, n int64) (int64, error) {
+func (s *Service) AppendDirect(ctx context.Context, agent pki.Identity, id string, offset int64, r io.Reader, n int64) (int64, error) {
 	// Appends to one session, its end and a sweep closing it take turns,
 	// so none of them reads a file another is writing.
 	defer s.locks.lock(id)()
-	sess, err := s.direct(ctx, serverID, id)
+	sess, err := s.direct(ctx, agent, id)
 	if err != nil {
 		return 0, err
 	}
@@ -339,7 +391,11 @@ func (s *Service) AppendDirect(ctx context.Context, serverID, id string, offset 
 
 // directRecording makes a direct session's recording and its empty file.
 func (s *Service) directRecording(ctx context.Context, sess Session) (*Recording, error) {
-	srv, err := s.directServer(ctx, sess.TargetID)
+	var lease string
+	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT coalesce(direct_lease, '') FROM sessions WHERE id = ?`, sess.ID).Scan(&lease); err != nil {
+		return nil, err
+	}
+	srv, err := s.directTarget(ctx, pki.Identity{Kind: sess.TargetKind, ID: sess.TargetID}, lease)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +453,7 @@ var errRecordingExists = errors.New("recording: the session already has a record
 // incomplete when the agent says so, or when what reached the control
 // server isn't what the agent says it recorded. A session that already
 // ended answers ErrDirectEnded.
-func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEnd) error {
+func (s *Service) EndDirect(ctx context.Context, agent pki.Identity, id string, e DirectEnd) error {
 	if !slices.Contains(directEnds, e.Reason) || len(e.Files) > MaxFiles || e.FilesOmitted < 0 || e.BytesIn < 0 || e.BytesOut < 0 {
 		return ErrDirectInvalid
 	}
@@ -409,7 +465,7 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 	// A sweep closing the session (CloseGoneDirect) waits, or has
 	// finished it.
 	defer s.locks.lock(id)()
-	sess, err := s.direct(ctx, serverID, id)
+	sess, err := s.direct(ctx, agent, id)
 	if err != nil {
 		return err
 	}

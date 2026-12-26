@@ -186,6 +186,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-host: %q, %v\n%s", out, err, stderr)
 	}
+	h.direct(t, s)
 	mapped := h.mapped(t, s)
 	h.certificate(t, s, "tidepool:host:"+mapped+":ada")
 	h.sh(t, "! "+login+" 2> /dev/null")
@@ -431,11 +432,8 @@ func (h *host) others(t *testing.T) string {
 		ls -l "/proc/$(cat /run/other.pid)/fd" | grep -o 'socket:.*'`)
 }
 
-// mapped registers the host a second time, as an agentless one at this
-// machine's address with an sshd of its own, and logs in through the
-// gateway to the account ada, which that sshd allows once its operator added
-// the lines that name the registration.
-func (h *host) mapped(t *testing.T, s *suite) (id string) {
+// published is where this machine reaches a port of the host's.
+func (h *host) published(t *testing.T, port string) (address string, on int) {
 	t.Helper()
 	// No packet is sent: it only picks the address of the default route,
 	// since the gateway connects to no loopback address.
@@ -443,13 +441,87 @@ func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := c.LocalAddr().(*net.UDPAddr).IP.String()
+	address = c.LocalAddr().(*net.UDPAddr).IP.String()
 	_ = c.Close()
-	port, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "2022/tcp")}}{{.HostPort}} {{end}}`), " ")
-	n, err := strconv.Atoi(port)
-	if err != nil {
+	first, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "`+port+`/tcp")}}{{.HostPort}} {{end}}`), " ")
+	if on, err = strconv.Atoi(first); err != nil {
 		t.Fatal(err)
 	}
+	return address, on
+}
+
+// direct logs in to the host past the gateway, with the entry that
+// `tidepool ssh-config` writes, and checks that the session is recorded. The
+// machine is registered once so far, as it must be for that.
+func (h *host) direct(t *testing.T, s *suite) {
+	t.Helper()
+	id := h.id(t, s, h.as)
+	publish := func(spec map[string]any) {
+		t.Helper()
+		s.api.do(t, http.MethodPost, "/api/admin/host-profiles/e2e-hosts/versions", map[string]any{"spec": spec}, http.StatusCreated, nil)
+	}
+	publish(map[string]any{"login_mode": "both", "sudo": true, "enforcement": "direct_allowed"})
+	// An admin may use every login, and gets entries for those they are given.
+	var me gen.User
+	s.api.do(t, http.MethodGet, "/api/me", nil, http.StatusOK, &me)
+	var set gen.PermissionSet
+	s.api.do(t, http.MethodPost, "/api/admin/permission-sets", map[string]any{"name": "e2e-direct",
+		"permissions": map[string]any{"host_logins": []map[string]any{{"labels": map[string]string{"os": "linux"}, "logins": []string{"ada"}}}}}, http.StatusCreated, &set)
+	assigned := "/api/users/" + me.Id + "/permission-sets/" + set.Id
+	s.api.do(t, http.MethodPut, assigned, nil, http.StatusNoContent, nil)
+	address, port := h.published(t, "22")
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+id, map[string]any{"direct_address": address, "direct_port": port}, http.StatusOK, nil)
+	eventually(t, 30*time.Second, "the host taking direct logins", func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/hosts/"+id, nil)
+		var got gen.Host
+		err := json.Unmarshal(b, &got)
+		return err == nil && got.Direct != nil && got.Direct.Available, string(b)
+	})
+	var created gen.TokenCreated
+	s.api.do(t, http.MethodPost, "/api/me/tokens", map[string]any{"name": "e2e direct", "scope": "vm_control", "expires_in_days": 1},
+		http.StatusCreated, &created)
+	home := t.TempDir()
+	token, config := filepath.Join(home, "token"), filepath.Join(home, "config")
+	if err := os.WriteFile(token, []byte(created.Value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := exec.Command(s.bin, "ssh-config", "--write", "--file", config, "--identity", s.ssh.key)
+	cli.Env = append(os.Environ(), "HOME="+home, "TIDEPOOL_SERVER="+s.srv.base, "TIDEPOOL_TOKEN_FILE="+token)
+	if out, err := cli.CombinedOutput(); err != nil {
+		t.Fatalf("tidepool ssh-config: %v\n%s", err, out)
+	}
+	cmd := exec.Command("ssh", "-F", config, "-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "ada@"+h.as+".direct", "id -un")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || strings.TrimSpace(stdout.String()) != "ada" {
+		b, _ := os.ReadFile(config)
+		t.Fatalf("ssh ada@%s.direct: %q, %v\n%s\n%s", h.as, stdout.String(), err, stderr.String(), b)
+	}
+	eventually(t, 30*time.Second, "the direct session", func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/sessions", nil)
+		var page gen.SessionPage
+		if err := json.Unmarshal(b, &page); err != nil {
+			return false, err.Error()
+		}
+		for _, sess := range page.Items {
+			if sess.TargetId == id && sess.Path == gen.SessionPathDirect && sess.EndedAt != nil {
+				return sess.Login != nil && *sess.Login == "ada" && sess.Recording != nil, string(b)
+			}
+		}
+		return false, string(b)
+	})
+	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+id, map[string]any{"direct_address": ""}, http.StatusOK, nil)
+	s.api.do(t, http.MethodDelete, assigned, nil, http.StatusNoContent, nil)
+	publish(map[string]any{"login_mode": "both", "sudo": true})
+}
+
+// mapped registers the host a second time, as an agentless one at this
+// machine's address with an sshd of its own, and logs in through the
+// gateway to the account ada, which that sshd allows once its operator added
+// the lines that name the registration.
+func (h *host) mapped(t *testing.T, s *suite) (id string) {
+	t.Helper()
+	address, n := h.published(t, "2022")
 	var made gen.HostRegistered
 	body := map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
 		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}
@@ -488,11 +560,7 @@ func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	// On the sshd that the agent sets up too, the agent has taken its own
 	// lines out, as they would refuse this registration's certificates.
 	h.logged(t, "sshd takes certificates that name only the login again (")
-	first, _, _ := strings.Cut(dockerInspect(t, h.name, `{{range (index .NetworkSettings.Ports "22/tcp")}}{{.HostPort}} {{end}}`), " ")
-	shared, err := strconv.Atoi(first)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, shared := h.published(t, "22")
 	s.api.do(t, http.MethodPatch, "/api/admin/hosts/"+made.Host.Id, map[string]any{"port": shared, "certificate_names": "login"}, http.StatusOK, nil)
 	if out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
 		t.Errorf("ssh ada+e2e-mapped on the sshd of the host's agent: %q, %v\n%s", out, err, stderr)

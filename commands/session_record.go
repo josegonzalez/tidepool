@@ -13,13 +13,14 @@ import (
 )
 
 // SessionRecordCommand is the program sshd runs for every direct login
-// to a server (PRD §7.12, §7.13.4): it runs the user's shell or command
+// to a server (PRD §7.12, §7.13.4) or a registered host (§7.35.4): it runs the user's shell or command
 // and passes the session to the agent, which records it. It is hidden;
 // the keys the agent writes for direct access name it.
 type SessionRecordCommand struct {
 	command.Meta
 
-	mosh bool
+	mosh  bool
+	lease string
 	// wrap runs the session; directsession.Wrap but in tests.
 	wrap func(o directsession.WrapOptions) int
 }
@@ -62,13 +63,14 @@ func (c *SessionRecordCommand) AutocompleteArgs() complete.Predictor { return co
 func (c *SessionRecordCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
 	f.BoolVar(&c.mosh, "mosh", false, "run in mosh-server's terminal, for a direct mosh session")
+	f.StringVar(&c.lease, "direct", "", "the lease of a direct login to a registered host")
 	return f
 }
 
 // AutocompleteFlags completes the command's flags.
 func (c *SessionRecordCommand) AutocompleteFlags() complete.Flags {
 	return command.MergeAutocompleteFlags(c.Meta.AutocompleteFlags(command.FlagSetClient),
-		complete.Flags{"--mosh": complete.PredictNothing})
+		complete.Flags{"--mosh": complete.PredictNothing, "--direct": complete.PredictAnything})
 }
 
 // IsLoginShell reports whether the binary was run as Tidepool's login
@@ -87,7 +89,7 @@ func LoginShell(ctx context.Context, args []string) int {
 func (c *SessionRecordCommand) Run(args []string) int {
 	status := 1
 	code := command.Execute(c, args, func(arguments map[string]command.Argument) error {
-		o := directsession.WrapOptions{Mosh: c.mosh, Command: arguments["command"].ListValue(),
+		o := directsession.WrapOptions{Mosh: c.mosh, Lease: c.lease, Command: arguments["command"].ListValue(),
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 		if c.wrap != nil {
 			status = c.wrap(o)

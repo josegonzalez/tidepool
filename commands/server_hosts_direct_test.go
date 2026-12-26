@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -43,5 +46,43 @@ func TestHostDirectOptions(t *testing.T) {
 	userErr = errors.New("no user")
 	if err := account(); !errors.Is(err, userErr) {
 		t.Errorf("without the user = %v", err)
+	}
+}
+
+type fakeLeases struct {
+	s      hosts.DirectSession
+	err    error
+	opened string
+}
+
+func (f *fakeLeases) DirectSession(context.Context, string, string) (hosts.DirectSession, error) {
+	return f.s, f.err
+}
+
+func (f *fakeLeases) DirectOpened(_ context.Context, host, lease string) error {
+	f.opened = host + " " + lease
+	return f.err
+}
+
+func TestDirectOwners(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	keep := config.RetentionTimes{}
+	f := &fakeLeases{s: hosts.DirectSession{HostName: "web1", UserID: "u1", Username: "ada", Login: "deploy", Since: at, Recording: "output", Retention: keep}}
+	d := directOwners{h: f}
+	want := recording.DirectOwner{HostName: "web1", UserID: "u1", Username: "ada", Login: "deploy", Since: at, Policy: "output", Retention: recording.RetentionOf(keep)}
+	if o, err := d.DirectOwner(t.Context(), "h1", "l1"); err != nil || o != want {
+		t.Errorf("owner = %+v, %v", o, err)
+	}
+	if err := d.DirectOpened(t.Context(), "h1", "l1"); err != nil || f.opened != "h1 l1" {
+		t.Errorf("opened %q, %v", f.opened, err)
+	}
+	f.err = hosts.ErrNotFound
+	if _, err := d.DirectOwner(t.Context(), "h1", "l1"); !errors.Is(err, recording.ErrDirectInvalid) {
+		t.Errorf("no lease = %v", err)
+	}
+	f.err = errors.New("boom")
+	if _, err := d.DirectOwner(t.Context(), "h1", "l1"); !errors.Is(err, f.err) {
+		t.Errorf("failed = %v", err)
 	}
 }

@@ -115,6 +115,9 @@ func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactor
 		"ssh-config": func() (cli.Command, error) {
 			return &SSHConfigCommand{apiCommand: api()}, nil
 		},
+		"ssh-cert": func() (cli.Command, error) {
+			return &SSHCertCommand{apiCommand: api()}, nil
+		},
 		"sessions join": func() (cli.Command, error) {
 			return &SessionsJoinCommand{apiCommand: api()}, nil
 		},

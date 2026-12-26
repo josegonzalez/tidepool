@@ -156,7 +156,11 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	if s.Path == recording.PathDirect {
 		// Recorded on the server by its agent, not by the gateway
 		// (§7.12).
-		v.Kind = kindNames[s.Kind] + " direct, recorded by the server's agent"
+		on := "server"
+		if s.TargetKind == pki.KindHost {
+			on = "host"
+		}
+		v.Kind = kindNames[s.Kind] + " direct, recorded by the " + on + "'s agent"
 	}
 	if v.User == "" {
 		v.User = "a deleted user"

@@ -8,6 +8,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -35,6 +36,28 @@ func hostDirectOptions(keys *pki.PKI, tunnels *tunnel.Hub, user func(ctx context
 			}
 			return err
 		}}
+}
+
+// directOwners is recording.DirectHosts by the hosts' leases.
+type directOwners struct{ h hostLeases }
+
+// hostLeases is *hosts.Service.
+type hostLeases interface {
+	DirectSession(ctx context.Context, hostID, lease string) (hosts.DirectSession, error)
+	DirectOpened(ctx context.Context, hostID, lease string) error
+}
+
+func (d directOwners) DirectOwner(ctx context.Context, hostID, lease string) (recording.DirectOwner, error) {
+	s, err := d.h.DirectSession(ctx, hostID, lease)
+	if errors.Is(err, hosts.ErrNotFound) {
+		return recording.DirectOwner{}, recording.ErrDirectInvalid
+	}
+	return recording.DirectOwner{HostName: s.HostName, UserID: s.UserID, Username: s.Username, Login: s.Login, Since: s.Since,
+		Policy: s.Recording, Retention: recording.RetentionOf(s.Retention)}, err
+}
+
+func (d directOwners) DirectOpened(ctx context.Context, hostID, lease string) error {
+	return d.h.DirectOpened(ctx, hostID, lease)
 }
 
 // checkHostDirect has the direct logins to registered hosts looked at again

@@ -95,10 +95,10 @@ func TestHostDirect(t *testing.T) {
 	exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
 		VALUES ('p', 'host', ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', 'SHA256:x', 'agent', 'pinned', ?)`, id, start)
 	reason(gen.HostDirectReasonWaiting)
+	h.perms["vera"] = permissions.Permissions{HostLogins: []permissions.HostLogin{{Labels: permissions.Labels{"os": "*"}, Logins: []string{"deploy", "@self"}}}}
 
 	post("/agent/host-direct", `[]`, http.StatusBadRequest, "")
 	post("/agent/host-direct", `{"ready":false,"problem":"a ForceCommand"}`, http.StatusNoContent, "")
-	h.perms["vera"] = permissions.Permissions{HostLogins: []permissions.HostLogin{{Labels: permissions.Labels{"os": "*"}, Logins: []string{"deploy", "@self"}}}}
 	if a, v := show("ada"), show("vera"); *a.Reason != gen.HostDirectReasonFailed || *a.Error != "a ForceCommand" || v.Error != nil || *v.Address != "web1.example.com" || *v.Port != 2222 {
 		t.Errorf("failed = %+v, %+v", a, v)
 	}
@@ -113,6 +113,11 @@ func TestHostDirect(t *testing.T) {
 		VALUES ('vera', 'vera', 'developer', 'builtin', 0, 10001, 10001, ?)`, start)
 	exec(`INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_via, created_at) VALUES ('k', 'vera', ?, ?, 'session', ?)`, line, ssh.FingerprintSHA256(key), start)
 	ask("vera", "root", line, http.StatusForbidden, "login_not_allowed")
+	// Another code than where they never work: a certificate from before still
+	// does.
+	post("/agent/host-direct", `{"ready":false}`, http.StatusNoContent, "")
+	ask("vera", "deploy", line, http.StatusConflict, "direct_waiting")
+	post("/agent/host-direct", `{"ready":true}`, http.StatusNoContent, "")
 	ask("vera/others", "deploy", line, http.StatusForbidden, "forbidden")
 	ask("vera/limited", "deploy", line, http.StatusForbidden, "forbidden")
 	got := ask("vera", "deploy", line, http.StatusCreated, "")
@@ -133,7 +138,7 @@ func TestHostDirect(t *testing.T) {
 	agentErr, refused = nil, []string{"ada"}
 	ask("vera", "ada", line, http.StatusConflict, "root_login_refused")
 	refused = nil
-	for range 60 {
+	for range 300 {
 		_, _ = h.svc.DirectCertificate(t.Context(), "vera", id, "nothing", key)
 	}
 	if res := h.expect("vera", http.MethodPost, "/api/hosts/"+id+"/direct-certificates", `{"login":"deploy","public_key":"`+line+`"}`, http.StatusTooManyRequests); res.Header.Get("Retry-After") == "" || code(t, res) != "rate_limited" {

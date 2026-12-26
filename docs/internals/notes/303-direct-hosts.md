@@ -6,11 +6,15 @@
 
 ## What was done
 
-This is the first of two parts, and it is switched off: `commands.ServerCommand.hostDirect` is only set in tests. The second part records the sessions, ends open ones, adds the entries of `tidepool ssh-config`, and switches it on.
+This came in two parts: first the certificates and the leases, and then the recording, the end of open sessions and the client's entries, which switched it on.
 
-An admin sets the address on the host. The control server keeps a lease for each user, login and registered key on a host, and signs a certificate that names the lease once the host's agent has a line for it. sshd reads these lines beside the command of §7.35.3. §7.6.2, §7.35.4, §7.35.11, §10, §13.12 and §13.13 are updated.
+An admin sets the address on the host. The control server keeps a lease for each user, login and registered key on a host, and signs a certificate that names the lease once the host's agent has a line for it. sshd reads these lines beside the command of §7.35.3. §7.6.2, §7.11.2, §7.35.3, §7.35.4, §7.35.11, §7.23, §10, §13.12 and §13.13 are updated.
 
 `internal/hosts/directname` makes the certificate's name for both sides. `isNameLine` in the agent knows the new setting, so everything that takes the lines of §7.35.3 out takes it out as well.
+
+The recorder is that of a server's direct sessions (`internal/directsession`), started with `--direct <lease>`. A lease that expires doesn't end, so its open sessions go on, and it is used again when the user asks for another certificate. The list the agent gets has the leases that let somebody in, with their recording policy, and those whose sessions are to end.
+
+`tidepool ssh-config` writes the entries `<host>.direct`, which run the new command `tidepool ssh-cert` in a `Match ... exec`.
 
 ## Why
 
@@ -22,4 +26,12 @@ sshd takes a certificate that either the command or the file allows. With the fi
 
 With `PermitRootLogin forced-commands-only`, sshd refuses the gateway's root certificate but took a direct one, since its line has a forced command, which runs a full shell. So an account with root's uid gets no line there. The agent asks sshd for its settings for that login, and as a `Match` block can be for an address the agent doesn't know, or open root for the host's own address alone, that setting refuses root from everywhere, wherever it stands.
 
-Ports aren't forwarded on direct logins, as nothing would record or end that, which the lead decided. Break-glass access stays with the gateway, because its sessions are always recorded in full and recording on the host is best effort.
+Ports aren't forwarded on direct logins, as nothing would record or end that, which the lead decided. The command in an entry has the host's id, and the login written out in place of ssh's `%r`. ssh hands it to a shell, and names come from the server and from the command line, so nothing that isn't checked gets there.
+
+An agent that was away tells of its sessions later. If the lease ended meanwhile, the control server gives the agent that lease again to end them (`DirectOpened`). Without that, a session nobody knew of when the access went would stay open.
+
+The accounts on a host keep their own shells, unlike a server's (§7.9.2), so the recorder can be avoided. The lead accepted that as best effort, also for logins that users share, as long as `hosts show`, the profile's text and the docs say plainly who can avoid it.
+
+Any account on a host can connect to the agent's socket. The agent keeps the uids of the logins it was given, so it turns the others away without reading anything or starting `getent` for each. A look-up that fails is made again only after 10 seconds. A certificate from before still works while the host's agent isn't connected, so `POST /api/hosts/{id}/direct-certificates` tells that apart (`direct_waiting`) and `ssh-cert` keeps it.
+
+Break-glass access stays with the gateway, because its sessions are always recorded in full and recording on the host is best effort.

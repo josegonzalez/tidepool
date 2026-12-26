@@ -26,18 +26,21 @@ const defaultSSHConfigFile = ".ssh/tidepool.config"
 
 // SSHConfigCommand prints, or writes, OpenSSH Host entries for the
 // caller's servers, reached through the gateway with ProxyJump (PRD
-// §7.11.2).
+// §7.11.2), and for the registered hosts they may log in to directly.
 type SSHConfigCommand struct {
 	apiCommand
-	write bool
-	file  string
+	write    bool
+	file     string
+	identity string
 }
 
 // Name returns the command's name.
 func (c *SSHConfigCommand) Name() string { return "ssh-config" }
 
 // Synopsis returns a one-line description of the command.
-func (c *SSHConfigCommand) Synopsis() string { return "Print ssh_config Host entries for your servers" }
+func (c *SSHConfigCommand) Synopsis() string {
+	return "Print ssh_config Host entries for your servers and direct hosts"
+}
 
 // Help returns the command's help text.
 func (c *SSHConfigCommand) Help() string { return command.CommandHelp(c) }
@@ -60,13 +63,15 @@ func (c *SSHConfigCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
 	f.BoolVar(&c.write, "write", false, "write the entries to --file, replacing it, instead of printing them")
 	f.StringVar(&c.file, "file", "~/"+defaultSSHConfigFile, "the file --write writes")
+	f.StringVar(&c.identity, "identity", "", "the key file for direct logins to registered hosts; by default the first of your registered keys in ~/.ssh")
 	return f
 }
 
 // AutocompleteFlags completes the command's flags.
 func (c *SSHConfigCommand) AutocompleteFlags() complete.Flags {
 	return command.MergeAutocompleteFlags(c.apiCommand.AutocompleteFlags(),
-		complete.Flags{"--write": complete.PredictNothing, "--file": complete.PredictFiles("*")})
+		complete.Flags{"--write": complete.PredictNothing, "--file": complete.PredictFiles("*"),
+			"--identity": complete.PredictFiles("*")})
 }
 
 // sshPort is the port a ProxyJump names on each server: the gateway
@@ -80,8 +85,10 @@ type sshHost struct {
 	HostName     string `json:"hostname"`
 	Port         int    `json:"port"`
 	User         string `json:"user"`
-	ProxyJump    string `json:"proxy_jump"`
+	ProxyJump    string `json:"proxy_jump,omitempty"`
 	HostKeyAlias string `json:"host_key_alias"`
+	// Logins are those of a registered host that is reached directly.
+	Logins []string `json:"logins,omitempty"`
 }
 
 // Run runs the command.
@@ -108,6 +115,15 @@ func (c *SSHConfigCommand) Run(args []string) int {
 			return err
 		}
 		text := sshConfigText(me.Username, gw, hosts)
+		direct, err := c.directHosts()
+		if err != nil {
+			return err
+		}
+		more, moreText, err := c.directEntries(direct)
+		if err != nil {
+			return err
+		}
+		hosts, text = append(hosts, more...), text+moreText
 		path := ""
 		if c.write {
 			if path, err = c.writeFile(text); err != nil {
@@ -238,30 +254,14 @@ func sshConfigText(username string, gw gen.Gateway, hosts []sshHost) string {
 // meaning the home directory, and returns its path.
 func (c *SSHConfigCommand) writeFile(text string) (string, error) {
 	path := c.file
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("finding the home directory: %w", err)
+	if strings.HasPrefix(path, "~/") {
+		var err error
+		if path, err = homePath(path); err != nil {
+			return "", err
 		}
-		path = filepath.Join(home, rest)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", fmt.Errorf("writing %s: %w", path, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tidepool-ssh-config-*")
-	if err != nil {
-		return "", fmt.Errorf("writing %s: %w", path, err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, err = tmp.WriteString(text)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		return "", fmt.Errorf("writing %s: %w", path, err)
-	}
-	return path, nil
+	return path, replaceFile(path, text)
 }

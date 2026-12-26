@@ -50,6 +50,8 @@ type SpoolEntry struct {
 	// KeyFingerprint is the key the session logged in with, best
 	// effort (gateway.TapInfo.Key).
 	KeyFingerprint string `json:"key_fingerprint,omitempty"`
+	// Lease is the lease of a registered host's direct login (§7.35.4).
+	Lease string `json:"lease,omitempty"`
 	// Recorded is set when the session has a recording, in Cast.
 	Recorded bool `json:"recorded,omitempty"`
 	// End is set once the session has ended.
@@ -94,6 +96,9 @@ type SpoolOptions struct {
 	// Policy returns the recording policy of the server's template, ""
 	// when the agent doesn't know it yet. Required.
 	Policy func() string
+	// LeasePolicy is Policy for a registered host's session with the lease,
+	// "" for one the agent doesn't have. Without it there is none.
+	LeasePolicy func(lease string) string
 	// MaxBytes is the most the spool holds; a session that starts past
 	// it is refused. Zero is DefaultSpoolBytes.
 	MaxBytes int64
@@ -175,6 +180,7 @@ const maxResumeFails = 3
 type heldSession struct {
 	timer  clock.Timer
 	login  string
+	lease  string
 	uptime time.Duration
 	// fails counts failed attempts to resume it. busy is set while an
 	// attempt reads and reopens it, or its end is saved; expired is set
@@ -184,16 +190,17 @@ type heldSession struct {
 	busy, expired, gone bool
 }
 
-// hold keeps an open session of login for its wrapper for ResumeWindow,
+// hold keeps an open session for its wrapper for ResumeWindow,
 // then ends it. A failed attempt to resume it doesn't restart the
 // window.
-func (sp *Spool) hold(id, login string, uptime time.Duration) {
+func (sp *Spool) hold(e SpoolEntry) {
+	id := e.ID
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if _, ok := sp.held[id]; ok {
 		return
 	}
-	sp.held[id] = &heldSession{login: login, uptime: uptime, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
+	sp.held[id] = &heldSession{login: e.Login, lease: e.Lease, uptime: e.Uptime, timer: sp.svc.clk.AfterFunc(sp.o.ResumeWindow, func() { sp.expire(id) })}
 }
 
 // expire ends a held session whose wrapper didn't come back; one an
@@ -211,6 +218,25 @@ func (sp *Spool) expire(id string) {
 	if ok {
 		sp.endID(id)
 	}
+}
+
+// Holds reports whether the session waits for its wrapper.
+func (sp *Spool) Holds(id string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	_, ok := sp.held[id]
+	return ok
+}
+
+// HeldLogins are the logins of the sessions that wait for their wrappers.
+func (sp *Spool) HeldLogins() []string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	var out []string
+	for _, h := range sp.held {
+		out = append(out, h.login)
+	}
+	return out
 }
 
 // endID ends an open session no tap records.
@@ -288,10 +314,20 @@ func (sp *Spool) release(id string, resumed, failed bool, undo func()) bool {
 // reads their recordings and returns how many sessions it ended. They
 // stay held, and busy, until then, so nothing else ends them meanwhile.
 func (sp *Spool) EndHeld(login string, before time.Duration) (finish func() int) {
+	return sp.endHeld(func(h *heldSession) bool { return h.login == login && (before <= 0 || h.uptime <= before) })
+}
+
+// EndHeldLeases is EndHeld for the held sessions of a registered host whose
+// lease ended says is over.
+func (sp *Spool) EndHeldLeases(ended func(lease string) bool) (finish func() int) {
+	return sp.endHeld(func(h *heldSession) bool { return h.lease != "" && ended(h.lease) })
+}
+
+func (sp *Spool) endHeld(which func(*heldSession) bool) (finish func() int) {
 	sp.mu.Lock()
 	var ids []string
 	for id, h := range sp.held {
-		if h.login != login || (before > 0 && h.uptime > before) {
+		if !which(h) {
 			continue
 		}
 		h.gone = true
@@ -497,7 +533,7 @@ func (sp *Spool) Recover() error {
 			continue
 		}
 		if e.Resume != nil && sp.o.ResumeWindow > 0 && sp.cut(e) == nil {
-			sp.hold(e.ID, e.Login, e.Uptime)
+			sp.hold(e)
 			continue
 		}
 		if err := sp.endEntry(e); err != nil {
@@ -570,15 +606,20 @@ type spoolSink Spool
 
 func (k *spoolSink) sp() *Spool { return (*Spool)(k) }
 
-func (k *spoolSink) lookup(context.Context, gateway.TapInfo) (TargetInfo, error) {
-	p := k.o.Policy()
+func (k *spoolSink) lookup(_ context.Context, info gateway.TapInfo) (TargetInfo, error) {
+	policy, unknown := k.o.Policy, PolicyOutput
+	if info.Lease != "" && k.o.LeasePolicy != nil {
+		// As the gateway records on a host (LookupByKind).
+		policy, unknown = func() string { return k.o.LeasePolicy(info.Lease) }, PolicyOutputInput
+	}
+	p := policy()
 	if p == "" {
 		return TargetInfo{}, errNoPolicy
 	}
 	switch p {
 	case PolicyOff, PolicyOutput, PolicyOutputInput:
 	default:
-		p = PolicyOutput
+		p = unknown
 	}
 	return TargetInfo{Policy: p}, nil
 }
@@ -603,7 +644,7 @@ func (sp *Spool) recount() int64 {
 func (k *spoolSink) entry(t *tap) SpoolEntry {
 	return SpoolEntry{ID: t.sess.ID, Kind: t.sess.Kind, Login: t.sess.Login, Command: t.sess.Command,
 		CommandBytes: t.sess.CommandBytes, Transfer: t.sess.Transfer, PTY: t.sess.PTY,
-		StartedAt: t.sess.StartedAt, ClientAddr: t.sess.ClientAddr, KeyFingerprint: t.info.Key, Recorded: t.sess.Recording != nil,
+		StartedAt: t.sess.StartedAt, ClientAddr: t.sess.ClientAddr, KeyFingerprint: t.info.Key, Lease: t.info.Lease, Recorded: t.sess.Recording != nil,
 		Uptime: t.uptime, Resume: t.resume}
 }
 

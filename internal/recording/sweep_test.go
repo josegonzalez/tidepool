@@ -17,13 +17,13 @@ func goneDirect(t *testing.T, e *env, name string) (string, string, []byte) {
 	t.Helper()
 	u := e.user(name)
 	vm := e.server(u, name, PolicyOutput)
-	s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: "a", Kind: KindSSH, Login: directLogin(u), StartedAt: start})
+	s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: "a", Kind: KindSSH, Login: directLogin(u), StartedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}
 	whole := []byte(`{"version":2,"width":80,"height":24}` + "\n" + `[0.5, "o", "hi"]` + "\n")
 	cast := append(append([]byte{}, whole...), `[0.6, "o", "cu`...)
-	if _, err := e.svc.AppendDirect(e.ctx, vm, s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
+	if _, err := e.svc.AppendDirect(e.ctx, vmID(vm), s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.st.DB().Exec(`UPDATE vms SET state = 'terminated' WHERE id = ?`, vm); err != nil {
@@ -114,7 +114,7 @@ func TestCloseGoneDirectRacesEnd(t *testing.T) {
 	e := newEnv(t)
 	vm, id, whole := goneDirect(t, e, "ada")
 	e.svc.beforeClose = func(sid string) {
-		if err := e.svc.EndDirect(e.ctx, vm, sid, DirectEnd{Reason: EndExit,
+		if err := e.svc.EndDirect(e.ctx, vmID(vm), sid, DirectEnd{Reason: EndExit,
 			Recording: &DirectRecording{Size: int64(len(whole)), SHA256: sum(whole)}}); err != nil {
 			t.Error(err)
 		}
@@ -176,12 +176,12 @@ func TestCloseGoneDirect(t *testing.T) {
 	e := newEnv(t)
 	u := e.user("ada")
 	vm := e.server(u, "box", PolicyOutput)
-	s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: "a", Kind: KindSSH, Login: directLogin(u), StartedAt: start})
+	s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: "a", Kind: KindSSH, Login: directLogin(u), StartedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cast := []byte(`{"version":2,"width":80,"height":24}` + "\n" + `[0.5, "o", "hi"]` + "\n" + `[0.6, "o", "cu`)
-	if _, err := e.svc.AppendDirect(e.ctx, vm, s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
+	if _, err := e.svc.AppendDirect(e.ctx, vmID(vm), s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
 		t.Fatal(err)
 	}
 	// A live server's sessions are its agent's to end.

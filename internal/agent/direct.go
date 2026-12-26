@@ -1,12 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -50,6 +50,9 @@ const (
 	uploadEvery = 5 * time.Second
 	// maxPiece is the most of a recording one request sends.
 	maxPiece = 1 << 20
+	// maxEndFiles is the most bytes of files in a report of a session's end,
+	// of which the control server reads 2 MiB.
+	maxEndFiles = 2<<20 - 4<<10
 	// sweepEvery is how often the agent ends spooled sessions no
 	// recorder holds, as one whose end couldn't be saved.
 	sweepEvery = time.Minute
@@ -103,8 +106,23 @@ type directSessions struct {
 	// drops it for "".
 	shellOutput func(a gen.AgentAccount, printed string)
 
+	// host says that they are a registered host's (forLeases).
+	host bool
+
 	mu  sync.Mutex
 	cfg directConfig
+	// leases is what the control server last said of direct logins to a
+	// registered host.
+	leases hostLeases
+	// uids are the uids of the accounts that may log in, by login, as last
+	// looked up, -1 for one there isn't (knownUID).
+	uids map[string]int
+	// looking is held while they are looked up, and guards looked, which is
+	// when all of them were, and missed, which is when each look-up that
+	// failed did. It is taken before mu.
+	looking sync.Mutex
+	looked  time.Time
+	missed  map[string]time.Time
 	// allowed is each direct key's options, by fingerprint, as last
 	// written; srv serves the recorders.
 	allowed map[string]string
@@ -121,6 +139,8 @@ type directSessions struct {
 	sent map[string]*sentState
 	// swept is when the uploader last swept the spool.
 	swept time.Time
+	// piecesAfter is when the control server takes recordings again.
+	piecesAfter time.Time
 }
 
 // sentState is what the control server has of a spooled session.
@@ -812,7 +832,7 @@ func (d *directSessions) writeKeys(login, file string) error {
 // open in it.
 func (d *directSessions) openSpool() error {
 	sp, err := recording.NewSpool(recording.SpoolOptions{Dir: filepath.Join(d.stateDir, spoolDirName),
-		Policy: func() string { return d.config().Policy }, Changed: d.changed, ResumeWindow: directsession.DefaultResumeWindow,
+		Policy: func() string { return d.config().Policy }, LeasePolicy: d.leasePolicy, Changed: d.changed, ResumeWindow: directsession.DefaultResumeWindow,
 		Uptime: d.uptime, Clock: d.clock, Logger: d.log})
 	if err != nil {
 		return err
@@ -855,7 +875,7 @@ func (d *directSessions) run(ctx context.Context) {
 		d.log.Error("agent: opening the spool of direct sessions; they are refused", slog.String("error", err.Error()))
 		return
 	}
-	srv, err := directsession.NewServer(directsession.ServerOptions{Path: d.socket, Taps: d.spool,
+	o := directsession.ServerOptions{Path: d.socket, Taps: d.spool,
 		ServerID: func() string { return d.config().ServerID },
 		Accounts: func() []directsession.Account {
 			c := d.config()
@@ -863,7 +883,15 @@ func (d *directSessions) run(ctx context.Context) {
 				return nil
 			}
 			return []directsession.Account{{Login: c.Login, UID: c.UID}}
-		}, Notice: d.homeNotice, AgentSocket: d.agentSocket, Logger: d.log, Clock: d.clock})
+		}, Notice: d.homeNotice, AgentSocket: d.agentSocket, Logger: d.log, Clock: d.clock}
+	if d.host {
+		o.ServerID = func() string { d.mu.Lock(); defer d.mu.Unlock(); return d.leases.Host }
+		// AgentSocket is for the devcontainers of a server.
+		o.AgentSocket = nil
+		o.Accounts, o.Notice = func() []directsession.Account { return nil }, nil
+		o.Lease, o.Ended, o.LoginOf, o.Known = d.leaseAccount, d.leaseEnded, d.loginOf, d.knownUID
+	}
+	srv, err := directsession.NewServer(o)
 	if err == nil {
 		err = srv.Listen()
 	}
@@ -935,129 +963,280 @@ func (d *directSessions) upload(ctx context.Context, send requester) {
 	}
 }
 
-// uploadOnce sends what the spool holds, oldest first. It returns the
-// first error that should stop it for now, with how long the control
-// server asked it to wait.
+// uploadOnce sends what the spool holds. Starts and ends go before recordings,
+// which take much longer, and the logins take turns in both, so nobody's
+// sessions keep another's from being reported. What keeps it from sending one
+// session keeps no other from being sent. It returns the first error, with how
+// long to wait before it tries again, 0 for the agent's backoff.
 func (d *directSessions) uploadOnce(ctx context.Context, send requester) (time.Duration, error) {
-	d.sweep()
-	list, err := d.spool.List()
-	if err != nil {
-		return 0, err
-	}
-	for _, e := range list {
-		if err := d.uploadEntry(ctx, send, e); err != nil {
-			var ae *APIError
-			if errors.As(err, &ae) {
-				return ae.RetryAfter, err
-			}
+	r := round{d: d, send: send, failed: map[string]bool{}}
+	for {
+		d.sweep()
+		list, err := d.spool.List()
+		if err != nil {
 			return 0, err
 		}
+		r.reports(ctx, list)
+		more := r.recordings(ctx, list)
+		// What came meanwhile is reported before the next pieces. What failed
+		// waits for the next round, so this one doesn't go on for long.
+		if !more || r.stop || ctx.Err() != nil || (r.err != nil && d.clock.Now().Sub(r.failedAt) >= uploadEvery) {
+			return r.wait, r.err
+		}
 	}
-	return 0, nil
 }
 
-// uploadEntry sends one spooled session: its start, the rest of its
-// recording, and, once it has ended, its end, after which it leaves the
-// spool.
-func (d *directSessions) uploadEntry(ctx context.Context, send requester, e recording.SpoolEntry) error {
-	st := d.sent[e.ID]
-	if st == nil {
-		var out gen.AgentSession
-		in := gen.AgentSessionStart{Ref: e.ID, Kind: gen.AgentSessionStartKind(e.Kind), Login: e.Login, Pty: e.PTY,
-			StartedAt: e.StartedAt, Command: optional(e.Command), ClientAddr: optional(e.ClientAddr),
-			KeyFingerprint: optional(e.KeyFingerprint)}
-		if e.CommandBytes > 0 {
-			in.CommandBytes = &e.CommandBytes
-			if e.Transfer != "" {
-				in.Transfer = new(gen.AgentSessionStartTransfer(e.Transfer))
-			}
-		}
-		b, _ := json.Marshal(in)
-		err := send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
-		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusBadRequest && in.CommandBytes != nil {
-			// A control server that was rolled back doesn't know the
-			// fields, and refuses a report with them.
-			in.CommandBytes, in.Transfer = nil, nil
-			b, _ = json.Marshal(in)
-			err = send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
-		}
-		if dropped(err) {
-			d.log.Warn("agent: the control server won't take a direct session; dropping it", slog.String("session", e.ID),
-				slog.String("error", err.Error()))
-			return d.drop(e.ID)
-		}
-		if err != nil {
-			return err
-		}
-		st = &sentState{id: out.Id, size: out.RecordingSize}
-		d.sent[e.ID] = st
-	}
-	if e.Recorded && !st.stopped {
-		if err := d.sendRecording(ctx, send, e, st); err != nil {
-			return err
-		}
-	}
-	if e.End == nil {
-		return nil
-	}
-	return d.sendEnd(ctx, send, e, st)
+// round is one uploadOnce.
+type round struct {
+	d    *directSessions
+	send requester
+	// failed are the sessions left for the next round, and failedAt is when
+	// the first of them was.
+	failed   map[string]bool
+	failedAt time.Time
+	// stop is set once no more reports may be sent in this round, and down
+	// once nothing may.
+	stop, down bool
+	wait       time.Duration
+	err        error
 }
 
-// sendRecording sends the recording from where the control server's
-// copy ends, a piece at a time.
-func (d *directSessions) sendRecording(ctx context.Context, send requester, e recording.SpoolEntry, st *sentState) error {
-	f, err := os.Open(d.spool.CastPath(e.ID))
-	if errors.Is(err, os.ErrNotExist) {
-		st.stopped = true
-		return nil
+// fail notes what kept a session from being sent.
+func (r *round) fail(id string, err error) {
+	r.failed[id] = true
+	if r.err == nil {
+		r.failedAt = r.d.clock.Now()
+	}
+	r.err = cmp.Or(r.err, err)
+	wait := uploadEvery
+	if ae, ok := errors.AsType[*APIError](err); ok && ae.RetryAfter > 0 {
+		wait = min(wait, ae.RetryAfter)
+	}
+	if keepsAll(err) {
+		r.stop, r.down = true, true
+	}
+	switch {
+	case r.down:
+		r.wait = 0
+	case r.wait == 0 || wait < r.wait:
+		r.wait = wait
+	}
+}
+
+// turns has the logins take turns in a list: first the oldest of each, then
+// each one's second.
+func turns(list []recording.SpoolEntry) []recording.SpoolEntry {
+	seen, turn := map[string]int{}, map[string]int{}
+	for _, e := range list {
+		turn[e.ID] = seen[e.Login]
+		seen[e.Login]++
+	}
+	out := slices.Clone(list)
+	slices.SortStableFunc(out, func(a, b recording.SpoolEntry) int { return cmp.Compare(turn[a.ID], turn[b.ID]) })
+	return out
+}
+
+// reports sends the starts, and then the ends of sessions whose recording is
+// sent.
+func (r *round) reports(ctx context.Context, list []recording.SpoolEntry) {
+	d := r.d
+	var starts, ends []recording.SpoolEntry
+	for _, e := range list {
+		if d.sent[e.ID] == nil {
+			starts = append(starts, e)
+		}
+		if e.End != nil {
+			ends = append(ends, e)
+		}
+	}
+	// goOn says whether more may be sent after err.
+	goOn := func(e recording.SpoolEntry, err error) bool {
+		if err == nil {
+			return true
+		}
+		r.fail(e.ID, err)
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusTooManyRequests && ae.Code != tooManySessions {
+			r.stop = true
+		}
+		return !r.stop && ctx.Err() == nil
+	}
+	for _, e := range turns(starts) {
+		if r.failed[e.ID] {
+			continue
+		}
+		err := d.sendStart(ctx, r.send, e)
+		if !goOn(e, err) {
+			return
+		}
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Code == tooManySessions {
+			// Each other start would be refused too, and only an end makes
+			// room.
+			break
+		}
+	}
+	for _, e := range turns(ends) {
+		st := d.sent[e.ID]
+		if st == nil || r.failed[e.ID] {
+			continue
+		}
+		left, err := d.unsentBytes(e, st)
+		if left > 0 {
+			continue
+		}
+		if err == nil {
+			err = d.sendEnd(ctx, r.send, e, st)
+		}
+		if !goOn(e, err) {
+			return
+		}
+	}
+}
+
+// recordings sends a piece of a recording of each login, and reports whether
+// it sent any.
+func (r *round) recordings(ctx context.Context, list []recording.SpoolEntry) (sent bool) {
+	d := r.d
+	if r.down || d.clock.Now().Before(d.piecesAfter) {
+		return false
+	}
+	served := map[string]bool{}
+	for _, e := range list {
+		st := d.sent[e.ID]
+		if st == nil || served[e.Login] || r.failed[e.ID] {
+			continue
+		}
+		left, err := d.unsentBytes(e, st)
+		if err == nil && left <= 0 {
+			continue
+		}
+		served[e.Login] = true
+		if err == nil {
+			err = d.sendPiece(ctx, r.send, e, st, left)
+		}
+		if err == nil {
+			sent = true
+			continue
+		}
+		r.fail(e.ID, err)
+		if ae, ok := errors.AsType[*APIError](err); ok && (ae.Status == http.StatusTooManyRequests || ae.Status == http.StatusServiceUnavailable) {
+			// It takes no recordings for now, and still takes reports.
+			d.piecesAfter = d.clock.Now().Add(ae.RetryAfter)
+			return false
+		}
+		if r.down || ctx.Err() != nil {
+			return false
+		}
+	}
+	return sent
+}
+
+// tooManySessions is the control server's code for a start past the most
+// sessions it has open for a server.
+const tooManySessions = "too_many_sessions"
+
+// keepsAll reports whether what kept the agent from sending one session keeps
+// it from sending anything: the control server can't be reached or doesn't
+// know this agent.
+func keepsAll(err error) bool {
+	if ae, ok := errors.AsType[*APIError](err); ok {
+		return ae.Status == http.StatusUnauthorized || ae.Code == "not_a_server"
+	}
+	// One of the agent's own files concerns only its session.
+	_, file := errors.AsType[*fs.PathError](err)
+	return !file
+}
+
+// sendStart reports a spooled session's start.
+func (d *directSessions) sendStart(ctx context.Context, send requester, e recording.SpoolEntry) error {
+	var out gen.AgentSession
+	in := gen.AgentSessionStart{Ref: e.ID, Kind: gen.AgentSessionStartKind(e.Kind), Login: e.Login, Pty: e.PTY,
+		StartedAt: e.StartedAt, Command: optional(e.Command), ClientAddr: optional(e.ClientAddr),
+		KeyFingerprint: optional(e.KeyFingerprint), Lease: optional(e.Lease)}
+	if e.CommandBytes > 0 {
+		in.CommandBytes = &e.CommandBytes
+		if e.Transfer != "" {
+			in.Transfer = new(gen.AgentSessionStartTransfer(e.Transfer))
+		}
+	}
+	b, _ := json.Marshal(in)
+	err := send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusBadRequest && in.CommandBytes != nil {
+		// A control server that was rolled back doesn't know the
+		// fields, and refuses a report with them.
+		in.CommandBytes, in.Transfer = nil, nil
+		b, _ = json.Marshal(in)
+		err = send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+	}
+	if dropped(err) {
+		d.log.Warn("agent: the control server won't take a direct session; dropping it", slog.String("session", e.ID),
+			slog.String("error", err.Error()))
+		return d.drop(e.ID)
 	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, maxPiece)
-	limit := e.Sendable()
-	for {
-		piece := buf
-		if limit >= 0 {
-			// What lies past what the agent saved of an open session may
-			// be cut when the session is resumed.
-			piece = buf[:max(0, min(int64(len(buf)), limit-st.size))]
-			if len(piece) == 0 {
-				return nil
-			}
-		}
-		n, err := f.ReadAt(piece, st.size)
-		if n == 0 {
-			if err == nil || errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-		var out gen.AgentRecordingSize
-		path := "/agent/recordings/" + url.PathEscape(st.id) + "?offset=" + strconv.FormatInt(st.size, 10)
-		serr := send(ctx, http.MethodPost, path, "application/octet-stream", buf[:n], &out)
-		var ae *APIError
-		switch {
-		case serr == nil:
-			st.size = out.Size
-		case errors.As(serr, &ae) && ae.Code == "offset_mismatch":
-			// Ask where the control server's copy ends.
-			delete(d.sent, e.ID)
-			return serr
-		case errors.As(serr, &ae) && (ae.Code == "recording_too_large" || ae.Code == "not_recorded" || ae.Code == "session_ended"):
-			d.log.Warn("agent: the control server takes no more of a recording; it is incomplete", slog.String("session", e.ID),
-				slog.String("code", ae.Code))
-			st.stopped = true
-			return nil
-		case dropped(serr):
-			// The session is gone: its end, refused too, drops it.
-			st.stopped = true
-			return nil
-		default:
-			return serr
-		}
+	d.sent[e.ID] = &sentState{id: out.Id, size: out.RecordingSize}
+	return nil
+}
+
+// unsentBytes is how much of the session's recording the control server is
+// still to get now.
+func (d *directSessions) unsentBytes(e recording.SpoolEntry, st *sentState) (int64, error) {
+	if !e.Recorded || st.stopped {
+		return 0, nil
 	}
+	info, err := os.Stat(d.spool.CastPath(e.ID))
+	if errors.Is(err, os.ErrNotExist) {
+		st.stopped = true
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	size := info.Size()
+	if limit := e.Sendable(); limit >= 0 {
+		// What lies past what the agent saved of an open session may be cut
+		// when the session is resumed.
+		size = min(size, limit)
+	}
+	return size - st.size, nil
+}
+
+// sendPiece sends the next piece of the recording, of which left bytes are
+// unsent, from where the control server's copy ends.
+func (d *directSessions) sendPiece(ctx context.Context, send requester, e recording.SpoolEntry, st *sentState, left int64) error {
+	f, err := os.Open(d.spool.CastPath(e.ID))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, min(left, maxPiece))
+	n, err := f.ReadAt(buf, st.size)
+	if n == 0 {
+		return err
+	}
+	var out gen.AgentRecordingSize
+	path := "/agent/recordings/" + url.PathEscape(st.id) + "?offset=" + strconv.FormatInt(st.size, 10)
+	err = send(ctx, http.MethodPost, path, "application/octet-stream", buf[:n], &out)
+	var ae *APIError
+	switch {
+	case err == nil:
+		st.size = out.Size
+	case errors.As(err, &ae) && ae.Code == "offset_mismatch":
+		// Ask where the control server's copy ends.
+		delete(d.sent, e.ID)
+		return err
+	case errors.As(err, &ae) && (ae.Code == "recording_too_large" || ae.Code == "not_recorded" || ae.Code == "session_ended"):
+		d.log.Warn("agent: the control server takes no more of a recording; it is incomplete", slog.String("session", e.ID),
+			slog.String("code", ae.Code))
+		st.stopped = true
+	case dropped(err):
+		// The session is gone: its end, refused too, drops it.
+		st.stopped = true
+	default:
+		return err
+	}
+	return nil
 }
 
 // sendEnd reports a session's end, and drops it from the spool once the
@@ -1072,18 +1251,39 @@ func (d *directSessions) sendEnd(ctx context.Context, send requester, e recordin
 			files[i] = gen.TransferFile{Path: f.Path, Direction: gen.TransferFileDirection(f.Direction), SizeBytes: f.Size,
 				TransferredBytes: f.Transferred, Outcome: gen.TransferFileOutcome(f.Outcome), Error: optional(f.Error)}
 		}
-		in.Files, in.FilesIncomplete, in.FilesOmitted = &files, &x.FilesIncomplete, &x.FilesOmitted
+		files = files[:fitting(files, maxEndFiles)]
+		omitted := x.FilesOmitted + len(x.Files) - len(files)
+		in.Files, in.FilesIncomplete, in.FilesOmitted = &files, &x.FilesIncomplete, &omitted
 	}
 	if e.Recorded {
 		in.Recording = &gen.AgentRecordingResult{SizeBytes: x.Size, Sha256: x.SHA256, Incomplete: x.Incomplete || st.stopped}
 	}
+	path := "/agent/sessions/" + url.PathEscape(st.id) + "/end"
 	b, _ := json.Marshal(in)
-	err := send(ctx, http.MethodPost, "/agent/sessions/"+url.PathEscape(st.id)+"/end", "application/json", b, nil)
+	err := send(ctx, http.MethodPost, path, "application/json", b, nil)
 	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge && in.Files != nil {
+		omitted := x.FilesOmitted + len(x.Files)
+		in.Files, in.FilesOmitted = &[]gen.TransferFile{}, &omitted
+		b, _ = json.Marshal(in)
+		err = send(ctx, http.MethodPost, path, "application/json", b, nil)
+	}
 	if err != nil && (!errors.As(err, &ae) || ae.Code != "session_ended") && !dropped(err) {
 		return err
 	}
 	return d.drop(e.ID)
+}
+
+// fitting is how many of the files, from the first on, take at most limit bytes
+// in a report. A name can take six times its length there.
+func fitting(files []gen.TransferFile, limit int) int {
+	for i, f := range files {
+		b, _ := json.Marshal(f)
+		if limit -= len(b) + 1; limit < 0 {
+			return i
+		}
+	}
+	return len(files)
 }
 
 // drop removes a session from the spool.
@@ -1093,11 +1293,13 @@ func (d *directSessions) drop(id string) error {
 }
 
 // dropped reports whether the control server refused a session for good:
-// it isn't valid, or the server or the session is gone.
+// it isn't valid or is too long, or the server or the session is gone.
 func dropped(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && (ae.Status == http.StatusBadRequest || ae.Status == http.StatusNotFound ||
-		ae.Status == http.StatusForbidden)
+	// A control server that was rolled back to before direct logins to hosts
+	// takes none of their sessions until it is upgraded again.
+	return errors.As(err, &ae) && ae.Code != "not_a_server" && (ae.Status == http.StatusBadRequest || ae.Status == http.StatusNotFound ||
+		ae.Status == http.StatusForbidden || ae.Status == http.StatusRequestEntityTooLarge)
 }
 
 func optional(s string) *string {

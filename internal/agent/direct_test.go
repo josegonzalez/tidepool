@@ -170,6 +170,10 @@ func (f *fakeControl) send(_ context.Context, method, path, ctype string, body [
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method+" "+strings.SplitN(path, "?", 2)[0])
+	// As the control server reads no more of a report.
+	if len(body) > 2<<20 && !strings.HasPrefix(path, "/agent/recordings/") {
+		return &APIError{Status: 413, Code: "payload_too_large"}
+	}
 	for prefix, err := range f.fail {
 		if strings.HasPrefix(path, prefix) {
 			delete(f.fail, prefix)
@@ -316,6 +320,11 @@ func TestDirectUploadRetries(t *testing.T) {
 	if wait, err := e.d.uploadOnce(ctx, fc.send); err == nil || wait != 3*time.Second {
 		t.Fatalf("wait = %s, %v", wait, err)
 	}
+	// Until then it sends reports alone.
+	if _, err := e.d.uploadOnce(ctx, fc.send); err != nil || len(fc.cast) != 0 || len(fc.ends) != 0 {
+		t.Fatalf("before it may: %v, sent %q", err, fc.cast)
+	}
+	e.clk.Advance(3 * time.Second)
 	// The copies disagree: the agent asks again where to go on from.
 	fc.fail = map[string]error{"/agent/recordings/": &APIError{Status: 409, Code: "offset_mismatch"}}
 	if _, err := e.d.uploadOnce(ctx, fc.send); err == nil {
@@ -415,6 +424,231 @@ func TestDirectUploadRefusals(t *testing.T) {
 	}
 	if list, _ := e.d.spool.List(); len(list) != 1 {
 		t.Errorf("spool keeps %+v", list)
+	}
+}
+
+// TestDirectUploadOfManyFiles: what one user's session says of its files keeps
+// neither its own end nor another user's session from the control server.
+func TestDirectUploadOfManyFiles(t *testing.T) {
+	t.Parallel()
+	e := newDirectEnv(t)
+	if err := e.d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	files := make([]recording.TransferFile, recording.MaxFiles)
+	for i := range files {
+		// Each byte takes six in JSON.
+		files[i] = recording.TransferFile{Path: strings.Repeat("<", 1024), Direction: recording.DirDownload, Outcome: recording.OutcomeComplete}
+	}
+	many := &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit, Files: files, FilesOmitted: 5}
+	spoolEntry(t, e.d, "aaa", "", many)
+	spoolEntry(t, e.d, "bbb", "", &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit})
+	fc := &fakeControl{}
+	if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
+		t.Fatal(err)
+	}
+	if len(fc.starts) != 2 || len(fc.ends) != 2 || fc.ends[0].Files == nil {
+		t.Fatalf("sent %d starts and %d ends", len(fc.starts), len(fc.ends))
+	}
+	kept, omitted := len(*fc.ends[0].Files), *fc.ends[0].FilesOmitted
+	if kept < 300 || kept+omitted != len(files)+5 {
+		t.Errorf("sent %d files, %d omitted", kept, omitted)
+	}
+	// A control server that takes even less gets the end without files.
+	spoolEntry(t, e.d, "aaa", "", many)
+	fc = &fakeControl{fail: map[string]error{"/agent/sessions/s-1/end": &APIError{Status: 413, Code: "payload_too_large"}}}
+	if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
+		t.Fatal(err)
+	}
+	if len(fc.ends) != 1 || len(*fc.ends[0].Files) != 0 || *fc.ends[0].FilesOmitted != len(files)+5 {
+		t.Errorf("without files: %+v", fc.ends)
+	}
+	// And one that takes no start drops the session.
+	spoolEntry(t, e.d, "aaa", "", many)
+	fc = &fakeControl{fail: map[string]error{"/agent/sessions": &APIError{Status: 413, Code: "payload_too_large"}}}
+	if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.d.spool.List(); len(list) != 0 {
+		t.Errorf("the spool keeps %d", len(list))
+	}
+}
+
+// TestDirectUploadGoesOn: a session that can't be sent keeps the others from
+// being sent only when none can.
+func TestDirectUploadGoesOn(t *testing.T) {
+	t.Parallel()
+	end := &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}
+	for name, tc := range map[string]struct {
+		err  error
+		ends int
+		wait time.Duration
+	}{
+		"one that fails there":  {&APIError{Status: 500, Code: "internal_error"}, 1, uploadEvery},
+		"too many open":         {&APIError{Status: 429, Code: "too_many_sessions", RetryAfter: time.Minute}, 0, uploadEvery},
+		"asked too often":       {&APIError{Status: 429, Code: "rate_limited", RetryAfter: time.Second}, 0, time.Second},
+		"no control server":     {errors.New("down"), 0, 0},
+		"an agent of no server": {&APIError{Status: 403, Code: "not_a_server"}, 0, 0},
+	} {
+		e := newDirectEnv(t)
+		if err := e.d.openSpool(); err != nil {
+			t.Fatal(err)
+		}
+		spoolEntry(t, e.d, "aaa", "", end)
+		spoolEntry(t, e.d, "bbb", "", end)
+		fc := &fakeControl{fail: map[string]error{"/agent/sessions": tc.err}}
+		wait, err := e.d.uploadOnce(t.Context(), fc.send)
+		if err == nil || len(fc.ends) != tc.ends || wait != tc.wait {
+			t.Errorf("%s: %d ends, wait %s, %v", name, len(fc.ends), wait, err)
+		}
+	}
+	// The end of one that was started still makes room.
+	e := newDirectEnv(t)
+	if err := e.d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	spoolEntry(t, e.d, "aaa", "", end)
+	spoolEntry(t, e.d, "bbb", "", end)
+	e.d.sent["bbb"] = &sentState{id: "s-2"}
+	fc := &fakeControl{fail: map[string]error{"/agent/sessions": &APIError{Status: 429, Code: "too_many_sessions"}}}
+	if _, err := e.d.uploadOnce(t.Context(), fc.send); err == nil || len(fc.ends) != 1 {
+		t.Errorf("too many open: %d ends, %v", len(fc.ends), err)
+	}
+	// A recording that can't be read.
+	e = newDirectEnv(t)
+	if err := e.d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	spoolEntry(t, e.d, "aaa", "{}\n", end)
+	if err := os.Remove(e.d.spool.CastPath("aaa")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(e.d.spool.CastPath("aaa"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spoolEntry(t, e.d, "bbb", "", end)
+	fc = &fakeControl{}
+	if _, err := e.d.uploadOnce(t.Context(), fc.send); err == nil || len(fc.ends) != 1 {
+		t.Errorf("a recording that can't be read: %d ends, %v", len(fc.ends), err)
+	}
+}
+
+// TestDirectUploadTakesTurns: one user's many sessions and long recordings
+// don't keep another's from being reported.
+func TestDirectUploadTakesTurns(t *testing.T) {
+	t.Parallel()
+	e := newDirectEnv(t)
+	if err := e.d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	put := func(id, login string, after int, cast string) {
+		t.Helper()
+		b, _ := json.Marshal(recording.SpoolEntry{ID: id, Kind: recording.KindExec, Login: login, Command: id, Recorded: cast != "",
+			StartedAt: at.Add(time.Duration(after) * time.Second), End: &recording.SpoolEnd{At: at, Reason: recording.EndExit}})
+		for name, text := range map[string]string{id + ".json": string(b), id + ".cast": cast} {
+			if text == "" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(e.d.stateDir, spoolDirName, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	long := strings.Repeat("x", 2*maxPiece+1)
+	put("a1", "ada", 0, long)
+	put("a2", "ada", 1, "")
+	put("a3", "ada", 2, "")
+	put("b1", "bob", 3, "")
+	put("b2", "bob", 4, "short")
+	// Each session has an id and a recording of its own there.
+	var did []string
+	got := map[string]int64{}
+	limited := false
+	send := func(_ context.Context, _, path, _ string, body []byte, out any) error {
+		var resp any
+		switch id, _, _ := strings.Cut(strings.TrimPrefix(path, "/agent/recordings/"), "?"); {
+		case path == "/agent/sessions":
+			var in gen.AgentSessionStart
+			_ = json.Unmarshal(body, &in)
+			did = append(did, "start "+in.Ref)
+			resp = gen.AgentSession{Id: in.Ref}
+		case strings.HasSuffix(path, "/end"):
+			did = append(did, "end "+strings.TrimSuffix(strings.TrimPrefix(path, "/agent/sessions/"), "/end"))
+			return nil
+		case limited:
+			return &APIError{Status: 429, Code: "rate_limited", RetryAfter: 2 * time.Second}
+		default:
+			did = append(did, "piece "+id)
+			got[id] += int64(len(body))
+			resp = gen.AgentRecordingSize{Size: got[id]}
+		}
+		b, _ := json.Marshal(resp)
+		return json.Unmarshal(b, out)
+	}
+	if _, err := e.d.uploadOnce(t.Context(), send); err != nil {
+		t.Fatal(err)
+	}
+	want := "start a1, start b1, start a2, start b2, start a3, end b1, end a2, end a3, piece a1, piece b2, end b2, piece a1, piece a1, end a1"
+	if s := strings.Join(did, ", "); s != want {
+		t.Errorf("sent %s\nwant %s", s, want)
+	}
+	// While it takes no recordings it still gets the reports.
+	limited, did = true, nil
+	put("a4", "ada", 5, "more")
+	if wait, err := e.d.uploadOnce(t.Context(), send); err == nil || wait != 2*time.Second {
+		t.Errorf("limited: wait %s, %v", wait, err)
+	}
+	put("b3", "bob", 6, "")
+	if _, err := e.d.uploadOnce(t.Context(), send); err != nil {
+		t.Error(err)
+	}
+	if s := strings.Join(did, ", "); s != "start a4, start b3, end b3" {
+		t.Errorf("limited, sent %s", s)
+	}
+	limited, did = false, nil
+	e.clk.Advance(2 * time.Second)
+	if _, err := e.d.uploadOnce(t.Context(), send); err != nil || strings.Join(did, ", ") != "piece a4, end a4" {
+		t.Errorf("after: sent %s, %v", did, err)
+	}
+}
+
+// TestDirectUploadFailureWaits: a report that failed is sent again soon, also
+// while another login's long recording is being sent slowly.
+func TestDirectUploadFailureWaits(t *testing.T) {
+	t.Parallel()
+	e := newDirectEnv(t)
+	if err := e.d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	end := &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}
+	spoolEntry(t, e.d, "aaa", strings.Repeat("x", 20*maxPiece), end)
+	e.d.sent["aaa"] = &sentState{id: "s-1"}
+	spoolEntry(t, e.d, "bbb", "", end)
+	starts, pieces := 0, 0
+	send := func(_ context.Context, _, path, _ string, body []byte, out any) error {
+		var resp any
+		switch {
+		case path == "/agent/sessions":
+			if starts++; starts == 1 {
+				return &APIError{Status: 500, Code: "internal_error"}
+			}
+			resp = gen.AgentSession{Id: "s-2"}
+		case strings.HasSuffix(path, "/end"):
+			return nil
+		default:
+			pieces++
+			e.clk.Advance(2 * time.Second)
+			resp = gen.AgentRecordingSize{Size: int64(pieces) * maxPiece}
+		}
+		b, _ := json.Marshal(resp)
+		return json.Unmarshal(b, out)
+	}
+	if wait, err := e.d.uploadOnce(t.Context(), send); err == nil || wait != uploadEvery || starts != 1 || pieces != 3 {
+		t.Errorf("the first round: %d starts, %d pieces, wait %s, %v", starts, pieces, wait, err)
+	}
+	if _, err := e.d.uploadOnce(t.Context(), send); err != nil || starts != 2 || pieces != 20 {
+		t.Errorf("the second: %d starts, %d pieces, %v", starts, pieces, err)
 	}
 }
 

@@ -5617,7 +5617,9 @@ paths:
         for an hour or until the grant that gives the login ends, and for
         terminals and commands, not port forwarding. Losing the access ends
         it before. A host that takes no direct logins, which the `direct` of
-        the host tells, answers `409 direct_unavailable`, a login that
+        the host tells, answers `409 direct_unavailable`, or `409
+        direct_waiting` while its agent isn't connected or hasn't said that
+        sshd takes them, which ends no certificate from before, a login that
         depends on break-glass access `409 breakglass_login`, a login the
         caller may not use `403 login_not_allowed`, a key they haven't
         registered `403 unknown_key`, their account that can't be made on
@@ -8163,10 +8165,13 @@ paths:
         session: a report sent again under the same `ref` answers the
         session it made the first time, with the size of its recording so
         far, so the agent sends the rest. A start time outside the
-        server's life is taken as now. A host's agent answers `403
-        not_a_server`, a server that doesn't exist, is terminating or is
-        terminated `404 unknown_server`, a report that breaks the rules
-        `400 bad_request`, and a server with 256 direct sessions open
+        server's life is taken as now. A registered host's agent reports
+        those of direct logins there (PRD §7.35.4) and names the `lease`
+        each logged in with, whose user the session belongs to and whose
+        login `login` must be. A server that doesn't exist, is
+        terminating or is terminated answers `404 unknown_server`, a
+        report that breaks the rules, or names a lease that isn't the
+        host's, `400 bad_request`, and a server with 256 direct sessions open
         `429 too_many_sessions`. An agent reports a burst of 64 starts
         and ends, then one each 250 ms; past that it is refused with `429
         rate_limited` and a `Retry-After`. Certificate refusals are as
@@ -12625,7 +12630,7 @@ components:
     AgentSessionStart:
       type: object
       required: [ref, kind, login, pty, started_at]
-      description: A direct session as the server's agent reports it starting (PRD §7.12).
+      description: A direct session as the server's or registered host's agent reports it starting (PRD §7.12, §7.35.4).
       properties:
         ref:
           type: string
@@ -12638,6 +12643,9 @@ components:
         login:
           type: string
           description: The account the session logged in to.
+        lease:
+          type: string
+          description: The lease of the user who logged in, on a registered host (PRD §7.35.4), whose agent has to name it.
         command:
           type: string
           description: The command line, at most its first 4 KiB, or a subsystem's name.
@@ -12841,14 +12849,26 @@ components:
           maxItems: 256
           items:
             $ref: "#/components/schemas/AgentHostDirectLogin"
+        ended:
+          type: array
+          x-go-type-skip-optional-pointer: true
+          maxItems: 1024
+          items:
+            type: string
+          description: The leases whose users lost the login, whose open sessions the agent ends.
     AgentHostDirectLogin:
       type: object
-      required: [lease, login, agent_forwarding]
+      required: [lease, login, agent_forwarding, recording]
       additionalProperties: false
       properties:
         lease:
           type: string
           description: The id of the user's lease of the login, which their certificates name.
+        recording:
+          type: string
+          enum: ["off", output, output_input]
+          x-enum-varnames: [AgentHostDirectLoginRecordingOff, AgentHostDirectLoginRecordingOutput, AgentHostDirectLoginRecordingOutputInput]
+          description: How the lease's sessions are recorded.
         login:
           type: string
         agent_forwarding:
@@ -15837,9 +15857,9 @@ components:
             How users log in to the hosts (PRD §7.35.4). `gateway_only`
             leaves the gateway as the only way in, once a host has a
             pinned key and its sshd follows the SSH CA. `direct_allowed`
-            leaves the host's own ways in alone: Tidepool doesn't record
-            logins made with them, and issues no certificates for direct
-            logins yet.
+            leaves the host's own ways in alone, whose logins Tidepool
+            doesn't record, and lets users log in directly with certificates
+            of the SSH CA once an admin sets the host's `direct_address`.
         gateway_sshd:
           type: boolean
           description: |

@@ -175,6 +175,27 @@ func (e AgentHomeMessageHome) Valid() bool {
 	}
 }
 
+// Defines values for AgentHostDirectLoginRecording.
+const (
+	AgentHostDirectLoginRecordingOff         AgentHostDirectLoginRecording = "off"
+	AgentHostDirectLoginRecordingOutput      AgentHostDirectLoginRecording = "output"
+	AgentHostDirectLoginRecordingOutputInput AgentHostDirectLoginRecording = "output_input"
+)
+
+// Valid indicates whether the value is a known member of the AgentHostDirectLoginRecording enum.
+func (e AgentHostDirectLoginRecording) Valid() bool {
+	switch e {
+	case AgentHostDirectLoginRecordingOff:
+		return true
+	case AgentHostDirectLoginRecordingOutput:
+		return true
+	case AgentHostDirectLoginRecordingOutputInput:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentHostPlanEnforcement.
 const (
 	AgentHostPlanEnforcementDirectAllowed AgentHostPlanEnforcement = "direct_allowed"
@@ -4119,13 +4140,22 @@ type AgentHostDirectLogin struct {
 	// Lease The id of the user's lease of the login, which their certificates name.
 	Lease string `json:"lease"`
 	Login string `json:"login"`
+
+	// Recording How the lease's sessions are recorded.
+	Recording AgentHostDirectLoginRecording `json:"recording"`
 }
+
+// AgentHostDirectLoginRecording How the lease's sessions are recorded.
+type AgentHostDirectLoginRecording string
 
 // AgentHostDirectPlan The logins that users may use directly on a host, past the gateway (PRD §7.35.4).
 type AgentHostDirectPlan struct {
 	// Enabled Whether the agent has sshd take the certificates of direct logins. No login is let in otherwise.
-	Enabled bool                   `json:"enabled"`
-	Logins  []AgentHostDirectLogin `json:"logins"`
+	Enabled bool `json:"enabled"`
+
+	// Ended The leases whose users lost the login, whose open sessions the agent ends.
+	Ended  []string               `json:"ended,omitempty"`
+	Logins []AgentHostDirectLogin `json:"logins"`
 
 	// Revision Goes up with each change to the logins. The agent drops a set older than the one it has.
 	Revision int64 `json:"revision"`
@@ -4448,7 +4478,7 @@ type AgentSessionEnd struct {
 // AgentSessionEndReason defines model for AgentSessionEnd.Reason.
 type AgentSessionEndReason string
 
-// AgentSessionStart A direct session as the server's agent reports it starting (PRD §7.12).
+// AgentSessionStart A direct session as the server's or registered host's agent reports it starting (PRD §7.12, §7.35.4).
 type AgentSessionStart struct {
 	// ClientAddr The client's address, from sshd's `SSH_CONNECTION`.
 	ClientAddr *string `json:"client_addr,omitempty"`
@@ -4462,6 +4492,9 @@ type AgentSessionStart struct {
 	// KeyFingerprint The SHA256 fingerprint of the key the session logged in with, as the server read it from sshd's `SSH_USER_AUTH`. Best effort, since the user can change it; the audit entry marks it unverified.
 	KeyFingerprint *string               `json:"key_fingerprint,omitempty"`
 	Kind           AgentSessionStartKind `json:"kind"`
+
+	// Lease The lease of the user who logged in, on a registered host (PRD §7.35.4), whose agent has to name it.
+	Lease *string `json:"lease,omitempty"`
 
 	// Login The account the session logged in to.
 	Login string `json:"login"`
@@ -5901,9 +5934,9 @@ type HostProfileSpec struct {
 	// Enforcement How users log in to the hosts (PRD §7.35.4). `gateway_only`
 	// leaves the gateway as the only way in, once a host has a
 	// pinned key and its sshd follows the SSH CA. `direct_allowed`
-	// leaves the host's own ways in alone: Tidepool doesn't record
-	// logins made with them, and issues no certificates for direct
-	// logins yet.
+	// leaves the host's own ways in alone, whose logins Tidepool
+	// doesn't record, and lets users log in directly with certificates
+	// of the SSH CA once an admin sets the host's `direct_address`.
 	Enforcement *HostProfileSpecEnforcement `json:"enforcement,omitempty"`
 
 	// GatewaySshd Whether the agent gives each of the gateway's connections an
@@ -5959,9 +5992,9 @@ type HostProfileSpecApprovers string
 // HostProfileSpecEnforcement How users log in to the hosts (PRD §7.35.4). `gateway_only`
 // leaves the gateway as the only way in, once a host has a
 // pinned key and its sshd follows the SSH CA. `direct_allowed`
-// leaves the host's own ways in alone: Tidepool doesn't record
-// logins made with them, and issues no certificates for direct
-// logins yet.
+// leaves the host's own ways in alone, whose logins Tidepool
+// doesn't record, and lets users log in directly with certificates
+// of the SSH CA once an admin sets the host's `direct_address`.
 type HostProfileSpecEnforcement string
 
 // HostProfileSpecGrantExpiry defines model for HostProfileSpec.GrantExpiry.

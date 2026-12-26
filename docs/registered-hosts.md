@@ -175,7 +175,7 @@ Sessions that depend on it are recorded with output and input, whatever the prof
 
 The recording doesn't have everything a user can do in that time. It leaves out:
 
-- direct logins with their own key, where the profile has `enforcement: direct_allowed`
+- direct logins, where the profile has `enforcement: direct_allowed`
 - what goes through a port forward, such as a shell on another port
 - what goes through a forwarded SSH agent
 - the environment variables that come with a file transfer; the review says how many there were
@@ -275,6 +275,8 @@ Files that an account had outside its home keep its uid, which another account m
 
 If you added Tidepool's SSH CA keys to a CA file of your own, sshd goes on trusting them. The command names that file; take the keys out of it.
 
+Recordings of [direct sessions](#logging-in-past-the-gateway) that the control server didn't get before stay on the host, in `/var/lib/tidepool-agent/sessions`, and the command says how many. They may hold what was typed, so read or delete them. When you enroll the machine again, its agent deletes them.
+
 The agent stays installed, does nothing and says so in its log. Remove its service, or give it a new join token to enroll the machine as a new host.
 
 A host without an agent goes on trusting Tidepool's SSH CA. The command lists the lines to take out of its `sshd_config`; reload sshd afterwards. Do the same on a host that was deregistered with an older version of Tidepool, or whose agent is older: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or Tidepool's block in `sshd_config`, reload sshd, and remove the accounts listed in `/etc/tidepool/guests`.
@@ -358,11 +360,37 @@ To get back in, fix the cause, or move the host to a profile with `enforcement: 
 
 Open a closed host the same way before you deregister it. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`; while its agent is connected, only an admin can. If the agent is still there, it opens the host, but if it can't, nobody can log in any more.
 
-With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins that don't go through the gateway, and doesn't issue certificates for direct logins yet.
-
-An admin can already set where users will reach such a host themselves, with `tidepool hosts edit web1 --direct-address web1.example.com` and `--direct-port` for another port than 22. Tidepool never connects to that address. Nothing uses it yet.
+With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins with the host's own keys and passwords. Users can also log in to the host directly with certificates from Tidepool, see [Logging in past the gateway](#logging-in-past-the-gateway).
 
 The sshd of an agentless host is yours to set up: Tidepool can't enforce anything there, and says so.
+
+### Logging in past the gateway
+
+On a host whose profile has `enforcement: direct_allowed`, users can connect to the host's own address with a certificate from Tidepool, for the logins they have there. This helps where the gateway is far away, or while it is down. An admin sets the address, and `--direct-port` for another port than 22:
+
+```bash
+tidepool hosts edit web1 --direct-address web1.example.com
+```
+
+Tidepool never connects to that address, and it doesn't use the name the host's agent reports. `tidepool hosts show web1` says whether the host takes direct logins, and if not, why. It needs an agent, an accepted host key and certificates for that host only (see [Certificates for one host only](#certificates-for-one-host-only)). It also must not have a `ForceCommand` in sshd's settings, since that would run instead of the recorder.
+
+Users write the entries for their SSH client with `tidepool ssh-config --write`, and include that file from `~/.ssh/config`. Then:
+
+```bash
+ssh web1.direct
+ssh deploy@web1.direct
+scp report.pdf deploy@web1.direct:
+```
+
+The entry's user is your own account when you have one there. ssh runs `tidepool ssh-cert` before it connects, which gets a certificate for a key you registered with Tidepool: the first one in `~/.ssh`, or the one you name with `tidepool ssh-config --identity`. The certificate is good for an hour at most, and the entry checks the host against the keys an admin accepted. While the control server can't be reached, or the host's agent isn't connected, the last certificate works until it expires. You can get 300 certificates at once and then one every 2 seconds, so a tool that logs in to more hosts than that at a time has to try some again. One login on a host has at most 64 direct sessions at once. Run `tidepool ssh-config --write` again when the hosts or your logins change. For a login that has no entry, as an admin's to any account, get the certificate with `tidepool ssh-cert <host> <login>` and pass the file it names to `ssh -o CertificateFile=`.
+
+Direct logins don't forward ports, and mosh isn't available. Connect through the gateway for those. Agent forwarding works if your permissions allow it. A login that you have by breaking glass works only through the gateway, and so does root where sshd's `PermitRootLogin` is `forced-commands-only`.
+
+When you lose the access to a login, your direct sessions with it end and the certificate is refused, also when you get the access back. `tidepool ssh-cert`, and so ssh with these entries, gets a new one once the last is a minute old. The same happens when you lose sudo on your own account or the permission to forward your agent. While the host's agent isn't connected, this waits: a certificate from before works until it expires, and open sessions go on.
+
+> **Warning:** Direct sessions are recorded on the host itself, and whoever logs in with a shell can avoid that. A program they start can go on outside the recorder, the account's own startup files run in the session, and root can change the agent and the recordings on the host. On a login that several people share, one of them can have a session recorded as another's. If you need complete recordings, as with `recording: output_input` or `standing_access: false`, use `enforcement: gateway_only`.
+
+A profile's session limits don't apply to direct sessions, and when its `recording` changes, those that are open are recorded as before.
 
 ### An sshd for the gateway alone
 

@@ -184,6 +184,10 @@ func TestViewSession(t *testing.T) {
 	if d.Kind != "mosh direct, recorded by the server's agent" || d.End != "access was taken away" {
 		t.Errorf("direct view %+v", d)
 	}
+	d = viewSession(recording.Session{ID: "h", TargetKind: "host", Kind: recording.KindSSH, Path: recording.PathDirect, StartedAt: now, EndedAt: now}, now)
+	if !strings.HasSuffix(d.Kind, " direct, recorded by the host's agent") {
+		t.Errorf("a host's = %+v", d)
+	}
 	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1 KiB", 1536: "1.5 KiB", 150 << 20: "150 MiB",
 		3 << 50: "3072 TiB"} {
 		if got := size(n); got != want {
