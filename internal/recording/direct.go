@@ -203,10 +203,11 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 		UserID: srv.ownerID, Username: srv.username, Login: srv.login, Kind: d.Kind, Path: PathDirect,
 		PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
 	sess.Command, sess.CommandBytes = cutCommand(d.Command)
-	if d.CommandBytes > int64(len(d.Command)) {
-		sess.CommandBytes = d.CommandBytes
+	sess.CommandBytes = max(sess.CommandBytes, d.CommandBytes)
+	if sess.CommandBytes == 0 {
+		// What was cut off can make it something else than a transfer.
+		sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
 	}
-	sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE target_kind = 'vm' AND target_id = ?

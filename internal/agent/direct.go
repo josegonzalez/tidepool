@@ -958,6 +958,13 @@ func (d *directSessions) uploadEntry(ctx context.Context, send requester, e reco
 		}
 		b, _ := json.Marshal(in)
 		err := send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusBadRequest && in.CommandBytes != nil {
+			// A control server that was rolled back doesn't know the field,
+			// and refuses a report with it.
+			in.CommandBytes = nil
+			b, _ = json.Marshal(in)
+			err = send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+		}
 		if dropped(err) {
 			d.log.Warn("agent: the control server won't take a direct session; dropping it", slog.String("session", e.ID),
 				slog.String("error", err.Error()))

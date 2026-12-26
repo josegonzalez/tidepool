@@ -71,7 +71,7 @@ func TestServerPageSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{page, "/sessions", "/sessions/s1"} {
-		expectPage(t, s.send(http.MethodGet, p, nil), http.StatusOK, "Command cut: only the first 5 of its 5000 bytes were kept", "true;")
+		expectPage(t, s.send(http.MethodGet, p, nil), http.StatusOK, "Command cut: only its start was kept, of 5000 bytes in all", "true;")
 	}
 
 	// A broken store fails the page.

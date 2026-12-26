@@ -199,10 +199,10 @@ func TestExtractCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := texts(got.Commands); c != "deploy rm -rf prod now then done" {
+	if c := texts(got.Commands); c != "deploy rm -rf prod ]52;c;cm0gLXJmIH4K [1mnow [0m then done" {
 		t.Errorf("command %+q", c)
 	}
-	got, _ = Extract(strings.NewReader(""), false, " \x1b[0m\x07 ")
+	got, _ = Extract(strings.NewReader(""), false, " \x1b\x07 ")
 	if len(got.Commands) != 0 {
 		t.Errorf("empty command %+v", got.Commands)
 	}

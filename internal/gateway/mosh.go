@@ -190,8 +190,12 @@ func (t *tapped) moshRequest(req *ssh.Request) bool {
 // refuseMosh refuses the mosh bootstrap command on ch for ref: audited,
 // its message on stderr and exit status 1.
 func (ss *session) refuseMosh(ctx context.Context, t Target, command string, ch ssh.Channel, ref *Refusal) {
-	ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, t, ref.Code, map[string]any{"login": t.Login, "key_fingerprint": ss.fp,
-		"command": requested(command)})
+	details := map[string]any{"login": t.Login, "key_fingerprint": ss.fp, "command": requested(command)}
+	if len(command) > maxRequested {
+		// Only its start is kept.
+		details["command_bytes"] = len(command)
+	}
+	ss.srv.audit(ctx, ss.c, &ss.user, auditRefuse, t, ref.Code, details)
 	_, _ = io.WriteString(ch.Stderr(), "tidepool: "+ref.Message+"\r\n")
 	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
 }

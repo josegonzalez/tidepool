@@ -283,7 +283,7 @@ func spoolEntry(t *testing.T, d *directSessions, id string, cast string, end *re
 	t.Helper()
 	dir := filepath.Join(d.stateDir, spoolDirName)
 	e := recording.SpoolEntry{ID: id, Kind: recording.KindExec, Login: "ada", StartedAt: time.Now().UTC(), Command: "ls",
-		CommandBytes: 5000, Recorded: cast != "", End: end}
+		Recorded: cast != "", End: end}
 	b, _ := json.Marshal(e)
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), b, 0o600); err != nil {
 		t.Fatal(err)
@@ -332,8 +332,37 @@ func TestDirectUploadRetries(t *testing.T) {
 	if string(fc.cast) != "{}\nxy\n" || len(fc.ends) != 1 || fc.ends[0].Files == nil || len(*fc.ends[0].Files) != 1 {
 		t.Errorf("cast %q ends %+v", fc.cast, fc.ends)
 	}
-	if st := fc.starts[0]; st.CommandBytes == nil || *st.CommandBytes != 5000 {
-		t.Errorf("the start is %+v", st)
+}
+
+// TestDirectUploadOfACutCommand: a session whose command was cut is
+// reported with its length, and without it to a control server that was
+// rolled back and refuses the field, instead of being dropped.
+func TestDirectUploadOfACutCommand(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		fail map[string]error
+		want *int64
+	}{
+		"taken":       {nil, new(int64(5000))},
+		"rolled back": {map[string]error{"/agent/sessions": &APIError{Status: 400, Code: "bad_request"}}, nil},
+	} {
+		e := newDirectEnv(t)
+		if err := e.d.openSpool(); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(recording.SpoolEntry{ID: "cut", Kind: recording.KindExec, Login: "ada", StartedAt: time.Now().UTC(),
+			Command: "true", CommandBytes: 5000, End: &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}})
+		if err := os.WriteFile(filepath.Join(e.d.stateDir, spoolDirName, "cut.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fc := &fakeControl{fail: tc.fail}
+		if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
+			t.Fatal(err)
+		}
+		if len(fc.starts) != 1 || len(fc.ends) != 1 || *fc.starts[0].Command != "true" ||
+			(fc.starts[0].CommandBytes == nil) != (tc.want == nil) || tc.want != nil && *fc.starts[0].CommandBytes != *tc.want {
+			t.Errorf("%s: starts %+v, %d ends", name, fc.starts, len(fc.ends))
+		}
 	}
 }
 

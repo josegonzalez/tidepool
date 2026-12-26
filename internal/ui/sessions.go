@@ -151,7 +151,7 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		Kind: kindNames[s.Kind] + " via " + s.Path, Command: s.Command, Started: secondsOf(s.StartedAt), Live: s.Live(),
 		Recording: "not recorded"}
 	if s.CommandBytes > 0 {
-		v.CommandCut = fmt.Sprintf("cut: only the first %d of its %d bytes were kept", len(s.Command), s.CommandBytes)
+		v.CommandCut = fmt.Sprintf("cut: only its start was kept, of %d bytes in all", s.CommandBytes)
 	}
 	if s.Path == recording.PathDirect {
 		// Recorded on the server by its agent, not by the gateway

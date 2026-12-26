@@ -86,8 +86,9 @@ func TestCutDirectCommand(t *testing.T) {
 		"cut":      {longCommand[:maxCommand], 9000, 9000},
 		"whole":    {longCommand, 0, int64(len(longCommand))},
 		"short":    {"ls", 0, 0},
-		"tooshort": {"ls", 2, 0},
 		"negative": {"ls", -5, 0},
+		"latin1":   {"\ufffd\ufffd", 2, 2},
+		"noscp":    {"scp -f /a", 5000, 5000},
 	} {
 		s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: ref, Kind: KindExec, Login: directLogin(u), Command: tc.command,
 			CommandBytes: tc.said, StartedAt: start.Add(30 * time.Second)})
@@ -96,6 +97,30 @@ func TestCutDirectCommand(t *testing.T) {
 		}
 		if got := e.session(s.ID); got.CommandBytes != tc.bytes || len(got.Command) != min(len(tc.command), maxCommand) {
 			t.Errorf("%s: %d bytes kept of %d", ref, len(got.Command), got.CommandBytes)
+		} else if got.Transfer != "" || got.UnlistedTransfer() {
+			t.Errorf("%s: a cut command counts as a transfer", ref)
 		}
+	}
+}
+
+// TestCutCommandBytes: bytes that aren't UTF-8 are kept as U+FFFD, within
+// the limit, so they neither vanish nor hide that something was cut.
+func TestCutCommandBytes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		in, want string
+		bytes    int64
+	}{
+		"whole":         {"echo \xe9\xe8!", "echo \ufffd\ufffd!", 0},
+		"latin-1":       {strings.Repeat("\xe9", 5000), strings.Repeat("\ufffd", maxCommand/3), 5000},
+		"grows too big": {strings.Repeat("\xe9", 2000), strings.Repeat("\ufffd", maxCommand/3), 2000},
+		"a split rune":  {strings.Repeat("a", maxCommand-1) + "é", strings.Repeat("a", maxCommand-1), maxCommand + 1},
+	} {
+		if got, n := cutCommand(tc.in); got != tc.want || n != tc.bytes {
+			t.Errorf("%s: %.20q (%d bytes) of %d", name, got, len(got), n)
+		}
+	}
+	if !(Session{Kind: KindExec, Command: "scp -f /a"}).UnlistedTransfer() || (Session{Kind: KindExec, Command: "scp -f /a", CommandBytes: 9}).UnlistedTransfer() {
+		t.Error("UnlistedTransfer doesn't tell a cut command from a whole one")
 	}
 }

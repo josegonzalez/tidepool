@@ -7079,7 +7079,7 @@ type SessionSearch struct {
 	Indexed bool          `json:"indexed"`
 	Matches []SearchMatch `json:"matches"`
 
-	// Truncated The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+	// Truncated The recording had more text than is indexed, the first 1 MiB of output, 64 KiB of command lines and 4 KiB of the command it ran, so the rest isn't searched.
 	Truncated bool `json:"truncated"`
 }
 

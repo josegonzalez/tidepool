@@ -167,19 +167,16 @@ func (c *chunker) done() []Chunk {
 // clean collapses runs of white space to one space and trims the line.
 func clean(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// commandLine is an exec command line as one line of text, read as the
-// screen reads output so escape sequences and control characters, which
-// a client can put in it, are dropped.
+// commandLine is an exec command line as one line of text, as it was
+// written: read as a terminal reads output, an escape sequence in it could
+// hide the text after it from the search. Control characters are spaces.
 func commandLine(command string) string {
-	lines := newChunker(MaxCommands, MaxCommands)
-	term := &screen{out: lines}
-	term.write(0, command)
-	term.flush()
-	var parts []string
-	for _, c := range lines.done() {
-		parts = append(parts, c.Text)
-	}
-	return clean(strings.Join(parts, " "))
+	return clean(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, command))
 }
 
 // Screen states.

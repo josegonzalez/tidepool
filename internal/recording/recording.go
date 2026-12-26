@@ -47,6 +47,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -331,9 +332,10 @@ const TransferRsync = transferRsync
 func (s Session) ListsFiles() bool { return s.Transfer == transferSCP || s.Transfer == transferSFTP }
 
 // UnlistedTransfer reports whether s is a file transfer from before
-// transfers listed their files, which has no Transfer.
+// transfers listed their files, which has no Transfer. One whose command
+// line was cut isn't: what was cut off can make it something else.
 func (s Session) UnlistedTransfer() bool {
-	return s.Transfer == "" && fileTransfer(s.Kind, s.Command, s.PTY) != ""
+	return s.Transfer == "" && s.CommandBytes == 0 && fileTransfer(s.Kind, s.Command, s.PTY) != ""
 }
 
 // Recording is a session's terminal capture.
@@ -406,12 +408,17 @@ func cut(s string, n int) string {
 }
 
 // cutCommand shortens a command line to what is kept of it, and returns
-// its full length when that isn't all of it.
+// its full length when that isn't all of it. Each byte that isn't UTF-8
+// becomes U+FFFD, so what the command hid in such bytes still shows.
 func cutCommand(s string) (string, int64) {
-	if len(s) <= maxCommand {
-		return s, 0
+	var b strings.Builder
+	for _, r := range s {
+		if b.Len()+utf8.RuneLen(r) > maxCommand {
+			return b.String(), int64(len(s))
+		}
+		b.WriteRune(r)
 	}
-	return cut(s, maxCommand), int64(len(s))
+	return b.String(), 0
 }
 
 // nullBytes is n for a column that is NULL for 0.

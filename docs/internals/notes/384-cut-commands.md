@@ -6,15 +6,25 @@
 
 ## What was done
 
-A session whose command line was cut keeps its full length (`command_bytes`). The session page, the sessions page and the server's page say "Command cut: only the first 4096 of its 5000 bytes were kept" before the command. The API has the length as `command_bytes`, the recording's header too, and the CLI in its JSON output; its tables show no commands. It covers every kind of session: through the gateway, direct, in a devcontainer, and forwarded channels.
+A session whose command line was cut keeps its full length (`command_bytes`). The session page, the sessions page and the server's page say "Command cut: only its start was kept, of 5000 bytes in all" before the command. The API has the length as `command_bytes`, the recording's header too, and the CLI in its JSON output; its tables show no commands. It covers every kind of session: through the gateway, direct, in a devcontainer, and forwarded channels.
 
 For a direct session the length is the agent's word, like the rest of the session.
 
 The search says of such a recording that only its start is searched.
 
-Sessions from before this have no length, so one whose command was cut isn't marked.
+The same goes for the text index: it takes the command as it was written, with control characters as spaces. It read the command as a terminal reads output before, so an escape sequence could hide text from the search.
 
-PRD sections updated: §7.15.2, §7.30.1, §10.1.
+A byte that isn't UTF-8 is kept as U+FFFD. Such bytes were left out before, which could leave nothing of a command.
+
+A session whose command was cut is never listed as a file transfer from the kept start alone, as `scp -f <a long path>; something else` looks like one. The recorder itself still decides from the whole command.
+
+The audit entry of a mosh command the gateway refused keeps 128 bytes of it, and now has the full length too (`command_bytes`) when that isn't all.
+
+A control server that was rolled back refuses a direct session's report with the length, so the agent sends it once more without.
+
+Sessions from before this have no length, so one whose command was cut isn't marked. Neither is one of an agent that hasn't upgraded yet, which cuts the command without saying so.
+
+PRD sections updated: §7.13.2, §7.15.2, §7.30.1, §10.1.
 
 ## Why
 

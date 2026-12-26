@@ -9894,7 +9894,7 @@ components:
           description: The recording's text is indexed; it is when its session has ended.
         truncated:
           type: boolean
-          description: The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+          description: The recording had more text than is indexed, the first 1 MiB of output, 64 KiB of command lines and 4 KiB of the command it ran, so the rest isn't searched.
         matches:
           type: array
           items:

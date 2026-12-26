@@ -543,7 +543,7 @@ func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 		return nil, "", err
 	}
 	h := Header{Width: t.width, Height: t.height, Timestamp: now.Unix(), Title: t.info.User.Username + " on " + t.info.Target.Name}
-	if t.sess.Command != "" && t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
+	if t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
 		h.Command, h.CommandBytes = t.sess.Command, t.sess.CommandBytes
 	}
 	if t.term != "" {
