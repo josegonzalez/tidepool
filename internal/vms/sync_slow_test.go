@@ -132,7 +132,7 @@ func (sw *sweeper) broker(id string, waits *int) homesync.Broker {
 	return homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
 		backoff := agentBackoff
 		for i := 0; ; i++ {
-			out, err := sw.e.svc.PresignSync(ctx, id, ops)
+			out, err := sw.e.svc.PresignSync(ctx, id, "", ops)
 			ue, ok := errors.AsType[*vms.SyncUnmeasuredError](err)
 			if !ok || i == agentTries-1 {
 				return out, err
@@ -291,7 +291,7 @@ func TestSyncUnmeasuredRetryAfter(t *testing.T) {
 	}
 	wait := func() time.Duration {
 		t.Helper()
-		_, err := e.svc.PresignSync(e.ctx, v.ID, put(1))
+		_, err := e.svc.PresignSync(e.ctx, v.ID, "", put(1))
 		ue, ok := errors.AsType[*vms.SyncUnmeasuredError](err)
 		if !ok || !strings.HasPrefix(ue.Error(), "vms: URLs presigned") {
 			// Not Fatal: a sweep's listing asks from the fake's goroutine.
@@ -300,7 +300,7 @@ func TestSyncUnmeasuredRetryAfter(t *testing.T) {
 		}
 		return ue.RetryAfter
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, put(0)); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", put(0)); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Advance(vms.SyncURLTTL)
@@ -335,13 +335,13 @@ func TestSyncUnmeasuredRetryAfter(t *testing.T) {
 		t.Errorf("overdue = %s", d)
 	}
 	// Deletes and reads go on meanwhile, and PUTs once it is measured.
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: put(1)[0].Key}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "DELETE", Key: put(1)[0].Key}}); err != nil {
 		t.Errorf("delete while unmeasured = %v", err)
 	}
 	if n, err := e.svc.SweepSync(e.ctx); n != 1 || err != nil {
 		t.Fatalf("sweep = %d, %v", n, err)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, put(1)); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", put(1)); err != nil {
 		t.Errorf("after the measurement = %v", err)
 	}
 }

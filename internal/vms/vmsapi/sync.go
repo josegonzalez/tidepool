@@ -166,7 +166,7 @@ func (a *syncAPI) presign(w http.ResponseWriter, r *http.Request) {
 	if !a.take(w, limit, id) {
 		return
 	}
-	signed, err := a.svc.PresignSync(r.Context(), id.ID, ops)
+	signed, err := a.svc.PresignSync(r.Context(), id.ID, serialOf(r), ops)
 	if err != nil {
 		a.writeErr(w, id, err)
 		return

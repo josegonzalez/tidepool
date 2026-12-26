@@ -237,7 +237,7 @@ func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err er
 			msg = redact(msg, se.secret)
 		}
 	} else {
-		for _, known := range []error{errTemplateGone, errStartToken, errStartCert} {
+		for _, known := range []error{errTemplateGone, errStartToken, errStartCert, errOldAgent} {
 			if errors.Is(err, known) {
 				msg = known.Error()
 			}
@@ -412,6 +412,13 @@ func (e *secretError) Unwrap() error { return e.err }
 // server: which to keep is for terminate, which destroys them all.
 var errSeveral = jobs.Safe(errors.New("the provider lists several instances for the server; terminate it to destroy them"))
 
+// errOldAgent is a create retry that finds an instance whose agent can't
+// be the server's any more: a later attempt revoked its join token before
+// it joined, or the token or its certificate ran out. No retry changes
+// that.
+var errOldAgent = jobs.Permanent(jobs.Safe(errors.New("an earlier attempt's instance was found, but its agent can no longer join: " +
+	"its join token and certificate were revoked or ran out")))
+
 // adopt returns the instance an earlier attempt made for the server, with
 // the addresses status reports: the one the server records, else the one
 // list finds by its labels (§7.1.4). A provider without list has none to
@@ -430,9 +437,13 @@ func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, stri
 			return providers.CreateResult{}, "", false, errSeveral
 		}
 		id = ids[0]
-		if ok, err := s.enroll.ServerToken(ctx, v.ID, attempts[0]); err != nil {
+		made, works, err := s.enroll.ServerToken(ctx, v.ID, attempts[0])
+		switch {
+		case err != nil:
 			return providers.CreateResult{}, "", false, err
-		} else if ok {
+		case made && !works:
+			return providers.CreateResult{}, "", false, errOldAgent
+		case made:
 			tokenID = attempts[0]
 		}
 	}

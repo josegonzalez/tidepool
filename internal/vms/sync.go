@@ -498,8 +498,8 @@ func (s *Service) releaseLeaseTx(ctx context.Context, tx *sql.Tx, v VM, action, 
 // PresignSync presigns ops on the server owner's home for its agent
 // (§7.9.5). Writes need the lease and a finished restore, and PUTs must
 // keep the home within its limits (allowWritesTx); each is recorded
-// until its URL expires.
-func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.Op) ([]homesync.Signed, error) {
+// until its URL expires. serial is the certificate the agent asked with.
+func (s *Service) PresignSync(ctx context.Context, vmID, serial string, ops []homesync.Op) ([]homesync.Signed, error) {
 	if len(ops) == 0 || len(ops) > MaxSyncBatch {
 		return nil, &InvalidError{Field: "ops", Problem: fmt.Sprintf("must have 1 to %d operations", MaxSyncBatch)}
 	}
@@ -524,7 +524,14 @@ func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.O
 		}
 	}
 	if writes {
-		if err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.allowWritesTx(ctx, tx, v, set, ops) }); err != nil {
+		if err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+			// An earlier instance's agent writes nothing once the new one's
+			// joined.
+			if err := s.enroll.ReplacedTx(ctx, tx, serial); err != nil {
+				return err
+			}
+			return s.allowWritesTx(ctx, tx, v, set, ops)
+		}); err != nil {
 			return nil, err
 		}
 	}

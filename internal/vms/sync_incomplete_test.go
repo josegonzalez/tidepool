@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -205,7 +206,7 @@ func TestSyncRestoreBegunAgain(t *testing.T) {
 	if l := e.lease(v.ID, true); l.Role != vms.SyncWriter || l.Ready {
 		t.Errorf("lease of a restore begun again = %+v", l)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("d", 64))}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("d", 64))}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
 		t.Errorf("a write during the restore = %v", err)
 	}
 	e.restoreStep(v.ID, t.TempDir())
@@ -538,6 +539,55 @@ func TestCreateRetryAttemptLabel(t *testing.T) {
 	}
 }
 
+// TestCreateRetryAfterAFailedAttempt: a retry that finds the instance of an
+// attempt before the last one takes it with its agent, which the last
+// one's token can't replace, and fails for good when that agent hadn't
+// joined, as the last attempt revoked its token.
+func TestCreateRetryAfterAFailedAttempt(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []bool{true, false} {
+		t.Run(fmt.Sprintf("joined %v", joined), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			v, job := e.create(vms.CreateRequest{})
+			drop := e.fault("UPDATE OF instance_id ON vms", "")
+			if err := e.run(job); err == nil {
+				t.Fatal("the first attempt was recorded")
+			}
+			drop()
+			first := ""
+			if joined {
+				first = e.joinWith().Cert.Serial
+			}
+			// The second doesn't find the first one's instance, and makes
+			// none.
+			e.fake.FailNext(providers.ModeList, &providers.Error{Kind: providers.KindUnsupported, Err: providers.ErrUnsupported})
+			e.fake.FailNext(providers.ModeCreate, errors.New("busy"))
+			if err := e.run(job); err == nil {
+				t.Fatal("the second attempt succeeded")
+			}
+			if !joined {
+				if err := e.run(job); err == nil || !strings.Contains(err.Error(), "can no longer join") {
+					t.Errorf("the third attempt = %v", err)
+				}
+				e.wantState(v.ID, vms.StateFailed)
+				if got, _ := e.svc.Get(e.ctx, v.ID); !strings.Contains(got.Error, "can no longer join") {
+					t.Errorf("error = %q", got.Error)
+				}
+				return
+			}
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateBootstrapping)
+			if got := e.AgentSerial(v.ID); got != first {
+				t.Errorf("agent %q, want %q", got, first)
+			}
+			if live := e.liveCerts(v.ID); len(live) != 1 || live[0] != first {
+				t.Errorf("live certificates = %q, want %s", live, first)
+			}
+		})
+	}
+}
+
 // TestSyncReplacedAgent: what an earlier instance's agent asked for before
 // the new one joined, and which arrives whole only after, changes nothing.
 func TestSyncReplacedAgent(t *testing.T) {
@@ -562,6 +612,17 @@ func TestSyncReplacedAgent(t *testing.T) {
 	}
 	if _, err := e.svc.SyncLeaseOf(e.ctx, v.ID, old, true); !errors.Is(err, enroll.ErrCertInvalid) {
 		t.Errorf("the earlier agent's lease = %v", err)
+	}
+	// Nor does it get URLs to write the home, or the new one's run.
+	write := []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("d", 64))}}
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, old, write); !errors.Is(err, enroll.ErrCertInvalid) {
+		t.Errorf("the earlier agent's URLs = %v", err)
+	}
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, cur, write); err != nil {
+		t.Errorf("the new agent's URLs = %v", err)
+	}
+	if _, err := e.svc.Plan(e.ctx, v.ID, old); !errors.Is(err, enroll.ErrCertInvalid) {
+		t.Errorf("the earlier agent's plan = %v", err)
 	}
 	if !e.lease(v.ID, false).Ready {
 		t.Error("the new instance's restore was forgotten")

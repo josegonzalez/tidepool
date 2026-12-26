@@ -319,14 +319,9 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 		p.Steps = nil
 		return p, nil
 	}
-	// A run keeps the steps it was made with.
-	if run.Valid {
-		p.Bootstrap, p.Run, p.Steps = true, run.String, splitSteps(runSteps)
-		return p, nil
-	}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		// An earlier instance's agent starts no run once the new one's
-		// joined.
+		// joined, nor gets that one's.
 		if err := s.enroll.ReplacedTx(ctx, tx, serial); err != nil {
 			return err
 		}
@@ -340,6 +335,7 @@ func (s *Service) Plan(ctx context.Context, id, serial string) (Plan, error) {
 			return nil
 		}
 		if run.Valid {
+			// A run keeps the steps it was made with.
 			p.Steps = splitSteps(runSteps)
 		} else {
 			// The run belongs to the instance whose join token the agent's

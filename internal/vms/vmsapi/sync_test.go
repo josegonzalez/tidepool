@@ -148,6 +148,8 @@ func TestAgentSyncReplacedAgent(t *testing.T) {
 	for path, body := range map[string]any{
 		"/agent/sync/report": gen.AgentSyncReport{Kind: gen.AgentSyncReportKindRestore, Ok: true},
 		"/agent/sync/lease":  gen.AgentSyncLeaseRequest{Take: true},
+		"/agent/sync/presign": map[string]any{"ops": []map[string]string{{"op": "DELETE",
+			"key": homesync.BlobKey(strings.Repeat("d", 64))}}},
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
