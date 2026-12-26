@@ -181,7 +181,11 @@ func newLoginEnv(t *testing.T) *loginEnv {
 	dir := t.TempDir()
 	e := &loginEnv{t: t, creds: filepath.Join(dir, "tidepool", "credentials.json"),
 		clk: clock.NewFake(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))}
-	fifo := filepath.Join(dir, "opened")
+	opened := filepath.Join(dir, "opened")
+	if err := os.Mkdir(opened, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(opened, "pages")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,15 @@ func newLoginEnv(t *testing.T) *loginEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = pages.Close() })
+	t.Cleanup(func() {
+		// Nothing waits for a browser, so one can start only now. With the
+		// folder gone it finds no FIFO to open, which would wait forever,
+		// and makes no file in its place while the folder is removed.
+		if err := os.Rename(opened, opened+"-done"); err != nil {
+			t.Error(err)
+		}
+		_ = pages.Close()
+	})
 	e.pages = bufio.NewReader(pages)
 	script := filepath.Join(dir, "browser")
 	if err := os.WriteFile(script, []byte("printf '%s\\n' \"$1\" > '"+fifo+"'\n"), 0o600); err != nil {
