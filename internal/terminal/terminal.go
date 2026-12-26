@@ -4,6 +4,9 @@
 // as it does an SSH session (gateway.Server.OpenWeb), so it is routed,
 // limited, audited and recorded like one.
 //
+// GET /api/hosts/{id}/terminal is the same on a registered host, as one of
+// the caller's logins there (§7.35.9).
+//
 // The protocol is small. The browser sends binary messages with the
 // user's input and text messages with a JSON control message, of which
 // there is one: {"type":"resize","cols":N,"rows":N}. The server sends
@@ -21,6 +24,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +43,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
@@ -46,6 +52,9 @@ import (
 
 // Route is the terminal's route.
 const Route = "/api/vms/{id}/terminal"
+
+// HostRoute is the terminal's route on a registered host (PRD §7.35.9).
+const HostRoute = "/api/hosts/{id}/terminal"
 
 // Session is an open terminal session (gateway.WebSession).
 type Session interface {
@@ -58,6 +67,10 @@ type Session interface {
 type Options struct {
 	// Servers reads a server (vms.Service.Get). Required.
 	Servers func(ctx context.Context, id string) (vms.VM, error)
+	// Hosts, when set, returns what the user may do on the registered host
+	// with the id, or hosts.ErrNotFound (hosts.Service.Access), for
+	// HostRoute.
+	Hosts func(ctx context.Context, userID, id string) (hosts.Access, error)
 	// Open opens a session (gateway.Server.OpenWeb). Required.
 	Open func(ctx context.Context, r gateway.WebRequest) (Session, error)
 	// Join, when set, watches or joins a live session
@@ -103,6 +116,10 @@ const (
 // ones.
 const messageCost = 64
 
+// finishWait is how long a session that takes no more input has to send the
+// rest of its output, such as why it was refused, and its exit status.
+const finishWait = 5 * time.Second
+
 // Terminal sizes are bounded to [1, MaxSize] columns and rows.
 const MaxSize = 500
 
@@ -143,6 +160,9 @@ func Mount(o Options) func(chi.Router) {
 	}
 	return func(r chi.Router) {
 		r.Get(Route, func(w http.ResponseWriter, r *http.Request) { serve(w, r, o) })
+		if o.Hosts != nil {
+			r.Get(HostRoute, func(w http.ResponseWriter, r *http.Request) { serveHost(w, r, o) })
+		}
 		if o.Join != nil {
 			r.Get(LiveRoute, func(w http.ResponseWriter, r *http.Request) { serveLive(w, r, o) })
 		}
@@ -171,16 +191,57 @@ func serve(w http.ResponseWriter, r *http.Request, o Options) {
 		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
 		return
 	case err != nil:
-		o.Logger.Error("terminal: reading the server", slog.String("error", err.Error()),
-			slog.String("request_id", server.RequestID(ctx)))
-		server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+		failed(w, r, o, "terminal: reading the server", err)
 		return
 	case !can:
 		server.WriteError(w, http.StatusForbidden, "forbidden",
 			"You can open a terminal only on your own servers and on those shared with you to connect to.")
 		return
 	}
-	cols, rows := sizeParam(r, "cols", 80), sizeParam(r, "rows", 24)
+	// host opens a shell on the server itself, not its devcontainer
+	// (§7.20.3); the gateway checks the caller may.
+	upgrade(w, r, o, p, gateway.WebRequest{Server: v.ID, Host: r.URL.Query().Get("host") == "true"})
+}
+
+// serveHost is serve for a registered host, as the login the query names.
+// A host the caller can't see isn't found, as in the API. Whether they
+// have the login is the gateway's to say, in the terminal, and it audits
+// the refusal.
+func serveHost(w http.ResponseWriter, r *http.Request, o Options) {
+	p := auth.FromContext(r.Context())
+	if !sameOrigin(r) {
+		server.WriteError(w, http.StatusForbidden, "cross_origin", "Cross-origin requests that change things are refused.")
+		return
+	}
+	a, err := o.Hosts(r.Context(), p.User.ID, chi.URLParam(r, "id"))
+	if errors.Is(err, hosts.ErrNotFound) {
+		server.WriteError(w, http.StatusNotFound, "not_found", "No such object.")
+		return
+	}
+	if err != nil {
+		failed(w, r, o, "terminal: reading the access to a host", err)
+		return
+	}
+	login := r.URL.Query().Get("login")
+	if !permissions.ValidLogin(login) {
+		server.WriteError(w, http.StatusBadRequest, "invalid_request", "Name the login to use on the host in the query's login.")
+		return
+	}
+	upgrade(w, r, o, p, gateway.WebRequest{HostID: a.Host.ID, Login: login})
+}
+
+// failed answers a request that failed for err, and logs it.
+func failed(w http.ResponseWriter, r *http.Request, o Options, what string, err error) {
+	o.Logger.Error(what, slog.String("error", err.Error()), slog.String("request_id", server.RequestID(r.Context())))
+	server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+}
+
+// upgrade upgrades the request, whose origin was checked, and runs the
+// session req for its caller.
+func upgrade(w http.ResponseWriter, r *http.Request, o Options, p *auth.Principal, req gateway.WebRequest) {
+	ctx := r.Context()
+	req.User, req.ClientIP = p.User, o.ClientIP(r)
+	req.Cols, req.Rows = sizeParam(r, "cols", 80), sizeParam(r, "rows", 24)
 	// The origin was checked above; Accept checks it again.
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
@@ -188,15 +249,7 @@ func serve(w http.ResponseWriter, r *http.Request, o Options) {
 	}
 	defer func() { _ = ws.CloseNow() }()
 	ws.SetReadLimit(o.MaxMessage)
-	// host opens a shell on the server itself, not its devcontainer
-	// (§7.20.3); the gateway checks the caller may.
-	host := r.URL.Query().Get("host") == "true"
-	sess, err := o.Open(ctx, gateway.WebRequest{User: p.User, ClientIP: o.ClientIP(r), Server: v.ID, Cols: cols, Rows: rows, Host: host})
-	if err != nil {
-		refuse(ctx, ws, err, o.Logger)
-		return
-	}
-	run(ctx, ws, sess, o, o.KeepAlive(p))
+	run(ctx, ws, req, o, o.KeepAlive(p))
 }
 
 // sameOrigin reports whether a browser's WebSocket comes from the page's
@@ -260,11 +313,75 @@ type control struct {
 	Rows int    `json:"rows"`
 }
 
-// run relays the session until it ends, the browser leaves or breaks a
-// limit, or ctx ends.
-func run(ctx context.Context, ws *websocket.Conn, sess Session, o Options, alive func(context.Context)) {
+// message is one the browser sent, or why there are no more.
+type message struct {
+	typ  websocket.MessageType
+	data []byte
+	err  error
+	// size is a control message's content, once it is checked.
+	size control
+}
+
+// receive passes what the browser sends to msgs, one message at a time, until
+// it leaves or ctx ends.
+func receive(ctx context.Context, ws *websocket.Conn, msgs chan<- message) {
+	for {
+		typ, b, err := ws.Read(ctx)
+		select {
+		case msgs <- message{typ: typ, data: b, err: err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// opened is a session that Open returned, or why it didn't.
+type opened struct {
+	sess Session
+	err  error
+}
+
+// run opens the session req and relays it until it ends, the browser leaves
+// or breaks a limit, or ctx ends. Reaching a machine can take a while: a
+// browser that leaves meanwhile stops the attempt, and what it sends waits
+// for the session.
+func run(ctx context.Context, ws *websocket.Conn, req gateway.WebRequest, o Options, alive func(context.Context)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	msgs := make(chan message)
+	go receive(ctx, ws, msgs)
+	go ping(ctx, ws, o)
+	in := &input{ws: ws, bytes: newLimiter(o.InputRate, o.InputBurst, o.Clock), controls: newLimiter(o.Rate, o.Burst, o.Clock), most: int(o.InputBurst)}
+
+	ready := make(chan opened, 1)
+	go func() {
+		sess, err := o.Open(ctx, req)
+		ready <- opened{sess, err}
+	}()
+	var op opened
+	for opening := true; opening; {
+		select {
+		case op = <-ready:
+			opening = false
+		case m := <-msgs:
+			if m.err == nil && in.take(m, func() { alive(ctx) }) {
+				continue
+			}
+			cancel()
+			if op = <-ready; op.err == nil {
+				_ = op.sess.Close()
+			}
+			return
+		}
+	}
+	if op.err != nil {
+		refuse(ctx, ws, op.err, o.Logger)
+		return
+	}
+	sess := op.sess
 	var closeOnce sync.Once
 	// Closing the session is the user leaving, unless the session ended
 	// first.
@@ -294,40 +411,97 @@ func run(ctx context.Context, ws *websocket.Conn, sess Session, o Options, alive
 			}
 		}
 	}()
-	go ping(ctx, ws, o)
 
-	input := newLimiter(o.InputRate, o.InputBurst, o.Clock)
-	controls := newLimiter(o.Rate, o.Burst, o.Clock)
-	for {
-		typ, msg, err := ws.Read(ctx)
-		if err != nil {
-			break
+	in.start(sess)
+	var late chan struct{}
+	for ok := true; ok; {
+		if in.refused && late == nil {
+			// The session is over but for its last output.
+			late = make(chan struct{})
+			timer := o.Clock.AfterFunc(finishWait, func() { close(late) })
+			defer timer.Stop()
 		}
-		if typ == websocket.MessageBinary {
-			if !input.allow(float64(len(msg) + messageCost)) {
-				_ = ws.Close(websocket.StatusPolicyViolation, "too much input")
-				break
-			}
-			alive(ctx)
-			if _, err := sess.Write(msg); err != nil {
-				break
-			}
-			continue
+		select {
+		case m := <-msgs:
+			ok = m.err == nil && in.take(m, func() { alive(ctx) })
+		case <-ctx.Done():
+			ok = false
+		case <-late:
+			ok = false
 		}
-		if !controls.allow(1) {
-			_ = ws.Close(websocket.StatusPolicyViolation, "too many messages")
-			break
-		}
-		var c control
-		if json.Unmarshal(msg, &c) != nil || c.Type != "resize" {
-			_ = ws.Close(websocket.StatusUnsupportedData, "unknown message")
-			break
-		}
-		_ = sess.Resize(bound(c.Cols), bound(c.Rows))
 	}
 	closeSess()
 	cancel()
 	<-outDone
+}
+
+// input is what the browser sends, within the limits. It waits until the
+// session is open.
+type input struct {
+	ws              *websocket.Conn
+	bytes, controls *limiter
+	sess            Session
+	// refused is that the session takes no more input, which is then dropped.
+	refused bool
+	// waiting is what was sent before the session opened, with at most most
+	// bytes of input, of which held are taken. A message counts messageCost
+	// besides its bytes.
+	waiting    []message
+	held, most int
+}
+
+// take handles a message, calling typed for input, and reports whether to
+// go on: a browser that breaks a limit is closed.
+func (in *input) take(m message, typed func()) bool {
+	if m.typ == websocket.MessageBinary {
+		if in.sess == nil {
+			in.held += len(m.data) + messageCost
+			// What it was read into can be far bigger than it is.
+			m.data = bytes.Clone(m.data)
+		}
+		if !in.bytes.allow(float64(len(m.data)+messageCost)) || in.held > in.most {
+			_ = in.ws.Close(websocket.StatusPolicyViolation, "too much input")
+			return false
+		}
+		typed()
+	} else {
+		if !in.controls.allow(1) {
+			_ = in.ws.Close(websocket.StatusPolicyViolation, "too many messages")
+			return false
+		}
+		if json.Unmarshal(m.data, &m.size) != nil || m.size.Type != "resize" {
+			_ = in.ws.Close(websocket.StatusUnsupportedData, "unknown message")
+			return false
+		}
+		m.data = nil
+	}
+	if in.sess == nil {
+		in.waiting = append(in.waiting, m)
+	} else {
+		in.pass(m)
+	}
+	return true
+}
+
+// pass gives the session a message, unless it takes no more.
+func (in *input) pass(m message) {
+	switch {
+	case in.refused:
+	case m.typ == websocket.MessageBinary:
+		_, err := in.sess.Write(m.data)
+		in.refused = err != nil
+	default:
+		_ = in.sess.Resize(bound(m.size.Cols), bound(m.size.Rows))
+	}
+}
+
+// start gives the session, now open, what waited for it.
+func (in *input) start(sess Session) {
+	in.sess = sess
+	for _, m := range in.waiting {
+		in.pass(m)
+	}
+	in.waiting, in.held = nil, 0
 }
 
 // ping pings the browser every PingEvery until ctx ends.

@@ -341,7 +341,8 @@ var DefaultRules = map[string]Rule{
 	"GET /api/gateway": {},
 	// The web terminal (§7.14, §13.6) is for a person at a browser: a
 	// token's WebSocket would come with no origin to check.
-	"GET /api/vms/{id}/terminal": ruleBrowser,
+	"GET /api/vms/{id}/terminal":   ruleBrowser,
+	"GET /api/hosts/{id}/terminal": ruleBrowser,
 	// The servers pages (#135): reading them is like reading the API's,
 	// and acting takes a browser session, as the account pages do; the
 	// handlers check whose servers they are with the API's rules.
@@ -357,6 +358,7 @@ var DefaultRules = map[string]Rule{
 	"POST /vms":                         ruleBrowser,
 	"GET /vms/{id}":                     ruleRead,
 	"GET /vms/{id}/terminal":            ruleBrowser,
+	"GET /hosts/{id}/terminal":          ruleBrowser,
 	"POST /vms/{id}/start":              ruleBrowser,
 	"POST /vms/{id}/stop":               ruleBrowser,
 	"POST /vms/{id}/terminate":          ruleBrowser,

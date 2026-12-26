@@ -16,21 +16,44 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 // uiTestDial stands in for the agents' tunnels in the browser tests: the
 // gateway reaches every server at one sshd of its own, in the process,
 // whose host key it reports as the server's agent would, so the web
 // terminal (§7.14) reaches a shell without an instance. The sshd takes
-// any certificate and runs uiTestShell.
+// any certificate and runs uiTestShell. Each registered host has an sshd
+// and so a key of its own, which an admin accepts, as for a host without
+// an agent.
 func uiTestDial(keys *hostkeys.Service, _ gateway.Dialer) gateway.Dialer {
 	var (
-		once sync.Once
-		addr string
-		host string
-		err  error
+		once  sync.Once
+		addr  string
+		host  string
+		err   error
+		mu    sync.Mutex
+		hosts = map[string]string{}
 	)
+	registered := func(id string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if a := hosts[id]; a != "" {
+			return a, nil
+		}
+		a, _, err := startUITestSSHD()
+		hosts[id] = a
+		return a, err
+	}
 	return func(ctx context.Context, t gateway.Target) (net.Conn, error) {
+		var d net.Dialer
+		if t.Agent.Kind == pki.KindHost {
+			a, err := registered(t.Agent.ID)
+			if err != nil {
+				return nil, err
+			}
+			return d.DialContext(ctx, "tcp", a)
+		}
 		once.Do(func() { addr, host, err = startUITestSSHD() })
 		if err != nil {
 			return nil, err
@@ -38,7 +61,6 @@ func uiTestDial(keys *hostkeys.Service, _ gateway.Dialer) gateway.Dialer {
 		if err := keys.Report(ctx, t.Agent, []string{host}); err != nil {
 			return nil, err
 		}
-		var d net.Dialer
 		return d.DialContext(ctx, "tcp", addr)
 	}
 }
@@ -103,7 +125,8 @@ func serveUITestSSH(c net.Conn, cfg *ssh.ServerConfig) {
 
 // uiTestShell is a tiny line shell: it echoes what is typed, showing
 // control characters in caret notation (^C, ^[), answers a line with
-// "you typed: <line>" and exits with status 0 on "exit".
+// "you typed: <line>", "link <address>" with a link there, and exits with
+// status 0 on "exit".
 func uiTestShell(ch ssh.Channel, login string) {
 	defer func() { _ = ch.Close() }()
 	prompt := "\x1b[32m" + login + "@web\x1b[0m:~$ "
@@ -124,6 +147,10 @@ func uiTestShell(ch ssh.Channel, login string) {
 					_, _ = io.WriteString(ch, "\r\nlogout\r\n")
 					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 					return
+				}
+				if to, ok := strings.CutPrefix(text, "link "); ok {
+					_, _ = fmt.Fprintf(ch, "\r\n\x1b]8;;%s\x1b\\a link\x1b]8;;\x1b\\\r\n%s", to, prompt)
+					continue
 				}
 				if len(text) > 200 {
 					// A paste: its length, not its text.

@@ -14,11 +14,8 @@
      WebSocket for it. */}}
 {{define "head" -}}
 {{- if .Page}}{{if not .Page.Forbidden}}
-  <link rel="stylesheet" href="{{asset "vendor/xterm.css"}}">
-  <script src="{{asset "vendor/xterm.js"}}" defer></script>
-  <script src="{{asset "vendor/xterm-addon-fit.js"}}" defer></script>
+  {{template "terminal-head"}}
   <link rel="stylesheet" href="{{asset "terminal/terminal.css"}}">
-  <script src="{{asset "terminal/terminal.js"}}" defer></script>
 {{- end}}{{end}}
 {{- end}}
 {{define "content" -}}
@@ -41,22 +38,7 @@
   <p class="visually-hidden" role="status" data-terminal-announce></p>
   <div id="terminal" class="terminal-screen" data-socket="{{.SocketPath}}"{{if .Host}} data-host="true"{{end}} role="region" aria-label="Terminal for {{.Name}}"></div>
   <noscript><p class="muted">The terminal needs JavaScript.</p></noscript>
-  <div class="terminal-keys" role="toolbar" aria-label="Terminal keys" data-terminal-keys>
-    <button type="button" class="terminal-key" data-key="esc" aria-label="Escape">Esc</button>
-    <button type="button" class="terminal-key" data-key="tab" aria-label="Tab">Tab</button>
-    <button type="button" class="terminal-key" data-key="ctrl" aria-label="Control" aria-pressed="false">Ctrl</button>
-    <button type="button" class="terminal-key" data-key="alt" aria-label="Alt" aria-pressed="false">Alt</button>
-    <button type="button" class="terminal-key" data-key="up" aria-label="Up arrow"><span aria-hidden="true">↑</span></button>
-    <button type="button" class="terminal-key" data-key="hide" aria-label="Hide keyboard">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 8h1M11 8h2M16 8h1M7 11h10M9 19l3 2 3-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-    </button>
-    <button type="button" class="terminal-key" data-key="pipe" aria-label="Pipe">|</button>
-    <button type="button" class="terminal-key" data-key="tilde" aria-label="Tilde">~</button>
-    <button type="button" class="terminal-key" data-key="slash" aria-label="Slash">/</button>
-    <button type="button" class="terminal-key" data-key="left" aria-label="Left arrow"><span aria-hidden="true">←</span></button>
-    <button type="button" class="terminal-key" data-key="down" aria-label="Down arrow"><span aria-hidden="true">↓</span></button>
-    <button type="button" class="terminal-key" data-key="right" aria-label="Right arrow"><span aria-hidden="true">→</span></button>
-  </div>
+  {{template "terminal-keys"}}
 </div>
 {{- end}}
 {{- end}}

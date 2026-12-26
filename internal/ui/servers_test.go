@@ -145,7 +145,7 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 			defer s.mu.Unlock()
 			return s.perms, s.permsErr
 		}, Reconcile: s.rc, Sessions: sessions, Search: s.search, HostKeys: s.keys, Hosts: hosts.New(hosts.Options{Store: s.Store, Recorder: s.Recorder,
-			Config: func() *config.Config { return s.Config }, Clock: s.Clock, Keys: s.keys,
+			Config: func() *config.Config { return s.Config }, Clock: s.Clock, Keys: s.keys, Creator: s.hostCaller,
 			Tokens: enroll.New(enroll.Options{Store: s.Store, Recorder: s.Recorder, Clock: s.Clock})}), Quotas: s.Quotas, Terminal: true, Live: s.live,
 		Dotfiles: s.Dotfiles, Auth: s.auth, Secrets: s.Secrets})
 	if err != nil {

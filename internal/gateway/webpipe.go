@@ -90,6 +90,13 @@ func (c *memConn) Close() error {
 	return nil
 }
 
+// CloseWrite ends what this end sends, once the other read what is
+// buffered, and leaves it reading.
+func (c *memConn) CloseWrite() error {
+	c.w.close()
+	return nil
+}
+
 // memAddr is a memPipe end's address.
 type memAddr struct{}
 

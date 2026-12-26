@@ -314,6 +314,211 @@ func TestTerminalBrowserLeaving(t *testing.T) {
 	h.sess.waitClosed(t)
 }
 
+// slow has Open wait: opening gets its context, and it goes on when goOn
+// is closed or its context ends, giving the session either way.
+func slow(opening chan<- context.Context, goOn <-chan struct{}) func(*Options) {
+	return func(o *Options) {
+		open := o.Open
+		o.Open = func(ctx context.Context, r gateway.WebRequest) (Session, error) {
+			opening <- ctx
+			select {
+			case <-goOn:
+			case <-ctx.Done():
+			}
+			return open(ctx, r)
+		}
+	}
+}
+
+// waitDone waits for ctx to end.
+func waitDone(t *testing.T, ctx context.Context) {
+	t.Helper()
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the attempt goes on")
+	}
+}
+
+// A browser that leaves while the session opens stops the attempt, and a
+// session that opened all the same is closed.
+func TestTerminalLeavingWhileOpening(t *testing.T) {
+	t.Parallel()
+	opening := make(chan context.Context, 1)
+	h := newHarness(t, vera, slow(opening, nil))
+	c := h.dial("")
+	ctx := <-opening
+	_ = c.Close(websocket.StatusNormalClosure, "bye")
+	waitDone(t, ctx)
+	h.sess.waitClosed(t)
+
+	// So does one that sends more than may wait.
+	h = newHarness(t, vera, slow(opening, nil), func(o *Options) { o.InputRate, o.InputBurst = 1000, 200 })
+	c = h.dial("")
+	ctx = <-opening
+	write(t, c, websocket.MessageBinary, strings.Repeat("a", 120))
+	h.clock.Advance(time.Second)
+	write(t, c, websocket.MessageBinary, strings.Repeat("b", 120))
+	if st := closedWith(t, c); st != websocket.StatusPolicyViolation {
+		t.Errorf("closed with %v", st)
+	}
+	waitDone(t, ctx)
+	h.sess.waitClosed(t)
+}
+
+// What the browser sends while the session opens reaches it in order.
+func TestTerminalInputWhileOpening(t *testing.T) {
+	t.Parallel()
+	opening, goOn := make(chan context.Context, 1), make(chan struct{})
+	typed := make(chan struct{}, 2)
+	h := newHarness(t, vera, slow(opening, goOn), func(o *Options) {
+		o.KeepAlive = func(*auth.Principal) func(context.Context) { return func(context.Context) { typed <- struct{}{} } }
+	})
+	c := h.dial("")
+	<-opening
+	write(t, c, websocket.MessageText, `{"type":"resize","cols":90,"rows":30}`)
+	write(t, c, websocket.MessageBinary, "ls")
+	write(t, c, websocket.MessageBinary, "\r")
+	<-typed
+	<-typed
+	if in := h.sess.input(); in != "" {
+		t.Errorf("input %q before it opened", in)
+	}
+	close(goOn)
+	h.sess.waitFor(t, "the input", func() bool { return h.sess.input() == "ls\r" })
+	if s := h.sess.resized(); len(s) != 1 || s[0] != [2]int{90, 30} {
+		t.Errorf("sizes %v", s)
+	}
+	_ = c.Close(websocket.StatusNormalClosure, "bye")
+	h.sess.waitClosed(t)
+}
+
+// Many small messages can't hold more than the limit while a session opens,
+// as each counts more than its bytes.
+func TestTerminalSmallInputWhileOpening(t *testing.T) {
+	t.Parallel()
+	opening, typed := make(chan context.Context, 1), make(chan struct{}, 1)
+	const most = 5
+	h := newHarness(t, vera, slow(opening, nil), func(o *Options) {
+		o.InputBurst = most * (messageCost + 1)
+		o.KeepAlive = func(*auth.Principal) func(context.Context) { return func(context.Context) { typed <- struct{}{} } }
+	})
+	c := h.dial("")
+	<-opening
+	for range most {
+		write(t, c, websocket.MessageBinary, "a")
+		<-typed
+		h.clock.Advance(time.Second)
+	}
+	write(t, c, websocket.MessageBinary, "a")
+	if st := closedWith(t, c); st != websocket.StatusPolicyViolation {
+		t.Errorf("closed with %v", st)
+	}
+}
+
+// refusing has the session take no input, as one the machine refused or
+// that is over, and signals refused for each try.
+func refusing(refused chan<- struct{}) func(*Options) {
+	return func(o *Options) {
+		open := o.Open
+		o.Open = func(ctx context.Context, r gateway.WebRequest) (Session, error) {
+			s, err := open(ctx, r)
+			return refusingSession{s, refused}, err
+		}
+	}
+}
+
+type refusingSession struct {
+	Session
+	refused chan<- struct{}
+}
+
+func (s refusingSession) Write([]byte) (int, error) {
+	s.refused <- struct{}{}
+	return 0, io.ErrClosedPipe
+}
+
+// What a session still has to say reaches the browser though it takes no
+// input, typed before it opened or after.
+func TestTerminalRefusedInput(t *testing.T) {
+	t.Parallel()
+	for name, early := range map[string]bool{"typed before": true, "typed after": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			opening, goOn, refused := make(chan context.Context, 1), make(chan struct{}), make(chan struct{}, 1)
+			typed := make(chan struct{}, 3)
+			h := newHarness(t, vera, slow(opening, goOn), refusing(refused), func(o *Options) {
+				o.KeepAlive = func(*auth.Principal) func(context.Context) { return func(context.Context) { typed <- struct{}{} } }
+			})
+			c := h.dial("")
+			<-opening
+			if early {
+				write(t, c, websocket.MessageBinary, "ls")
+				// Taken while it opens, not after.
+				typed <- <-typed
+			}
+			close(goOn)
+			if !early {
+				write(t, c, websocket.MessageBinary, "ls")
+			}
+			<-refused
+			// More input is dropped, and doesn't end it.
+			write(t, c, websocket.MessageBinary, "\r")
+			for range 2 {
+				select {
+				case <-typed:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the terminal ended with the input")
+				}
+			}
+			go func() {
+				_, _ = h.sess.outW.Write([]byte("tidepool: refused\r\n"))
+				h.sess.exit(1, true)
+			}()
+			if _, s := read(t, c); s != "tidepool: refused\r\n" {
+				t.Errorf("read %q", s)
+			}
+			if _, s := read(t, c); s != `{"type":"exit","status":1}` {
+				t.Errorf("read %q", s)
+			}
+			if st := closedWith(t, c); st != websocket.StatusNormalClosure {
+				t.Errorf("closed with %v", st)
+			}
+		})
+	}
+}
+
+// A session that takes no input and doesn't end is closed after a while,
+// and at once when the browser leaves.
+func TestTerminalRefusedInputEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*harness, *websocket.Conn){
+		"late":    func(h *harness, _ *websocket.Conn) { h.clock.Advance(finishWait) },
+		"leaving": func(_ *harness, c *websocket.Conn) { _ = c.Close(websocket.StatusNormalClosure, "bye") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			refused := make(chan struct{}, 1)
+			h := newHarness(t, vera, refusing(refused))
+			c := h.dial("")
+			write(t, c, websocket.MessageBinary, "ls")
+			<-refused
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := h.clock.BlockUntilDue(ctx, finishWait); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-h.sess.closed:
+				t.Fatal("closed before its last output")
+			default:
+			}
+			end(h, c)
+			h.sess.waitClosed(t)
+		})
+	}
+}
+
 func TestTerminalRefusals(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {

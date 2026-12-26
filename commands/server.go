@@ -564,6 +564,11 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// Registered hosts (§7.35): the gateway reaches one through its
 	// agent's tunnel, or at the address it resolved and checked.
 	dialHost := gateway.HostDialer(tunnels, c.sshPort, hosts.Dialer{}.DialHost)
+	if uiTest != nil && uiTest.dial != nil {
+		dialHost = func(ctx context.Context, h hosts.Host) (net.Conn, error) {
+			return dial(ctx, gateway.Target{Agent: pki.Identity{Kind: pki.KindHost, ID: h.ID}, Name: h.Name})
+		}
+	}
 	// Mosh (§7.13.2): the gateway runs mosh-server itself on
 	// server.mosh_udp_ports, with this binary's mosh-attach in its
 	// terminal, which connects back for the session's SSH hop.
@@ -764,7 +769,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 				PublicURL: func() string { return mgr.Current().Server.PublicURL }, Permissions: authSvc.Permissions,
 				Clock: c.clock, Logger: logger})(r)
 			// The web terminal takes the gateway's path to the server.
-			terminal.Mount(terminal.Options{Servers: vmSvc.Get, ClientIP: clientIP, KeepAlive: authSvc.KeepAlive, Clock: c.clock, Logger: logger,
+			terminal.Mount(terminal.Options{Servers: vmSvc.Get, Hosts: hostSvc.Access, ClientIP: clientIP, KeepAlive: authSvc.KeepAlive, Clock: c.clock, Logger: logger,
 				Open: func(ctx context.Context, r gateway.WebRequest) (terminal.Session, error) {
 					s, err := gw.OpenWeb(ctx, r)
 					if err != nil {

@@ -1,0 +1,66 @@
+{{/* The web terminal on a registered host (PRD §7.14, §7.35.9): the page of
+     terminal.html, as one of the user's logins there. Without a login to
+     use it offers theirs, and a field to name one to those who may use
+     any. With data-terminal-ask the terminal waits for the click on
+     Connect, for a visit that didn't come from Tidepool's own pages
+     (host_terminal.go). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+{{- if .Page}}{{if .Page.Login}}
+  {{template "terminal-head"}}
+{{- end}}{{end}}
+  <link rel="stylesheet" href="{{asset "terminal/terminal.css"}}">
+{{- end}}
+{{define "content" -}}
+{{with .Page -}}
+{{- if .Refused}}
+<section class="card">
+  <div class="empty-state" data-empty="terminal">
+    <h1 class="empty-title">No terminal on {{.Name}}</h1>
+    <p class="muted">{{.Refused}}</p>
+  </div>
+</section>
+{{- else if .Login}}
+{{- if .Ask}}
+<section class="card" data-terminal-ask>
+  <div class="card-head"><h1 class="terminal-title">Connect to {{.Name}}?</h1></div>
+  <div class="card-body">
+    <p>This opens a terminal on the host <strong>{{.Name}}</strong> as <strong class="mono">{{.Login}}</strong>.</p>
+    <p class="terminal-logins"><button id="terminal-connect" class="btn btn-primary" type="button" data-terminal-connect>Connect</button>{{if .Choice}} <a class="terminal-other" href="{{.Href}}">Use another login</a>{{end}}</p>
+    <noscript><p class="muted">The terminal needs JavaScript.</p></noscript>
+  </div>
+</section>
+{{- end}}
+<div class="terminal-page" data-terminal-page{{if .Ask}} hidden{{end}}>
+  <div class="terminal-head">
+    <h1 class="terminal-title">{{.Name}} <span class="muted">as {{.Login}}</span></h1>
+    {{if .Choice}}<a class="small terminal-other" href="{{.Href}}">Use another login</a>{{end}}
+    <span class="grow"></span>
+    <span class="muted small terminal-state" data-terminal-state>Connecting…</span>
+    <button id="terminal-reconnect" class="btn btn-small" type="button" data-terminal-reconnect hidden>Reconnect</button>
+  </div>
+  <p class="visually-hidden" role="status" data-terminal-announce></p>
+  <div id="terminal" class="terminal-screen" data-socket="{{.SocketPath}}" data-login="{{.Login}}" role="region" aria-label="Terminal for {{.Name}}"></div>
+  {{if not .Ask}}<noscript><p class="muted">The terminal needs JavaScript.</p></noscript>{{end}}
+  {{template "terminal-keys"}}
+</div>
+{{- else}}
+<section class="card" data-terminal-logins>
+  <div class="card-head"><h1 class="terminal-title">Connect to {{.Name}}</h1></div>
+  <div class="card-body">
+    {{with .Problem}}<p class="form-error" role="alert">{{.}}</p>{{end}}
+    {{if .Logins}}<p>Choose the login to use on this host.</p>
+    <form class="terminal-logins" method="get" action="{{.Href}}">
+      {{range .Logins}}<button class="btn mono" name="login" value="{{.}}">{{.}}</button>
+      {{end}}</form>{{end}}
+    {{if .Any}}<form class="terminal-logins" method="get" action="{{.Href}}">
+      <label for="terminal-login">{{if .Logins}}Or another login{{else}}Login{{end}}</label>
+      <input id="terminal-login" class="mono" type="text" name="login" value="{{.Suggested}}" required maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false">
+      <button class="btn btn-primary">Connect</button>
+    </form>
+    <p class="muted small">You may use any account the host has, except those Tidepool made for other users.</p>{{end}}
+  </div>
+</section>
+{{- end}}
+{{- end}}
+{{- end}}
