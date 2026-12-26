@@ -33,8 +33,10 @@ func (s steps) pending() bool {
 func TestHostTrust(t *testing.T) {
 	t.Parallel()
 	first := []string{"sshd -T", "sshd -t -f " + sshdCandidate, "sshd -t", "sshd -T", "sshd -t",
-		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service",
-		"systemctl try-reload-or-restart sshd.service", "systemctl is-active --quiet sshd.service"}
+		"systemctl is-active --quiet ssh.service", "systemctl show --property=MainPID ssh.service", "sshd -T", "sshd -T",
+		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service", "systemctl is-active --quiet sshd.service",
+		"systemctl show --property=MainPID sshd.service", "sshd -T", "sshd -T", "systemctl try-reload-or-restart sshd.service",
+		"systemctl is-active --quiet sshd.service"}
 	s, m := newSteps(t)
 	if got, err := s.hostTrust(t.Context(), []string{testCAKey}); err != nil || got != "sshd trusts the SSH CA ("+SSHDDropIn+"); reloaded sshd" {
 		t.Fatalf("drop-in = %q, %v", got, err)

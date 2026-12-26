@@ -84,7 +84,8 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	// The host has no volumes.
 	placed()
 	h := &host{name: fmt.Sprintf("tidepool-e2e-host-%d", os.Getpid())}
-	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
+	// Docker lets every user bind every port, which a host doesn't.
+	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", "exec", h.name, "sh", "-c", "tail -n +1 /tmp/agent.*.log /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*").CombinedOutput()
@@ -207,6 +208,19 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.sh(t, `kill -0 "$(cat /run/own.pid)"; for f in /etc/ssh/ssh_host_* `+agent.SSHDDropIn+` /var/lib/tidepool-agent/sshd-check-key; do test ! -e "$f"; done; mv /tmp/keys/* /etc/ssh/; cat /tmp/ours > /etc/ssh/sshd_config`)
 	if got := h.sh(t, login); got != "ada" {
 		t.Errorf("logged in as %q after the last change, want ada", got)
+	}
+	// An sshd on a port that users may bind keeps it, though one of them
+	// goes on trying to take it.
+	h.sh(t, `kill "$(cat /run/own.pid)"; rm -f `+agent.SSHDDropIn+`; printf 'Port 2022\nInclude /etc/ssh/sshd_config.d/*.conf\nUsePAM yes\n' > /etc/ssh/sshd_config; `+startSSHD+`/run/own.pid
+		until [ -s /run/own.pid ]; do sleep 0.1; done
+		ssh-keygen -q -N '' -f /tmp/taker; chown ada /tmp/taker
+		setsid setpriv --reuid ada --regid ada --clear-groups sh -c 'while :; do /usr/sbin/sshd -D -f /dev/null -p 2022 -h /tmp/taker; done' > /dev/null 2>&1 &`)
+	const sockets = `ls -l "/proc/$(cat /run/own.pid)/fd" | grep -o 'socket:.*'`
+	held := h.sh(t, sockets)
+	h.agent(t, "", "users may bind its port")
+	h.trust(t, s, gen.HostCaTrustFailed, "reload sshd yourself")
+	if got := h.sh(t, sockets); got != held {
+		t.Errorf("sshd's sockets were %s and are %s", held, got)
 	}
 	if got := h.others(t); got != others {
 		t.Errorf("the other processes were\n%s\nand are\n%s", others, got)

@@ -82,7 +82,13 @@ func TestSSHDStepStartsSSHD(t *testing.T) {
 	default:
 		t.Error("the supervisor wasn't told to watch")
 	}
-	// Run again, it reloads the sshd it started.
+	// Run again, it knows that the sshd it started has read the settings,
+	// and has it reload once they changed.
+	out, err = s.sshd(t.Context(), []string{testCAKey})
+	if err != nil || !strings.HasSuffix(out, "; "+knownSSHD) || starts(m) != 1 || len(hungUp(m)) != 0 {
+		t.Errorf("again = %q %v, ran %q", out, err, m.Ran())
+	}
+	m.Write(SSHDDropIn, "PasswordAuthentication yes\n")
 	out, err = s.sshd(t.Context(), []string{testCAKey})
 	if err != nil || !strings.HasSuffix(out, "; reloaded sshd") || starts(m) != 1 ||
 		!slices.Contains(m.Ran(), "kill hangup "+strconv.Itoa(pidOf(t, m))) {
@@ -103,6 +109,7 @@ func TestSSHDStepStartsSSHD(t *testing.T) {
 	}
 	// An sshd that runs but takes no signal fails the step.
 	m.Fail("kill", errors.New("operation not permitted"), "")
+	m.Write(SSHDDropIn, "")
 	if _, err := s.sshd(t.Context(), []string{testCAKey}); err == nil || !strings.Contains(err.Error(), "can't signal it") {
 		t.Errorf("unsignalled = %v", err)
 	}

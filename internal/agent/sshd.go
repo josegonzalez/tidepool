@@ -315,6 +315,11 @@ func (w *sshdSupervisor) ensure(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, errors.New("sshd isn't installed")
 	}
+	// Who listens now, so that this sshd is known to have read them.
+	n, err := w.steps.note()
+	if err != nil {
+		return false, err
+	}
 	out := newTail(maxStepOutput)
 	if err := w.steps.prepareSSHD(ctx, out); err != nil {
 		return false, &outputError{err: err, output: out.String()}
@@ -343,7 +348,8 @@ func (w *sshdSupervisor) ensure(ctx context.Context) (bool, error) {
 		}
 		t.Stop()
 	}
-	return true, nil
+	w.steps.lowerLimit(ctx)
+	return true, w.steps.noteTaken(ctx, sshd, w.pid(), n)
 }
 
 // watchSSHD tells the supervisor that the sshd step ran, so sshd is to be
@@ -416,7 +422,7 @@ func (w *sshdSupervisor) retryReloads(ctx context.Context) {
 		rctx, cancel := context.WithTimeout(ctx, stepTimeout)
 		did, state, err := s.reloadSSHD(rctx)
 		cancel()
-		if err == nil && state != sshdUntold {
+		if err == nil && state != sshdUntold && !s.unanswered() {
 			if err = w.noteUntold(false); err == nil {
 				w.log.Info("agent: " + did)
 			}
@@ -434,6 +440,16 @@ func (w *sshdSupervisor) retryReloads(ctx context.Context) {
 // after the agent starts is the normal one after a restart; later starts
 // mean sshd stopped.
 func (w *sshdSupervisor) run(ctx context.Context) {
+	// An agent that was killed or upgraded may have left it raised.
+	w.mu.Lock()
+	w.steps.lowerLimit(ctx)
+	w.mu.Unlock()
+	if w.steps.unanswered() {
+		// It was told right before that agent ended.
+		if err := w.noteUntold(true); err != nil {
+			w.log.Warn("agent: noting that sshd may not have read its settings failed", slog.String("error", err.Error()))
+		}
+	}
 	if w.managed() {
 		w.retryReloads(ctx)
 		return
@@ -457,6 +473,11 @@ func (w *sshdSupervisor) run(ctx context.Context) {
 			msg, output := details(err)
 			w.log.Warn("agent: sshd isn't running and starting it failed; trying again", slog.String("error", msg),
 				slog.String("output", keepEnd(output, sshdLogTail)), slog.String("wait", wait.String()))
+		case started && w.lost():
+			w.log.Warn("agent: started sshd, but another process may have one of its addresses; checking", slog.Int("pid", w.pid()))
+			if err := w.noteUntold(true); err != nil {
+				w.log.Warn("agent: noting that failed", slog.String("error", err.Error()))
+			}
 		case started && first:
 			w.log.Info("agent: started sshd", slog.Int("pid", w.pid()))
 		case started:
@@ -474,6 +495,13 @@ func (w *sshdSupervisor) run(ctx context.Context) {
 		}
 		t.Stop()
 	}
+}
+
+// lost reports whether sshd had addresses that the one the agent started
+// may lack, which retryReloads looks after.
+func (w *sshdSupervisor) lost() bool {
+	n, ok := w.steps.told()
+	return ok && len(n.Lost) > 0
 }
 
 // trimLog empties sshd's log once it is over maxSSHDLog.

@@ -219,6 +219,7 @@ type container struct {
 		Devices    []any
 		// NetworkMode is the default bridge unless a network was chosen.
 		NetworkMode string
+		Sysctls     map[string]string
 	} `json:"HostConfig"`
 	Mounts []struct {
 		Type        string
@@ -293,7 +294,7 @@ func TestKeepsContainerAndEncryptsState(t *testing.T) {
 		t.Errorf("labels = %v", c.Config.Labels)
 	}
 	if c.HostConfig.NanoCPUs != 5e8 || c.HostConfig.Memory != 128<<20 || c.HostConfig.Privileged ||
-		len(c.HostConfig.Binds) > 0 || len(c.HostConfig.CapAdd) > 0 || len(c.HostConfig.Devices) > 0 {
+		c.HostConfig.Sysctls["net.ipv4.ip_unprivileged_port_start"] != "23" || len(c.HostConfig.Binds) > 0 || len(c.HostConfig.CapAdd) > 0 || len(c.HostConfig.Devices) > 0 {
 		t.Errorf("host config = %+v", c.HostConfig)
 	}
 	if len(c.Mounts) != 1 || c.Mounts[0].Type != "volume" || c.Mounts[0].Destination != "/home" {

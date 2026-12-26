@@ -309,7 +309,7 @@ func TestRollbackWaitsForTheBootstrap(t *testing.T) {
 func TestClaimWaitsForAStoppingRun(t *testing.T) {
 	t.Parallel()
 	b := newBooter(t)
-	started, canceled, release := make(chan struct{}, 10), make(chan struct{}, 10), make(chan struct{})
+	started, canceled, release := make(chan struct{}, 100), make(chan struct{}, 100), make(chan struct{})
 	b.steps.sys = HostSystem{Root: b.m.Root, Kill: b.m.Kill, Command: func(ctx context.Context, out io.Writer, name string, args ...string) error {
 		started <- struct{}{}
 		select {

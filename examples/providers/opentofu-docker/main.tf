@@ -127,8 +127,9 @@ resource "docker_container" "this" {
     # replace the container, its writable layer and its volumes at the
     # next stop or start. A server keeps the image it was made from.
     # Containers made before the user-data was copied in at every start
-    # had it uploaded and started at once; they are kept as they are.
-    ignore_changes = [image, upload, start]
+    # had it uploaded and started at once; they are kept as they are, and
+    # so are those made without the sysctls.
+    ignore_changes = [image, upload, start, sysctls]
   }
 
   # The size's limits. Docker reports a whole number of CPUs as "1.0".
@@ -169,6 +170,10 @@ resource "docker_container" "this" {
   # The template's network, in place of Docker's bridge, as docker run
   # --network does. No ports are published.
   network_mode = local.network != "" ? local.network : "bridge"
+
+  # Docker lets every user bind every port. sshd's must stay its own while
+  # it reloads. A container on the host's network has the host's limit.
+  sysctls = local.network == "host" ? null : { "net.ipv4.ip_unprivileged_port_start" = "23" }
 
   # Each volume at its mount path: a named volume, which outlives the
   # container, or scratch space removed with it.

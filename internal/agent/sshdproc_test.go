@@ -127,7 +127,7 @@ func TestReloadPicksSSHD(t *testing.T) {
 	}{
 		"another port beside it": {ports: []int{2222, 22}, named: 0, want: 1},
 		"only another port":      {ports: []int{2222}, named: -1, want: -1},
-		"named on another port":  {ports: []int{2200, 2222}, named: 1, want: 1},
+		"named on another port":  {ports: []int{200, 222}, named: 1, want: 1},
 		"two on the port":        {ports: []int{22, 22}, named: 0, want: -1},
 	} {
 		s, m := newSteps(t)
@@ -247,18 +247,25 @@ func TestReloadThroughSystemd(t *testing.T) {
 		sshd   bool
 		did    string
 		state  reloadState
+		// shown is what systemd says of the socket unit.
+		shown string
 	}{
-		"active":           {active: "ssh.service", sshd: true, did: "reloaded sshd", state: sshdTold},
-		"without its unit": {sshd: true, did: "reloaded sshd", state: sshdTold},
-		"a socket":         {active: "sshd.socket", did: "systemd starts sshd for a login, and it reads the settings then", state: sshdTold},
-		"stopped":          {did: "sshd wasn't seen running; it reads the settings when it starts"},
+		"active":                   {active: "ssh.service", sshd: true, did: "reloaded sshd", state: sshdTold},
+		"without its unit":         {sshd: true, did: "reloaded sshd", state: sshdTold},
+		"a socket":                 {active: "sshd.socket", did: "systemd starts sshd for a login, and it reads the settings then", state: sshdTold, shown: "Accept=no\nTriggers=sshd.service\n"},
+		"a socket for each login":  {active: "sshd.socket", did: "systemd starts sshd for a login, and it reads the settings then", state: sshdTold, shown: "Accept=yes\nTriggers=\n"},
+		"another service's socket": {active: "sshd.socket", did: "sshd wasn't seen running; it reads the settings when it starts", shown: "Accept=no\nTriggers=web.service\n"},
+		"stopped":                  {did: "sshd wasn't seen running; it reads the settings when it starts"},
 	} {
 		s, m := newSteps(t)
-		m.Handle("systemctl", func(_ context.Context, _ io.Writer, args []string) error {
-			if args[0] == "is-active" && args[2] != tc.active {
+		m.Handle("systemctl", func(_ context.Context, out io.Writer, args []string) error {
+			switch {
+			case args[0] == "is-active" && args[2] != tc.active:
 				return errors.New("exit status 3")
+			case args[0] == "show" && args[2] == "sshd.socket":
+				_, _ = io.WriteString(out, tc.shown)
 			}
-			return nil
+			return agenttest.ErrDefault
 		})
 		if tc.sshd {
 			m.SSHD(22)
@@ -286,6 +293,9 @@ func TestHostTrustUnseen(t *testing.T) {
 		}
 	}
 	// One that couldn't start again isn't told to, nor counted.
+	if err := s.dropTold(); err != nil {
+		t.Fatal(err)
+	}
 	pid := m.SSHD(22, "-o", "PidFile=none")
 	m.Handle("sshd", func(_ context.Context, _ io.Writer, args []string) error {
 		if slices.Equal(args, []string{"-t"}) {
@@ -297,6 +307,9 @@ func TestHostTrustUnseen(t *testing.T) {
 		t.Errorf("one that can't start again = %v", err)
 	}
 	m.Handle("sshd", func(context.Context, io.Writer, []string) error { return agenttest.ErrDefault })
+	if err := s.noteTold(sshdToldNote{Settings: s.settingsStamp(), Sockets: s.listeningSockets()}); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := s.hostTrust(t.Context(), keys); got != "sshd trusts the SSH CA; reloaded sshd" || err != nil || !slices.Equal(hungUp(m), []int{pid}) {
 		t.Errorf("once it runs = %q, %v", got, err)
 	}
@@ -391,6 +404,9 @@ func TestUntoldSSHD(t *testing.T) {
 		t.Errorf("signalled %v", got)
 	}
 	// A later step's note wakes it again, and a failed try stays noted.
+	if err := s.dropTold(); err != nil {
+		t.Fatal(err)
+	}
 	m.Fail("kill", errors.New("not permitted"), "")
 	if err := s.sup.noteUntold(true); err != nil {
 		t.Fatal(err)
@@ -471,7 +487,7 @@ func TestToldOnce(t *testing.T) {
 			t.Fatalf("%s: without an sshd = %v", name, err)
 		}
 		pid := m.SSHD(22)
-		if err := s.noteTold(s.listeningSockets()); err != nil {
+		if err := s.noteTold(sshdToldNote{Settings: s.settingsStamp(), Sockets: s.listeningSockets(), Told: s.listeningSockets()}); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
@@ -480,11 +496,15 @@ func TestToldOnce(t *testing.T) {
 			}
 		}
 		tc.later(m, pid)
-		if got, err := s.hostTrust(t.Context(), keys); err != nil || !strings.HasSuffix(got, "reloaded sshd") || (len(hungUp(m)) == 1) != tc.hup {
+		want := knownSSHD
+		if tc.hup {
+			want = reloadedSSHD
+		}
+		if got, err := s.hostTrust(t.Context(), keys); err != nil || !strings.HasSuffix(got, want) || (len(hungUp(m)) == 1) != tc.hup {
 			t.Errorf("%s = %q, %v, signalled %v", name, got, err, hungUp(m))
 		}
-		if _, ok := s.told(); ok {
-			t.Errorf("%s: the note stays", name)
+		if n, ok := s.told(); !ok || len(n.Told) > 0 {
+			t.Errorf("%s: the note is %+v, %v", name, n, ok)
 		}
 	}
 
@@ -503,7 +523,7 @@ func TestToldOnce(t *testing.T) {
 	if err := s.undoEdit(sshdEdit{Path: SSHDDropIn}); err == nil {
 		t.Error("a change was undone")
 	}
-	if err := s.noteTold(nil); err == nil {
+	if err := s.noteTold(sshdToldNote{}); err == nil {
 		t.Error("noted over a folder")
 	}
 	if err := os.RemoveAll(s.stateDir); err != nil {
@@ -512,7 +532,7 @@ func TestToldOnce(t *testing.T) {
 	if err := os.WriteFile(s.stateDir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.noteTold(nil); err == nil {
+	if err := s.noteTold(sshdToldNote{}); err == nil {
 		t.Error("noted without a state directory")
 	}
 }
@@ -583,7 +603,7 @@ func TestReloadOutOfTime(t *testing.T) {
 		} else {
 			cancel()
 		}
-		if did, _, err := s.hangUpSSHD(ctx); did || !errors.Is(err, context.Canceled) || len(hungUp(m)) != 0 {
+		if did, _, err := s.hangUpSSHD(ctx); did != "" || !errors.Is(err, context.Canceled) || len(hungUp(m)) != 0 {
 			t.Errorf("%s = %v, %v, signalled %v", name, did, err, hungUp(m))
 		}
 		cancel()

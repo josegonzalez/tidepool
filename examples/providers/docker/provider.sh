@@ -611,6 +611,11 @@ mode_create() {
   if [[ -n $OPT_NETWORK ]]; then
     args+=(--network "$OPT_NETWORK")
   fi
+  # Docker lets every user bind every port. sshd's must stay its own while
+  # it reloads. A container on the host's network has the host's limit.
+  if [[ $OPT_NETWORK != host ]]; then
+    args+=(--sysctl net.ipv4.ip_unprivileged_port_start=23)
+  fi
 
   local count i vid mount kind spec
   count=$(jq -r '(.volumes // []) | length' <<<"$REQUEST")

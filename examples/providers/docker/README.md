@@ -113,7 +113,7 @@ With a `mounted` agent, any image works: when it has no sshd, the agent installs
 
 ## What it does
 
-- `create` makes a container named `tpi-<16 hex digits>` with the request's labels, the size's limits, the template's platform, runtime and network, and no published ports; copies the user-data into it as `/etc/tidepool/user-data` (root, mode 0600) for the agent, as a tar archive whose entries root owns, since the agent refuses a file another user owns; and starts it. Volumes with an id are mounted at their mount paths; a volume without an id gets an anonymous volume that goes with the container.
+- `create` makes a container named `tpi-<16 hex digits>` with the request's labels, the size's limits, the template's platform, runtime and network, and no published ports; copies the user-data into it as `/etc/tidepool/user-data` (root, mode 0600) for the agent, as a tar archive whose entries root owns, since the agent refuses a file another user owns; and starts it. Volumes with an id are mounted at their mount paths; a volume without an id gets an anonymous volume that goes with the container. Containers get `net.ipv4.ip_unprivileged_port_start=23`, except on the `host` network, so that nobody but root can take sshd's port 22 while it reloads.
 - `start` and `stop` are `docker start` and `docker stop`, which keeps the container and its filesystem. Before it starts the container, `start` copies the request's user-data, which holds a fresh join token, in as `/etc/tidepool/user-data` (root, mode 0600), so an agent whose certificate expired while the server was stopped joins again, and answers `{"user_data_delivered": true}` (PRD §7.4.5). `start` unpauses a paused container, which `status` reports as stopped. `destroy` removes the container and its anonymous volumes and keeps the named ones; destroying what is gone succeeds.
 - `status` maps the container's state to `running`, `stopped`, `pending` or `gone`, with its addresses on its networks. `list` finds the containers with the request's labels on every host.
 - `volume-create` makes a named volume (`tpv-…`) or a folder under the bind root (`tpb-…`, mode 0700). Docker volumes have no size, so the requested size isn't applied. `volume-delete` refuses a volume or folder a container still mounts; a folder is emptied with only it mounted, then removed.
@@ -122,6 +122,10 @@ With a `mounted` agent, any image works: when it has no sshd, the agent installs
 - `regions` lists the hosts and `sizes` the sizes.
 
 Ids are `<host>:<name>`, so a call that names only an id finds its host. The script keeps no state, and every value from the request is read with `jq`, checked, and passed to `docker` as an argument of its own. Labels and options with control characters, NUL included, are refused.
+
+## Writing your own provider
+
+A provider that makes containers should also start them with `--sysctl net.ipv4.ip_unprivileged_port_start=23`. Docker's default, 0, lets every user bind every port, so a user could take port 22 while sshd reloads. The agent can't set this in a container whose `/proc/sys` is read-only. Without it, the agent has sshd reload only while no process with a uid of 1000 or more runs. Until then, sshd keeps its old settings: password logins and keys in users' own files may still work, and certificate logins may fail. The `sshd` step in the server's progress names the process that holds it up.
 
 ## Testing
 

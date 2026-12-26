@@ -205,6 +205,7 @@ root_owned() {
   [[ $create == *'|--label|tidepool.installation=$(id)|'* ]]
   [[ $create == *"|--label|tidepool.docker.kind=instance|"* ]]
   [[ $create == *"|--cpus|2|--memory|4g|--platform|linux/arm64|"* ]]
+  [[ $create == *"|--sysctl|net.ipv4.ip_unprivileged_port_start=23|"* ]]
   [[ $create == *"|--mount|type=volume,dst=/home/dev|"* ]]
   [[ $create == *"|--|ghcr.io/acme/dev:1" ]]
   [[ $create != *"--runtime"* && $create != *"--privileged"* && $create != *"--network"* ]]
@@ -220,7 +221,7 @@ root_owned() {
   call create '{"template":{"image":"img"}}'
   [ "$status" -eq 0 ]
   [[ $(result) == *'"private":[]'* ]]
-  grep -q '^create|.*|--cpus|1|--memory|1g|--|img$' "$FAKE/calls"
+  grep -q '^create|.*|--cpus|1|--memory|1g|--sysctl|net.ipv4.ip_unprivileged_port_start=23|--|img$' "$FAKE/calls"
   # No user-data, nothing to copy.
   run ! grep -q '^cp|' "$FAKE/calls"
 }
