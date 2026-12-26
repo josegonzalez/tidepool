@@ -231,6 +231,10 @@ func TestDedupe(t *testing.T) {
 	if fresh := h.enqueue("index", 4, DedupeKey("rec1")); fresh.ID == a.ID {
 		t.Error("finished job's key was still deduped")
 	}
+	// A handler still blocked at the end would have Run wait for its
+	// shutdown timeout, on a clock that no longer moves.
+	recv(t, b.started)
+	b.release <- nil
 }
 
 func TestCancelPending(t *testing.T) {
