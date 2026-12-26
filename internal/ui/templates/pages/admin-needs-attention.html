@@ -235,7 +235,7 @@
             <td role="cell" data-label="Last seen"><time datetime="{{.Seen.ISO}}">{{.Seen.Text}}</time></td>
             <td role="cell" class="row-actions needs-actions">
               {{- if .CanDeregister}}
-              <form method="post" action="/admin/needs-attention/hosts/{{.MachineID}}/deregister" data-confirm="Deregister {{.Machine}}? Nobody can connect to it through Tidepool any more{{if not .Agentless}}, and its agent's certificates are revoked{{end}}. Remove Tidepool's SSH CA from its sshd afterwards.">
+              <form method="post" action="/admin/needs-attention/hosts/{{.MachineID}}/deregister" data-confirm="Deregister {{.Machine}}? Nobody can connect to it through Tidepool any more{{if .Agentless}}. Remove Tidepool's SSH CA from its sshd afterwards.{{else}}, and its agent removes what it set up there: the SSH CA and the accounts it made, whose homes stay.{{end}}">
                 <button class="btn btn-danger btn-small" type="submit">Deregister</button>
               </form>
               {{- end}}

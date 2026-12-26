@@ -518,6 +518,9 @@ type sshdConf struct {
 	dropIn bool
 	// matchCA is another file of CA keys that a Match block names.
 	matchCA string
+	// caFiles are the files of CA keys besides Tidepool's that any setting
+	// names.
+	caFiles []string
 	// matchOpens is the first setting of a Match block that undoes
 	// hostOnly's for the logins it matches, or leaves none that work from
 	// 127.0.0.1.
@@ -560,6 +563,9 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 			c.matchPort = c.matchPort || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(strings.ToLower(a), "localport") })
 			inMatch = outer || len(args) != 1 || !strings.EqualFold(args[0], "all")
 		case "trustedusercakeys":
+			if args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") && !slices.Contains(c.caFiles, args[0]) {
+				c.caFiles = append(c.caFiles, args[0])
+			}
 			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {
 				c.matchCA = args[0]
 			}

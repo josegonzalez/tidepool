@@ -311,10 +311,10 @@ func (s *Service) reserveAccounts(ctx context.Context, tx *sql.Tx, hostID string
 	return n, nil
 }
 
-// ForgetAccounts deletes the accounts of deregistered hosts, which no
-// agent is left on to end.
+// ForgetAccounts deletes the accounts of deregistered hosts, once their
+// agents have said what they removed.
 func (s *Service) ForgetAccounts(ctx context.Context) error {
-	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM host_accounts WHERE host_id NOT IN (SELECT id FROM hosts WHERE deregistered_at IS NULL)`); err != nil {
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM host_accounts WHERE host_id NOT IN (SELECT id FROM hosts WHERE deregistered_at IS NULL OR cleanup = 'pending')`); err != nil {
 		return fmt.Errorf("hosts: forgetting the accounts of deregistered hosts: %w", err)
 	}
 	return nil

@@ -10,6 +10,8 @@ package enrollapi
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net"
@@ -93,6 +95,7 @@ func Mount(o Options) func(chi.Router) {
 		r.Post("/agent/join", a.join)
 		r.Post("/agent/enroll", a.enroll)
 		r.Post("/agent/renew", a.renew)
+		r.Post("/agent/deregistered", a.deregistered)
 	}
 }
 
@@ -269,5 +272,57 @@ func certificate(id pki.Identity, c pki.AgentCert, ca []byte) gen.AgentCertifica
 		NotBefore:   c.NotBefore,
 		NotAfter:    c.NotAfter,
 		RenewAfter:  c.NotAfter.Add(-pki.AgentCertLifetime / 2),
+	}
+}
+
+// maxCleanupBody bounds what the agent of a deregistered host says.
+const maxCleanupBody = 256 << 10
+
+// deregistered tells the agent of a host whether the host is deregistered,
+// and takes what the agent undid there.
+func (a *api) deregistered(w http.ResponseWriter, r *http.Request) {
+	key := clientKey(r)
+	if wait := a.limit.Wait(key, a.clock.Now()); wait > 0 {
+		audit.Skip(r.Context())
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)))
+		server.WriteError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests from this address were refused; try again later.")
+		return
+	}
+	// What the agent undid is audited with the host.
+	audit.Skip(r.Context())
+	var body gen.AgentDeregisteredRequest
+	if !server.DecodeJSON(w, r, maxCleanupBody, &body) {
+		return
+	}
+	report := deref(body.Report)
+	var did *enroll.Cleanup
+	if report != "" && json.Unmarshal([]byte(report), &did) != nil {
+		server.WriteError(w, http.StatusBadRequest, "bad_request", "report: not valid")
+		return
+	}
+	var host string
+	var removeHomes, gone bool
+	b, _ := pem.Decode([]byte(body.Certificate))
+	err := enroll.ErrCertInvalid
+	if b != nil {
+		if c, perr := x509.ParseCertificate(b.Bytes); perr == nil {
+			host, removeHomes, gone, err = a.svc.Deregistered(r.Context(), enroll.DeregisteredRequest{Cert: c, At: body.SignedAt,
+				Report: report, Did: did, Signature: body.Signature})
+		}
+	}
+	if errors.Is(err, enroll.ErrCertInvalid) {
+		a.limit.Fail(key, a.clock.Now())
+		err = nil
+	}
+	switch {
+	case errors.Is(err, enroll.ErrStale):
+		server.WriteError(w, http.StatusConflict, "clock_skew", "The request was signed at another time than the control server's; check the clock.")
+	case err != nil:
+		a.fail(w, r, err)
+	case !gone:
+		// The same for a live host, an unknown one and a stranger.
+		server.WriteError(w, http.StatusUnauthorized, "not_deregistered", "The certificate isn't that of a deregistered host.")
+	default:
+		server.WriteJSON(w, http.StatusOK, gen.AgentDeregistered{HostId: host, RemoveHomes: removeHomes})
 	}
 }

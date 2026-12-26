@@ -379,7 +379,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// with is revoked.
 	tunnels := tunnel.NewTunnelHub(tunnel.RegistryOptions{Clock: c.clock, Logger: logger})
 	enrollSvc := enroll.New(enroll.Options{Store: st, Recorder: rec, PKI: keyring, Clock: c.clock, Logger: logger,
-		Revoked: tunnels.Revoked, Hosts: hostSvc})
+		Revoked: tunnels.Revoked, Hosts: hostSvc, HostGone: hostSvc.CleanedUp})
 	hostSvc.SetTokens(enrollSvc)
 	// The OIDC issuer (§7.19.3) is server.public_url, read per request.
 	// Servers' owners and templates come from the servers (Lookup,

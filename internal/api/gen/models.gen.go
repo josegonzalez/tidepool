@@ -820,6 +820,27 @@ func (e HostState) Valid() bool {
 	}
 }
 
+// Defines values for HostCleanupState.
+const (
+	HostCleanupStateDone    HostCleanupState = "done"
+	HostCleanupStatePartial HostCleanupState = "partial"
+	HostCleanupStatePending HostCleanupState = "pending"
+)
+
+// Valid indicates whether the value is a known member of the HostCleanupState enum.
+func (e HostCleanupState) Valid() bool {
+	switch e {
+	case HostCleanupStateDone:
+		return true
+	case HostCleanupStatePartial:
+		return true
+	case HostCleanupStatePending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostEnforcementPolicy.
 const (
 	HostEnforcementPolicyDirectAllowed HostEnforcementPolicy = "direct_allowed"
@@ -3902,6 +3923,34 @@ type AgentCertificate struct {
 	Serial string `json:"serial"`
 }
 
+// AgentDeregistered defines model for AgentDeregistered.
+type AgentDeregistered struct {
+	// HostId The deregistered host.
+	HostId string `json:"host_id"`
+
+	// RemoveHomes Whether the homes of the accounts the agent made go too.
+	RemoveHomes bool `json:"remove_homes"`
+}
+
+// AgentDeregisteredRequest defines model for AgentDeregisteredRequest.
+type AgentDeregisteredRequest struct {
+	// Certificate The agent's certificate, in PEM.
+	Certificate string `json:"certificate"`
+
+	// Report What the agent undid, as JSON: `removed` and `left`, two lists of texts.
+	Report *string `json:"report,omitempty"`
+
+	// Signature The ECDSA signature, by the certificate's key, of the SHA-256 of
+	// the text `tidepool: is this host deregistered`, the
+	// certificate's serial number in hexadecimal, the host's id,
+	// `signed_at` in Unix seconds and `report`, each after its length
+	// in 8 bytes, big-endian.
+	Signature []byte `json:"signature"`
+
+	// SignedAt When the agent signed the request, to the second.
+	SignedAt time.Time `json:"signed_at"`
+}
+
 // AgentDotfiles The owner's dotfiles settings as the agent runs them (PRD §7.20.1); empty values for none.
 type AgentDotfiles struct {
 	Command string `json:"command"`
@@ -5241,8 +5290,11 @@ type Host struct {
 	CertificateNamesApplied *bool `json:"certificate_names_applied,omitempty"`
 
 	// CertificateNamesError What keeps the agent from having sshd do so, as it last said. Admins only.
-	CertificateNamesError *string    `json:"certificate_names_error,omitempty"`
-	DeregisteredAt        *time.Time `json:"deregistered_at,omitempty"`
+	CertificateNamesError *string `json:"certificate_names_error,omitempty"`
+
+	// Cleanup What the agent of a deregistered host undid on it (PRD §7.35.11). Absent for other hosts, and for one deregistered before agents did that.
+	Cleanup        *HostCleanup `json:"cleanup,omitempty"`
+	DeregisteredAt *time.Time   `json:"deregistered_at,omitempty"`
 
 	// Enforcement How users log in to the host (PRD §7.35.4), given for live hosts.
 	Enforcement    *HostEnforcement `json:"enforcement,omitempty"`
@@ -5327,11 +5379,38 @@ type HostAccessLogin struct {
 	Sudo bool `json:"sudo"`
 }
 
+// HostCleanup What the agent of a deregistered host undid on it (PRD §7.35.11). Absent for other hosts, and for one deregistered before agents did that.
+type HostCleanup struct {
+	// Accounts While it is pending, the accounts the agent made there.
+	Accounts *[]string `json:"accounts,omitempty"`
+
+	// Left What the agent left, and why.
+	Left        []string   `json:"left"`
+	RemoveHomes bool       `json:"remove_homes"`
+	Removed     []string   `json:"removed"`
+	ReportedAt  *time.Time `json:"reported_at,omitempty"`
+
+	// State `pending` until the agent has said what it did, `partial` when it left something.
+	State HostCleanupState `json:"state"`
+}
+
+// HostCleanupState `pending` until the agent has said what it did, `partial` when it left something.
+type HostCleanupState string
+
 // HostDeregistered defines model for HostDeregistered.
 type HostDeregistered struct {
 	AgentCertsRevoked int  `json:"agent_certs_revoked"`
 	Host              Host `json:"host"`
 	JoinTokensRevoked int  `json:"join_tokens_revoked"`
+
+	// ManualLines The lines to take out of the sshd's settings of a host without an agent.
+	ManualLines *[]string `json:"manual_lines,omitempty"`
+
+	// MoreOtherHosts Whether there are more of those than you can see.
+	MoreOtherHosts *bool `json:"more_other_hosts,omitempty"`
+
+	// OtherHosts The names of the hosts without an agent that its machine is also registered as, where nobody can log in any more once its agent has cleaned up. Absent when there are none.
+	OtherHosts *[]string `json:"other_hosts,omitempty"`
 }
 
 // HostEnforcement How users log in to the host (PRD §7.35.4), given for live hosts.
@@ -9368,8 +9447,14 @@ type StreamEventsParamsWho string
 
 // DeregisterHostParams defines parameters for DeregisterHost.
 type DeregisterHostParams struct {
-	// Force Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its sshd then lets nobody in until somebody changes it on its console.
+	// Force Deregister it although the gateway is the only way in, as when the machine is gone. While its agent is connected, or was within 90 seconds, only an admin may (`403`). The audit entry has what the agent said last. Its agent opens it once it is told; without its agent, its sshd lets nobody in until somebody changes it on its console. It also deregisters a host whose machine is registered twice.
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+
+	// OtherHosts Deregister it although its machine is also registered as the hosts `host_shared` named.
+	OtherHosts *bool `form:"other_hosts,omitempty" json:"other_hosts,omitempty"`
+
+	// RemoveHomes Have the agent remove the homes of the accounts it made, which it keeps otherwise. Admins only (`403`), and only for a host with an agent.
+	RemoveHomes *bool `form:"remove_homes,omitempty" json:"remove_homes,omitempty"`
 }
 
 // OpenHostTerminalParams defines parameters for OpenHostTerminal.
@@ -9526,6 +9611,9 @@ type OpenTerminalParams struct {
 	// the server itself.
 	Host *bool `form:"host,omitempty" json:"host,omitempty"`
 }
+
+// AgentDeregisteredJSONRequestBody defines body for AgentDeregistered for application/json ContentType.
+type AgentDeregisteredJSONRequestBody = AgentDeregisteredRequest
 
 // AgentEnrollJSONRequestBody defines body for AgentEnroll for application/json ContentType.
 type AgentEnrollJSONRequestBody = AgentEnrollRequest

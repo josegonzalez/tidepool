@@ -153,7 +153,7 @@ func TestNames(t *testing.T) {
 	if _, err := e.svc.TryNames(ctx, "gone", "root"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no host tried = %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	try(false, ErrNotFound)
@@ -374,7 +374,7 @@ func TestAgentCertPrefix(t *testing.T) {
 		t.Errorf("read their plans again: %q", told)
 	}
 	want("registered twice", "h1", `agentless host "again"`)
-	if _, err := e.svc.Deregister(ctx, admin, r.ID, false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, r.ID, DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	want("the other gone", "h1", "")

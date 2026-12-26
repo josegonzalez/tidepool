@@ -403,7 +403,7 @@ func TestDeregisteredCopy(t *testing.T) {
 			}
 			report("victim")
 			report("mine")
-			if _, err := e.svc.Deregister(t.Context(), c, "mine", false); err != nil {
+			if _, err := e.svc.Deregister(t.Context(), c, "mine", DeregisterOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			report("victim")
@@ -426,7 +426,7 @@ func TestDeregisterEnforced(t *testing.T) {
 	}
 	refused := func(what, id string) {
 		t.Helper()
-		if _, err := e.svc.Deregister(ctx, admin, id, false); !errors.Is(err, ErrEnforced) {
+		if _, err := e.svc.Deregister(ctx, admin, id, DeregisterOptions{}); !errors.Is(err, ErrEnforced) {
 			t.Errorf("%s = %v", what, err)
 		}
 	}
@@ -453,7 +453,7 @@ func TestDeregisterEnforced(t *testing.T) {
 	if err := e.svc.EnforcementReported(ctx, "h1", false, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h1", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{}); err != nil {
 		t.Errorf("open again = %v", err)
 	}
 	if err := e.svc.EnforcementReported(ctx, "h2", true, true, ""); err != nil {
@@ -465,7 +465,7 @@ func TestDeregisterEnforced(t *testing.T) {
 	if err := e.svc.AgentConnected(ctx, "h2", "1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Deregister(ctx, enroller, "h2", true); !errors.Is(err, ErrForceConnected) {
+	if _, err := e.svc.Deregister(ctx, enroller, "h2", DeregisterOptions{Force: true}); !errors.Is(err, ErrForceConnected) {
 		t.Errorf("an enroller's force while the agent is connected = %v", err)
 	}
 	if err := e.svc.EnforcementReported(ctx, "h3", true, true, "a Match block"); err != nil {
@@ -474,14 +474,14 @@ func TestDeregisterEnforced(t *testing.T) {
 	if err := e.svc.AgentConnected(ctx, "h3", "1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Deregister(ctx, admin, "h3", true); err != nil {
+	if _, err := e.svc.Deregister(ctx, admin, "h3", DeregisterOptions{Force: true}); err != nil {
 		t.Errorf("an admin's force = %v", err)
 	}
 	e.clock.Advance(staleAfter + time.Second)
-	if _, err := e.svc.Deregister(ctx, enroller, "h2", false); !errors.Is(err, ErrEnforced) {
+	if _, err := e.svc.Deregister(ctx, enroller, "h2", DeregisterOptions{}); !errors.Is(err, ErrEnforced) {
 		t.Errorf("an enroller without force = %v", err)
 	}
-	if _, err := e.svc.Deregister(ctx, enroller, "h2", true); err != nil {
+	if _, err := e.svc.Deregister(ctx, enroller, "h2", DeregisterOptions{Force: true}); err != nil {
 		t.Errorf("an enroller's force on a host that is gone = %v", err)
 	}
 	e.rec.Flush()
@@ -491,7 +491,7 @@ func TestDeregisterEnforced(t *testing.T) {
 		t.Errorf("%d forced deregistrations audited with the last report, %v", forced, err)
 	}
 	e.agentHost("h4", "h4", web.ID, nil)
-	if _, err := e.svc.Deregister(ctx, enroller, "h4", false); err != nil {
+	if _, err := e.svc.Deregister(ctx, enroller, "h4", DeregisterOptions{}); err != nil {
 		t.Errorf("never closed = %v", err)
 	}
 }

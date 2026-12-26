@@ -259,7 +259,21 @@ After you upgrade to a version with host key checks, no host has reported its ke
 
 ### Deregistered hosts
 
-Deregistering a host doesn't change its sshd, which goes on trusting Tidepool's SSH CA. Remove the CA from it: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or the `TrustedUserCAKeys` line in `sshd_config`, and reload sshd. Until then another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again as a new host, its keys wait until an admin accepts them, unless an admin enrolls it and another user had before. Keys that are pinned already stay pinned when another host with them is deregistered.
+`tidepool hosts deregister <host>` ends the host's connections and frees its name. Its agent then undoes what it set up there: it opens the host's own ways in again, takes Tidepool's settings and SSH CA out of sshd, and removes the accounts it made. The command waits up to a minute for that and lists what was removed and what was left. For a machine that is away, the agent does it when it is back; `tidepool hosts show <host id>` shows admins how far it is. The host must be able to reach the control server, with a clock that is at most 5 minutes off.
+
+The homes of the accounts are kept, for root only. An admin can have them removed with `--remove-homes`. A home that has something mounted in it is kept. One that you moved, or that another account has, as after you renamed the account, is left as it is. So is one whose login or uid a directory such as LDAP has, and one whose account was gone from `/etc/passwd` before the clean-up, as when you moved it to a directory or deleted it yourself, since the home may be that of a user of the directory. In both cases, and when another account has the uid, the account's mailbox is left too. Otherwise it is removed when it is empty or with `--remove-homes`, and given to root if not. What was left is in the clean-up's report, and yours to remove. Tidepool looks only in `/etc/passwd` for other accounts whose home is in one that it removes, so don't use `--remove-homes` where a user of a directory has their home inside an account's home, or while a directory that has the same accounts is down. A home that was kept also keeps Tidepool from making an account with that name if you enroll the machine again, so move or delete it first.
+
+Files that an account had outside its home keep its uid, which another account may get later. The list of what was removed has the uid; `find / -xdev -uid <uid>` finds them on one file system.
+
+If you added Tidepool's SSH CA keys to a CA file of your own, sshd goes on trusting them. The command names that file; take the keys out of it.
+
+The agent stays installed, does nothing and says so in its log. Remove its service, or give it a new join token to enroll the machine as a new host.
+
+A host without an agent goes on trusting Tidepool's SSH CA. The command lists the lines to take out of its `sshd_config`; reload sshd afterwards. Do the same on a host that was deregistered with an older version of Tidepool, or whose agent is older: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or Tidepool's block in `sshd_config`, reload sshd, and remove the accounts listed in `/etc/tidepool/guests`.
+
+If the machine is also registered as a host without an agent, nobody could log in there either once the agent has cleaned up. The command says so and asks first; without a terminal it needs `--force`. With `--force` it names the other host afterwards.
+
+Until a host's sshd stops trusting the CA, another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again as a new host, its keys wait until an admin accepts them, unless an admin enrolls it and another user had before. Keys that are pinned already stay pinned when another host with them is deregistered.
 
 ## Your own account on a host
 
@@ -288,7 +302,7 @@ When a user loses their account, their connections end, and the agent locks it, 
 
 > **Warning:** Someone who had sudo can have left anything behind as root: sudo rules, SSH keys, services, cron jobs, setuid files. Taking their sudo away removes none of it. If you no longer trust them, rebuild the host.
 
-> **Warning:** Removing a host from Tidepool doesn't end the accounts on it yet. They stay, with their sudo and their SSH keys, so remove them on the host yourself.
+> **Warning:** Deregistering a host removes these accounts only once its agent has [cleaned up](#deregistered-hosts). On a machine whose agent is gone they stay, with their sudo and their SSH keys, so remove them on the host yourself.
 
 A host that is enrolled again tells Tidepool which accounts its agent made, and they stay with their users.
 
@@ -334,7 +348,7 @@ An sshd before 9.8 doesn't start with this setting. The agent takes it out withi
 
 To get back in, fix the cause, or move the host to a profile with `enforcement: direct_allowed`: the agent takes its settings out again, for which it needs no SSH. If the agent doesn't run, delete the lines after `TrustedUserCAKeys` in `/etc/ssh/sshd_config.d/10-tidepool.conf` on the console, or in Tidepool's block at the top of `/etc/ssh/sshd_config`, and reload sshd.
 
-Open a closed host the same way before you deregister it, or nobody can log in to it any more. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`; while its agent is connected, only an admin can.
+Open a closed host the same way before you deregister it. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`; while its agent is connected, only an admin can. If the agent is still there, it opens the host, but if it can't, nobody can log in any more.
 
 With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins that don't go through the gateway, and doesn't issue certificates for direct logins yet.
 
@@ -359,7 +373,7 @@ The agent then has a new sshd started for each login through the gateway, with t
 
 It has no effect with systemd before 242, or on a host without systemd where SELinux is enforcing, sshd was started with `-f`, or sshd's settings have a `Match LocalPort`. `tidepool hosts show` then has a `Warning` for admins with the reason, and the limit stays. An agent of an older version ignores the setting, without a warning.
 
-To take it back, set it to `false`. The agent acts on that when it next reads its plan, up to 5 minutes later: it stops and removes the socket unit, and open sessions go on. Before you deregister a host or remove its agent, turn it off and wait 5 minutes, or the socket stays. If it did, run `systemctl stop tidepool-sshd.socket` there. What is left goes away when the machine restarts.
+To take it back, set it to `false`. The agent acts on that when it next reads its plan, up to 5 minutes later: it stops and removes the socket unit, and open sessions go on. Deregistering the host removes the socket too. Before you remove the agent by hand, turn it off and wait 5 minutes, or the socket stays. If it did, run `systemctl stop tidepool-sshd.socket` there. What is left goes away when the machine restarts.
 
 ## Labels
 

@@ -171,7 +171,7 @@ func enrollError(err error) error {
 		if other.Cloned {
 			return command.NewUserError(other.Error(), "To enroll this machine as a host of its own, remove the state directory and use a new token of `tidepool hosts enroll-token`.")
 		}
-		return command.NewUserError(other.Error(), fmt.Sprintf("The token can still be used. To enroll this host again, make a token with `tidepool hosts enroll-token --host %s`; to make it another host, deregister it and remove the state directory first.", other.ID))
+		return command.NewUserError(other.Error(), fmt.Sprintf("The token can still be used. To enroll this host again, make a token with `tidepool hosts enroll-token --host %s`; to make it another host, deregister it and start the agent again with the new token, which removes what the agent set up for this host first. Keep the state directory for that.", other.ID))
 	}
 	switch {
 	case errors.Is(err, agent.ErrNotRoot):

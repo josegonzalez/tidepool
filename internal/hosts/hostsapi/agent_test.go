@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -287,4 +290,54 @@ func TestConfirmGatewayOnly(t *testing.T) {
 		t.Errorf("a token that confirms = %+v, %+v", tok, list)
 	}
 	h.expect("vera", http.MethodPost, "/api/host-join-tokens", `{"profile":"p-h1","confirm_gateway_only":true}`, http.StatusForbidden)
+}
+
+// TestDeregisterCleanup: admins see what a deregistered host's agent undid.
+func TestDeregisterCleanup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.agentHost("h1")
+	h.agentHost("h2")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := h.st.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE hosts SET mode = 'agentless', address = '10.0.0.9' WHERE id = 'h2'`)
+	for _, id := range []string{"h1", "h2"} {
+		exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
+			VALUES (?, 'host', ?, 'ssh-ed25519', 'k', 'SHA256:x', 'agent', 'pinned', ?)`, id, id, start)
+	}
+	exec(`INSERT INTO host_accounts (host_id, user_id, login, uid, gid, made_at, created_at) VALUES ('h1', 'U1', 'ada', 10000, 10000, ?, ?)`, start, start)
+	const path = "/api/hosts/h1/deregister"
+	h.expect("ada", http.MethodPost, path+"?remove_homes=maybe", "", http.StatusBadRequest)
+	resp := h.expect("ada", http.MethodPost, path, "", http.StatusConflict)
+	if code(t, resp) != "host_shared" || !strings.Contains(string(resp.Body), "The machine is also registered as h2, ") {
+		t.Errorf("shared = %s", resp.Body)
+	}
+	var d gen.HostDeregistered
+	h.expect("ada", http.MethodPost, path+"?other_hosts=true&remove_homes=true", "", http.StatusOK).JSON(t, &d)
+	if c := d.Host.Cleanup; c == nil || c.State != gen.HostCleanupStatePending || !c.RemoveHomes || d.ManualLines != nil ||
+		d.OtherHosts == nil || !slices.Equal(*d.OtherHosts, []string{"h2"}) || d.MoreOtherHosts == nil || *d.MoreOtherHosts {
+		t.Errorf("deregistered = %+v", d)
+	}
+	var got gen.Host
+	h.expect("ada", http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &got)
+	if c := got.Cleanup; c == nil || c.Accounts == nil || !slices.Equal(*c.Accounts, []string{"ada"}) {
+		t.Errorf("pending = %+v", c)
+	}
+	if _, gone, err := h.svc.CleanedUp(t.Context(), "h1", start.Add(-time.Hour), &enroll.Cleanup{Removed: []string{"the account ada"}}); err != nil || !gone {
+		t.Fatalf("CleanedUp = %v, %v", gone, err)
+	}
+	got = gen.Host{}
+	h.expect("ada", http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &got)
+	if c := got.Cleanup; c == nil || c.State != gen.HostCleanupStateDone || c.Accounts != nil || c.ReportedAt == nil || !slices.Equal(c.Removed, []string{"the account ada"}) {
+		t.Errorf("done = %+v", c)
+	}
+	d = gen.HostDeregistered{}
+	h.expect("ada", http.MethodPost, "/api/hosts/h2/deregister", "", http.StatusOK).JSON(t, &d)
+	if d.Host.Cleanup != nil || d.ManualLines == nil || len(*d.ManualLines) != 3 {
+		t.Errorf("without an agent = %+v", d)
+	}
 }

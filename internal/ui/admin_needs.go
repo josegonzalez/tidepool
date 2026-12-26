@@ -459,7 +459,7 @@ var needsNotices = map[string]string{
 	"relinked":  "The server is re-linked.",
 	"accepted":  "The host key is pinned. The gateway connects to the machine when it presents that key.",
 	"dismissed": "The host key is dismissed. The gateway keeps refusing the machine while it presents that key.",
-	"gone":      "The host is deregistered, and its name can be used again. Remove Tidepool's SSH CA from its sshd: until then a host that shows its key could be let in there, so its keys still wait for you when another host has them.",
+	"gone":      "The host is deregistered, and its name can be used again. Its agent takes Tidepool's SSH CA out of its sshd; on a host without an agent, do it yourself. Until then a host that shows its key could be let in there, so its keys still wait for you when another host has them.",
 	"retried":   "The job runs again now. Reload the page in a moment to see whether it succeeded.",
 	"started":   "The server is starting. It pushes its sync home's changes once its agent is back.",
 	"forced":    "The server is being terminated without pushing its sync home's changes.",
@@ -538,7 +538,7 @@ func (u *UI) mountNeeds(r chi.Router) {
 	if u.hosts != nil {
 		r.Post(adminNeedsPage+"/hosts/{host}/deregister", u.needsAction("gone", func(r *http.Request) error {
 			// The page is for admins only (auth.RequireAdmin).
-			_, err := u.hosts.Deregister(r.Context(), hosts.Caller{Admin: true}, chi.URLParam(r, "host"), false)
+			_, err := u.hosts.Deregister(r.Context(), hosts.Caller{Admin: true}, chi.URLParam(r, "host"), hosts.DeregisterOptions{})
 			return err
 		}))
 	}
@@ -581,6 +581,9 @@ func needsError(err error) (int, string) {
 		}
 		return http.StatusConflict, "The other machines with these keys aren't those the page showed. They are now " + strings.Join(names, ", ") +
 			". Nothing was accepted. Look at the keys again, then decide."
+	}
+	if se, ok := errors.AsType[*hosts.SharedError](err); ok {
+		return http.StatusConflict, "Nothing was changed: " + se.Error() + ". Use `tidepool hosts deregister --force` to do it all the same."
 	}
 	switch {
 	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound),

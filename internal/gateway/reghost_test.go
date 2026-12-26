@@ -436,7 +436,7 @@ func TestLosingAHostLoginCloses(t *testing.T) {
 			h.cfgMu.Unlock()
 			h.svc.ConfigReloaded()
 		}, "no longer has the login", false},
-		"the host is deregistered": {func(h *hostEnv) { _, _ = h.svc.Deregister(h.ctx, h.caller, h.host.ID, false) }, "the host is gone", false},
+		"the host is deregistered": {func(h *hostEnv) { _, _ = h.svc.Deregister(h.ctx, h.caller, h.host.ID, hosts.DeregisterOptions{}) }, "the host is gone", false},
 		"the host's address changes": {func(h *hostEnv) {
 			_, _ = h.svc.Update(h.ctx, h.caller, h.host.ID, hosts.HostChange{Address: &address})
 		}, "the host's address changed", true},
@@ -1255,7 +1255,7 @@ func TestAgentlessHostKeys(t *testing.T) {
 	certs = h.sshd.certCount()
 	h.sshd.setHostKeys(ed25519Signer(t))
 	refused("doesn't match")
-	if _, err := h.svc.Deregister(h.ctx, h.caller, r.ID, false); err != nil {
+	if _, err := h.svc.Deregister(h.ctx, h.caller, r.ID, hosts.DeregisterOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	h.register("bare", map[string]string{"env": "prod"})

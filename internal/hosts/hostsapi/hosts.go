@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -129,6 +130,10 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 			}
 		}
 	}
+	if cl := h.Cleanup; cl.State != "" {
+		out.Cleanup = &gen.HostCleanup{State: gen.HostCleanupState(cl.State), RemoveHomes: cl.RemoveHomes,
+			Removed: append([]string{}, cl.Removed...), Left: append([]string{}, cl.Left...), ReportedAt: optTime(cl.At)}
+	}
 	if h.Trust != "" {
 		trust := gen.HostCaTrust(h.Trust)
 		out.CaTrust, out.CaTrustChangedAt = &trust, optTime(h.TrustChangedAt)
@@ -181,6 +186,13 @@ func (a *api) hostsJSON(ctx context.Context, c hosts.Caller, hs ...hosts.Host) (
 	for i, h := range hs {
 		out[i] = HostJSON(h, &es[i], c.Admin)
 		if h.State != hosts.StateActive {
+			accounts, err := a.svc.AccountsLeft(ctx, h)
+			if err != nil {
+				return nil, err
+			}
+			if len(accounts) > 0 {
+				out[i].Cleanup.Accounts = &accounts
+			}
 			continue
 		}
 		out[i].Access = &gen.HostAccess{Logins: loginsJSON(ls[i].Logins), AnyLogin: ls[i].Any,
@@ -318,21 +330,42 @@ func (a *api) confirmEnforcement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deregister(w http.ResponseWriter, r *http.Request) {
-	force := false
-	if f := r.URL.Query().Get("force"); f != "" {
+	var o hosts.DeregisterOptions
+	for _, q := range []struct {
+		name string
+		to   *bool
+	}{{"force", &o.Force}, {"other_hosts", &o.OtherHosts}, {"remove_homes", &o.RemoveHomes}} {
+		v := r.URL.Query().Get(q.name)
+		if v == "" {
+			continue
+		}
 		var err error
-		if force, err = strconv.ParseBool(f); err != nil {
+		if *q.to, err = strconv.ParseBool(v); err != nil {
 			server.WriteJSON(w, http.StatusBadRequest, gen.Error{Error: gen.ErrorBody{Code: "bad_request",
-				Message: "The force is not valid: must be true or false.", Details: &map[string]any{"field": "force"}}})
+				Message: "The " + q.name + " is not valid: must be true or false.", Details: &map[string]any{"field": q.name}}})
 			return
 		}
 	}
 	a.withCaller(w, r, func(c hosts.Caller) error {
-		d, err := a.svc.Deregister(r.Context(), c, chi.URLParam(r, "id"), force)
+		d, err := a.svc.Deregister(r.Context(), c, chi.URLParam(r, "id"), o)
+		if se, ok := errors.AsType[*hosts.SharedError](err); ok {
+			msg := strings.TrimPrefix(se.Error(), "the ")
+			server.WriteError(w, http.StatusConflict, "host_shared", "The "+msg+". Nothing was changed.")
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		server.WriteJSON(w, http.StatusOK, gen.HostDeregistered{Host: HostJSON(d.Host, nil, c.Admin), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs})
+		out := gen.HostDeregistered{Host: HostJSON(d.Host, nil, c.Admin), JoinTokensRevoked: d.Tokens, AgentCertsRevoked: d.Certs}
+		if d.Mode == hosts.ModeAgentless {
+			lines := append([]string{"TrustedUserCAKeys"}, hosts.PrincipalsLines(d.ID)...)
+			out.ManualLines = &lines
+		}
+		if d.Shared != nil {
+			names := append([]string{}, d.Shared.Names...)
+			out.OtherHosts, out.MoreOtherHosts = &names, &d.Shared.More
+		}
+		server.WriteJSON(w, http.StatusOK, out)
 		return nil
 	})
 }
@@ -422,6 +455,7 @@ var hostErrors = []struct {
 }{
 	{hosts.ErrForbidden, http.StatusForbidden, "forbidden", "You may not do that to this host or token."},
 	{hosts.ErrDeregistered, http.StatusConflict, "deregistered", "The host is deregistered."},
+	{hosts.ErrRemoveHomes, http.StatusForbidden, "forbidden", "Only admins can have the homes of a host's accounts removed."},
 	{hosts.ErrEnforced, http.StatusConflict, "host_enforced", "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. Move it to a profile with direct_allowed first and wait until its own ways in are open, or use force for a host that is gone."},
 	{hosts.ErrForceConnected, http.StatusForbidden, "forbidden", "The host's agent is connected, or was within the last 90 seconds, so only an admin can force this. Have the host moved to a profile with direct_allowed instead."},
 	{hosts.ErrConfirmAdmin, http.StatusForbidden, "forbidden", "Only an admin can create a join token that confirms in advance that the gateway becomes the only way in to a host."},

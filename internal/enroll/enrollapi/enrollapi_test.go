@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +50,10 @@ type env struct {
 	srv   *server.Server
 	tls   *tls.Config
 	api   *apitest.Validator
-	logs  *logtest.Buffer
+	// gone is whether every host is deregistered, and said what an agent undid.
+	gone atomic.Bool
+	said atomic.Pointer[enroll.Cleanup]
+	logs *logtest.Buffer
 }
 
 // newEnv serves the agent listener's router over real TLS, as the
@@ -66,7 +70,13 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: rec, PKI: e.pki, Clock: e.clock, Logger: logger, Hosts: names{}})
+	e.svc = enroll.New(enroll.Options{Store: e.st, Recorder: rec, PKI: e.pki, Clock: e.clock, Logger: logger, Hosts: names{},
+		HostGone: func(_ context.Context, _ string, _ time.Time, did *enroll.Cleanup) (bool, bool, error) {
+			if did != nil {
+				e.said.Store(did)
+			}
+			return true, e.gone.Load(), nil
+		}})
 	cfg := config.Default()
 	authSvc, err := auth.New(t.Context(), auth.Options{Store: e.st, Recorder: rec, Config: func() *config.Config { return cfg },
 		Clock: e.clock, Logger: logger, HashParams: auth.HashParams{Memory: 64, Time: 1, Threads: 1}})

@@ -1262,7 +1262,7 @@ func (s steps) sweepGuest(ctx context.Context, login string) (int, error) {
 		n, err := s.endRemoved(ctx, login, mark)
 		return n, errors.Join(rerr, err)
 	}
-	if users.byName[login] != mark.uid || users.byID[mark.uid] != login {
+	if mark.dropped || users.byName[login] != mark.uid || users.byID[mark.uid] != login {
 		return 0, rerr
 	}
 	entry, err := s.passwdEntry(login)

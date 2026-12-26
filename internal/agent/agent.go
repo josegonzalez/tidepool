@@ -181,7 +181,12 @@ type Agent struct {
 	// checked is set once checkEnrolled has, and trustSaid is the last
 	// report reportTrust sent on this tunnel; enforceSaid is
 	// reportEnforcement's, and dialSSHD reaches the host's sshd.
-	checked     bool
+	checked bool
+	// leftNow is set once this process cleaned up a deregistered host.
+	leftNow bool
+	// openNext is when a deregistered host that couldn't be opened is next
+	// tried again.
+	openNext    time.Time
 	trustSaid   string
 	enforceSaid string
 	// warned is the warning about sshd's settings that was logged last.
@@ -409,12 +414,18 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.sync.stop()
 	defer end()
 	for ctx.Err() == nil {
+		if a.leave(ctx); ctx.Err() != nil {
+			break
+		}
 		a.dropOldLeftOut()
 		id, err := a.identity(ctx)
 		if err == nil {
 			err = a.session(ctx, id)
 		}
 		if err == nil || ctx.Err() != nil {
+			continue
+		}
+		if errors.Is(err, errDeparted) {
 			continue
 		}
 		if a.final(err) {
@@ -480,7 +491,11 @@ func (a *Agent) identity(ctx context.Context) (Identity, error) {
 	}
 	if a.cur != nil && !a.clock.Now().Before(a.cur.Leaf.NotAfter) {
 		// The listener checks a presented certificate in the handshake,
-		// so an expired one would fail it: join without it (§7.4.4).
+		// so an expired one would fail it: join without it (§7.4.4), unless
+		// the host is deregistered.
+		if err := a.departed(ctx, *a.cur); err != nil {
+			return Identity{}, err
+		}
 		a.log.Info("agent: the certificate expired; joining again", slog.String("not_after", a.cur.Leaf.NotAfter.Format(time.RFC3339)))
 		if err := a.forget(); !errors.Is(err, errNoIdentity) {
 			return Identity{}, err
@@ -577,6 +592,9 @@ func (a *Agent) renewIfDue(ctx context.Context, id Identity) (Identity, error) {
 		return next, nil
 	case errors.As(err, &ae) && (ae.Status == 401 || ae.Code == "not_newest"):
 		// Revoked, or replaced by a renewal this agent didn't make.
+		if derr := a.departed(ctx, id); derr != nil {
+			return Identity{}, derr
+		}
 		a.log.Warn("agent: the control server refused the certificate; joining again", slog.String("error", err.Error()))
 		if ferr := a.forget(); !errors.Is(ferr, errNoIdentity) {
 			return Identity{}, ferr
@@ -618,6 +636,9 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 		}
 		var se *tunnel.StatusError
 		if errors.As(err, &se) && se.Status == 401 {
+			if derr := a.departed(ctx, id); derr != nil {
+				return derr
+			}
 			a.log.Warn("agent: the control server refused the certificate; joining again", slog.String("error", err.Error()))
 			if ferr := a.forget(); !errors.Is(ferr, errNoIdentity) {
 				return ferr

@@ -170,6 +170,11 @@ type Options struct {
 	Revoked func(serials []string)
 	// Hosts adds the hosts Enroll enrolls. Required for Enroll.
 	Hosts HostEnroller
+	// HostGone says whether the host with the id was deregistered after a
+	// certificate was issued, and whether the homes of the accounts its
+	// agent made go too, and keeps what the agent undid there, unless did is
+	// nil. No host was when it is nil.
+	HostGone HostGone
 }
 
 // Service issues join tokens and agent certificates.
@@ -183,6 +188,8 @@ type Service struct {
 	revoked func(serials []string)
 	// hosts is Options.Hosts.
 	hosts HostEnroller
+	// hostGone is Options.HostGone.
+	hostGone HostGone
 	// joined is OnServerJoin's.
 	joined func(ctx context.Context, tx *sql.Tx, id string) error
 	// refusals count the names taken that each host token was refused
@@ -195,7 +202,7 @@ type Service struct {
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger, revoked: o.Revoked, hosts: o.Hosts}
+	s := &Service{st: o.Store, rec: o.Recorder, pki: o.PKI, clock: o.Clock, log: o.Logger, revoked: o.Revoked, hosts: o.Hosts, hostGone: o.HostGone}
 	if s.clock == nil {
 		s.clock = clock.New()
 	}

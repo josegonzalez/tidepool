@@ -103,6 +103,8 @@ type steps struct {
 	// host is set on a registered host, whose accounts, homes and sudoers
 	// are its operator's but for the ones the agent made (§7.35.3).
 	host bool
+	// departed is the id of the deregistered host whose clean-up this is.
+	departed string
 	// logins are the ones the gateway may use on a registered host.
 	logins hostLogins
 	// names is the command that has a registered host's sshd take only

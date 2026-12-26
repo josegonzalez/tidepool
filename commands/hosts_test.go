@@ -140,7 +140,8 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	testAccessCLI(t, veraFile)
 	testBreakglassCLI(t, veraFile)
 
-	if out := ok(t, "hosts", "deregister", "nas"); !strings.Contains(out, "Deregistered nas") {
+	if out := ok(t, "hosts", "deregister", "nas"); !strings.Contains(out, "Deregistered nas") ||
+		!strings.Contains(out, "Take these lines out of its settings and reload it:\n  TrustedUserCAKeys\n") {
 		t.Errorf("hosts deregister = %q", out)
 	}
 	ok(t, "hosts", "deregister", "vault", "--force", "--json")
