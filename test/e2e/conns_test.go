@@ -15,8 +15,7 @@ import (
 // Docker's default capabilities, as the Docker example provider's
 // servers have, and with SYS_PTRACE too, as root on a virtual machine
 // has. In another it runs TestPenaltiesWithSSHD.
-func stepConnections(t *testing.T, _ *suite, placed func()) {
-	placed()
+func stepConnections(t *testing.T) {
 	// In a folder of the module's, which a Docker in a virtual machine
 	// can mount, as it may not the system's temporary one.
 	dir, err := filepath.Abs(filepath.Join("..", "..", "tmp"))

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,9 +30,36 @@ import (
 // host is a registered host of the suite: a container that runs Debian's
 // sshd and nothing of Tidepool's until the test enrolls it.
 type host struct {
-	name string
-	url  string
-	runs int
+	// name is the container's, and as the name the host enrolls under.
+	name, as string
+	url      string
+	runs     int
+}
+
+// startHost starts a host's container, which gets the CA of the server's
+// agent listener, and makes a profile and a join token for it.
+func startHost(t *testing.T, s *suite, as, profile string) (*host, string) {
+	t.Helper()
+	h := &host{name: fmt.Sprintf("tidepool-%s-%d", as, os.Getpid()), as: as}
+	// Docker lets every user bind every port, which a host doesn't.
+	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := exec.Command("docker", "exec", h.name, "sh", "-c", "tail -n +1 /tmp/agent.*.log /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*").CombinedOutput()
+			t.Logf("the host:\n%s", out)
+		}
+		_ = exec.Command("docker", "container", "rm", "--force", "--volumes", h.name).Run()
+	})
+	h.sh(t, `useradd --create-home ada; ssh-keygen -A; cp /etc/ssh/sshd_config /tmp/sshd_config`)
+
+	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": profile,
+		"spec": map[string]any{"login_mode": "both", "sudo": true}}, http.StatusCreated, nil)
+	var tok gen.HostJoinToken
+	s.api.do(t, http.MethodPost, "/api/host-join-tokens", map[string]string{"profile": profile}, http.StatusCreated, &tok)
+	h.url = tok.AgentUrl
+	h.write(t, "/tmp/ca.pem", tok.Ca)
+	h.sh(t, "chmod 644 /tmp/ca.pem")
+	return h, tok.Token
 }
 
 // sh runs a shell script on the host as root and returns its output.
@@ -60,7 +88,7 @@ func (h *host) agent(t *testing.T, token, want string) {
 	log := fmt.Sprintf("/tmp/agent.%d.log", h.runs)
 	h.write(t, "/tmp/token", token)
 	run(t, "docker", "exec", "--detach", h.name, "sh", "-ec",
-		`echo $$ > /tmp/agent.pid; exec tidepool agent enroll --agent-url "$0" --ca-file /tmp/ca.pem --token-file - --name e2e-host < /tmp/token > "$1" 2>&1`, h.url, log)
+		`echo $$ > /tmp/agent.pid; exec tidepool agent enroll --agent-url "$0" --ca-file /tmp/ca.pem --token-file - --name "$1" < /tmp/token > "$2" 2>&1`, h.url, h.as, log)
 	eventually(t, 30*time.Second, "the agent logging "+want, func() (bool, string) {
 		out, _ := exec.Command("docker", "exec", h.name, "cat", log).CombinedOutput()
 		return strings.Contains(string(out), want), "its log is\n" + string(out)
@@ -83,35 +111,20 @@ func (h *host) trusts(t *testing.T) string {
 // the pid file that follows.
 const startSSHD = `while ssh-keyscan 127.0.0.1 2> /dev/null | grep -q .; do sleep 0.1; done; /usr/sbin/sshd -o PidFile=`
 
+// login logs in to ada's account on the host, from the host, with the key
+// that certificate leaves there.
+const login = `ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i /tmp/login ada@127.0.0.1 id -un`
+
 // stepHost enrolls a host, whose own sshd then takes the certificates of
-// the SSH CA, and checks against that sshd what the agent does with
-// settings it mustn't change, or that turn out not to work.
+// the SSH CA, and connects to its accounts.
 func stepHost(t *testing.T, s *suite, placed func()) {
 	// The host has no volumes.
 	placed()
-	h := &host{name: fmt.Sprintf("tidepool-e2e-host-%d", os.Getpid())}
-	// Docker lets every user bind every port, which a host doesn't.
-	run(t, "docker", "run", "--detach", "--name", h.name, "--publish", "22", "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--entrypoint", "/usr/bin/tini", image, "--", "sleep", "infinity")
-	t.Cleanup(func() {
-		if t.Failed() {
-			out, _ := exec.Command("docker", "exec", h.name, "sh", "-c", "tail -n +1 /tmp/agent.*.log /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*").CombinedOutput()
-			t.Logf("the host:\n%s", out)
-		}
-		_ = exec.Command("docker", "container", "rm", "--force", "--volumes", h.name).Run()
-	})
-	h.sh(t, `useradd --create-home ada; ssh-keygen -A; cp /etc/ssh/sshd_config /tmp/sshd_config`)
-
-	s.api.do(t, http.MethodPost, "/api/admin/host-profiles", map[string]any{"name": "e2e-hosts",
-		"spec": map[string]any{"login_mode": "both", "sudo": true}}, http.StatusCreated, nil)
-	var tok gen.HostJoinToken
-	s.api.do(t, http.MethodPost, "/api/host-join-tokens", map[string]string{"profile": "e2e-hosts"}, http.StatusCreated, &tok)
-	h.url = tok.AgentUrl
-	h.write(t, "/tmp/ca.pem", tok.Ca)
-	h.sh(t, "chmod 644 /tmp/ca.pem")
+	h, token := startHost(t, s, "e2e-host", "e2e-hosts")
 
 	// A run without root fails before it uses the token.
 	cmd := exec.Command("docker", "exec", "--user", "nobody", h.name, "sh", "-c",
-		`printf %s "$0" | tidepool agent enroll --agent-url "$1" --ca-file /tmp/ca.pem --state-dir /tmp/nobody --token-file -`, tok.Token, h.url)
+		`printf %s "$0" | tidepool agent enroll --agent-url "$1" --ca-file /tmp/ca.pem --state-dir /tmp/nobody --token-file -`, token, h.url)
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs root") {
 		t.Fatalf("enrolling as nobody = %v\n%s", err, out)
 	}
@@ -120,7 +133,7 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	// place and doesn't call the host trusted.
 	h.bystanders(t)
 	others := h.others(t)
-	h.agent(t, tok.Token, "didn't see an sshd running")
+	h.agent(t, token, "didn't see an sshd running")
 	h.trust(t, s, gen.HostCaTrustFailed, "didn't see an sshd running")
 	if got := h.trusts(t); got != agent.SSHCAFile {
 		t.Fatalf("sshd trusts %q, want %s", got, agent.SSHCAFile)
@@ -134,7 +147,6 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	// sshd took the setting: it lets in a certificate of the SSH CA, and no
 	// key without one.
 	h.certificate(t, s, "ada")
-	login := `ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i /tmp/login ada@127.0.0.1 id -un`
 	if got := h.sh(t, login); got != "ada" {
 		t.Errorf("logged in as %q, want ada", got)
 	}
@@ -157,7 +169,13 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
-	if len(hosts.Items) != 2 || hosts.Items[0].Name != "e2e-host" || hosts.Items[0].AgentLastSeenAt == nil {
+	var mine []gen.Host
+	for _, x := range hosts.Items {
+		if x.Name == "e2e-host" || x.Name == "e2e-mapped" {
+			mine = append(mine, x)
+		}
+	}
+	if len(mine) != 2 || mine[0].Name != "e2e-host" || mine[0].AgentLastSeenAt == nil {
 		t.Fatalf("hosts = %+v", hosts.Items)
 	}
 
@@ -172,19 +190,29 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 	eventually(t, 10*time.Second, "the report", func() (bool, string) {
 		_, b := s.api.raw(t, http.MethodGet, "/api/admin/audit?action=host.trust_failed", nil)
-		return strings.Contains(string(b), "corp.pub"), string(b)
+		var page gen.AuditEventPage
+		if err := json.Unmarshal(b, &page); err != nil {
+			return false, err.Error()
+		}
+		for _, e := range page.Items {
+			if d, _ := json.Marshal(e); e.Target != nil && e.Target.Id != nil && *e.Target.Id == mine[0].Id && strings.Contains(string(d), "corp.pub") {
+				return true, ""
+			}
+		}
+		return false, string(b)
 	})
+	h.leftOthers(t, others)
+}
 
-	for _, c := range []struct {
-		name string
-		// setup is run on a host without Tidepool's settings.
-		setup string
-		// want is in the log, and trusts is the file sshd uses after.
-		want, trusts string
-		// kept says the folder of settings is as it was, but for the
-		// CA's keys.
-		kept bool
-	}{
+// stepHostRefused has the agent of a host start with settings of sshd's
+// that it mustn't change, or where its own doesn't work. An agent may
+// open 5 tunnels at once and one more each 10 seconds (§7.6.2), so the
+// cases of settings are split over two hosts, each starting its agent
+// that often.
+func stepHostRefused(t *testing.T, s *suite, placed func()) {
+	placed()
+	h, others := enrollHost(t, s, "e2e-refused")
+	h.settings(t, []settingsCase{
 		{"a CA in a nested include", `mkdir -p /usr/local/etc/ssh; echo 'Include /usr/local/etc/ssh/b' > /etc/ssh/a; echo 'TrustedUserCAKeys=/etc/ssh/corp.pub' > /usr/local/etc/ssh/b
 			printf 'Include a\nInclude /etc/ssh/sshd_config.d/*.conf\n' > /etc/ssh/sshd_config`, "/etc/ssh/corp.pub", "/etc/ssh/corp.pub", true},
 		{"a CA in a Match block", `cat /tmp/sshd_config > /etc/ssh/sshd_config; printf 'Match LocalPort 2222\n  TrustedUserCAKeys "/etc/ssh/corp two.pub"\n' >> /etc/ssh/sshd_config`,
@@ -192,6 +220,16 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		{"a symlink without the include", `echo 'Port 22' > /etc/ssh/real; ln -sf /etc/ssh/real /etc/ssh/sshd_config`, "is a symbolic link", "none", true},
 		{"a setting that sshd doesn't use", `printf 'TrustedUserCAKeys none\nInclude /etc/ssh/sshd_config.d/*.conf\n' > /etc/ssh/sshd_config`,
 			"sshd doesn't use the setting", "none", true},
+	})
+	h.leftOthers(t, others)
+}
+
+// stepHostReloads has the agent of a host change sshd's settings and
+// reload it, or tell why it doesn't.
+func stepHostReloads(t *testing.T, s *suite, placed func()) {
+	placed()
+	h, others := enrollHost(t, s, "e2e-reloads")
+	h.settings(t, []settingsCase{
 		// This sshd and the next ones have a pid file of their own. Without
 		// PAM sshd lets nobody into ada's account, which has no password.
 		{"no include", `printf 'Port 22\nUsePAM yes\n' > /etc/ssh/sshd_config; kill $(pgrep -f '^sshd: /usr/sbin/sshd -o PidFile=none'); ` + startSSHD + `/run/own.pid`,
@@ -199,26 +237,10 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 		{"a change cut short", `cat /tmp/sshd_config > /etc/ssh/sshd_config; printf 'Bogus yes\n' > ` + agent.SSHDDropIn + `
 			printf '{"path":"%s","existed":false,"old":null,"mode":420,"new":"%s"}' ` + agent.SSHDDropIn + ` "$(printf 'Bogus yes\n' | base64)" > /var/lib/tidepool-agent/sshd-edit.json`,
 			"sshd trusts the SSH CA", agent.SSHCAFile, false},
-	} {
-		h.sh(t, "rm -f "+agent.SSHDDropIn+" "+agent.SSHCAFile+" /etc/ssh/sshd_config; "+c.setup)
-		sum := "find /etc/ssh ! -type d ! -path " + agent.SSHCAFile + " -exec ls -l {} + -exec sha256sum {} +"
-		before := h.sh(t, sum)
-		h.agent(t, "", c.want)
-		if got := h.trusts(t); got != c.trusts {
-			t.Errorf("%s: sshd trusts %q, want %q", c.name, got, c.trusts)
-		}
-		if after := h.sh(t, sum); c.kept && after != before {
-			t.Errorf("%s: the settings changed from\n%s\nto\n%s", c.name, before, after)
-		}
-		h.sh(t, "test ! -e /var/lib/tidepool-agent/sshd-edit.json")
-		if c.trusts == agent.SSHCAFile {
-			if got := h.sh(t, login); got != "ada" {
-				t.Errorf("%s: logged in as %q, want ada", c.name, got)
-			}
-		}
-	}
+	})
 	// A running sshd whose host keys are gone couldn't start again, so it
 	// isn't reloaded, and the host gets neither keys nor settings.
+	h.stop(t)
 	h.sh(t, `cp /etc/ssh/sshd_config /tmp/ours; mkdir /tmp/keys; mv /etc/ssh/ssh_host_* /tmp/keys/; rm -f `+agent.SSHDDropIn+`
 		cat /tmp/sshd_config > /etc/ssh/sshd_config`)
 	h.agent(t, "", "couldn't start again with its settings and host keys")
@@ -241,21 +263,81 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	if got := h.sh(t, sockets); got != held {
 		t.Errorf("sshd's sockets were %s and are %s", held, got)
 	}
+	h.leftOthers(t, others)
+}
+
+// enrollHost starts a host with bystanders and an sshd, enrolls it, so
+// that sshd trusts the SSH CA, and returns what its bystanders are.
+func enrollHost(t *testing.T, s *suite, as string) (*host, string) {
+	t.Helper()
+	h, token := startHost(t, s, as, as)
+	h.bystanders(t)
+	others := h.others(t)
+	h.sh(t, startSSHD+"none")
+	h.agent(t, token, "sshd trusts the SSH CA ("+agent.SSHDDropIn+"); reloaded sshd")
+	h.certificate(t, s, "ada")
+	return h, others
+}
+
+// settingsCase is sshd settings that an enrolled host's agent starts with.
+type settingsCase struct {
+	name string
+	// setup is run on a host without Tidepool's settings.
+	setup string
+	// want is in the log, and trusts is the file sshd uses after.
+	want, trusts string
+	// kept says the folder of settings is as it was, but for the
+	// CA's keys.
+	kept bool
+}
+
+// settings starts the host's agent with each case's settings.
+func (h *host) settings(t *testing.T, cases []settingsCase) {
+	t.Helper()
+	for _, c := range cases {
+		// The last agent's next plan would change the settings meanwhile.
+		h.stop(t)
+		h.sh(t, "rm -f "+agent.SSHDDropIn+" "+agent.SSHCAFile+" /etc/ssh/sshd_config; "+c.setup)
+		sum := "find /etc/ssh ! -type d ! -path " + agent.SSHCAFile + " -exec ls -l {} + -exec sha256sum {} +"
+		before := h.sh(t, sum)
+		h.agent(t, "", c.want)
+		if got := h.trusts(t); got != c.trusts {
+			t.Errorf("%s: sshd trusts %q, want %q", c.name, got, c.trusts)
+		}
+		if after := h.sh(t, sum); c.kept && after != before {
+			t.Errorf("%s: the settings changed from\n%s\nto\n%s", c.name, before, after)
+		}
+		h.sh(t, "test ! -e /var/lib/tidepool-agent/sshd-edit.json")
+		if c.trusts == agent.SSHCAFile {
+			if got := h.sh(t, login); got != "ada" {
+				t.Errorf("%s: logged in as %q, want ada", c.name, got)
+			}
+		}
+	}
+}
+
+// leftOthers checks that the host's bystanders are still as they were.
+func (h *host) leftOthers(t *testing.T, others string) {
+	t.Helper()
 	if got := h.others(t); got != others {
 		t.Errorf("the other processes were\n%s\nand are\n%s", others, got)
 	}
 }
 
-// keys waits until the API says want of the host keys of e2e-host.
+// keys waits until the API says want of the host's keys.
 func (h *host) keys(t *testing.T, s *suite, want gen.HostHostKeyState) {
 	t.Helper()
 	eventually(t, 10*time.Second, "the host's keys being "+string(want), func() (bool, string) {
 		_, b := s.api.raw(t, http.MethodGet, "/api/hosts", nil)
 		var hosts gen.HostList
-		if err := json.Unmarshal(b, &hosts); err != nil || len(hosts.Items) == 0 {
+		if err := json.Unmarshal(b, &hosts); err != nil {
+			return false, err.Error()
+		}
+		i := slices.IndexFunc(hosts.Items, func(x gen.Host) bool { return x.Name == h.as })
+		if i < 0 {
 			return false, string(b)
 		}
-		got := hosts.Items[0].HostKeyState
+		got := hosts.Items[i].HostKeyState
 		return got != nil && *got == want, string(b)
 	})
 }
@@ -267,10 +349,14 @@ func (h *host) trust(t *testing.T, s *suite, want gen.HostCaTrust, why string) {
 	eventually(t, 10*time.Second, "the host's trust being "+string(want), func() (bool, string) {
 		_, b := s.api.raw(t, http.MethodGet, "/api/hosts", nil)
 		var hosts gen.HostList
-		if err := json.Unmarshal(b, &hosts); err != nil || len(hosts.Items) == 0 {
+		if err := json.Unmarshal(b, &hosts); err != nil {
+			return false, err.Error()
+		}
+		i := slices.IndexFunc(hosts.Items, func(x gen.Host) bool { return x.Name == h.as })
+		if i < 0 {
 			return false, string(b)
 		}
-		got, said := hosts.Items[0], ""
+		got, said := hosts.Items[i], ""
 		if got.CaTrustError != nil {
 			said = *got.CaTrustError
 		}

@@ -153,7 +153,12 @@ EOF
 # with_go_args has a go that prints how it is called to test, and fails.
 with_go_args() {
   mkdir -p "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/sh\necho "go $*"\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/go"
+  cat >"$BATS_TEST_TMPDIR/bin/go" <<'EOF'
+#!/bin/sh
+if [ "$1" = env ]; then printf '%s\n' "$GOFLAGS"; exit; fi
+echo "go $*"
+exit 1
+EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/go"
   PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
@@ -162,8 +167,12 @@ with_go_args() {
   with_go_args
   GOMAXPROCS=2 run_coverage
   [[ "$output" == "go test "* && "$output" != *" -p "* ]]
-  GOFLAGS="-mod=mod -p=2" run_coverage
-  [[ "$output" == "go test "* && "$output" != *" -p "* ]]
+  for flags in "-mod=mod -p=2" "--p=2" $'-mod=mod\t-p=2'; do
+    GOFLAGS="$flags" run_coverage
+    [[ "$output" == "go test "* && "$output" != *" -p "* ]]
+  done
+  GOFLAGS="-mod=mod -pgo=off" run_coverage
+  [[ "$output" == *" -p "* ]]
 }
 
 @test "half as many packages again as cores run at once by default" {
@@ -171,7 +180,7 @@ with_go_args() {
     skip "the container has a CPU limit"
   fi
   with_go_args
-  cores="$(getconf _NPROCESSORS_ONLN)"
+  cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
   run_coverage
   [[ "$output" == *" -p $((cores + (cores + 1) / 2)) "* ]]
 }

@@ -11,7 +11,7 @@
 # Environment:
 #   COVERAGE_THRESHOLD  minimum total coverage in percent (default 95.0)
 #   COVERAGE_PROFILE    where to write the profile (default coverage.out)
-#   GOMAXPROCS, or -p in GOFLAGS
+#   GOMAXPROCS, or -p in GOFLAGS (also one set with go env -w)
 #                       how many packages run at once at most (default half
 #                       as many again as the cores)
 set -euo pipefail
@@ -45,8 +45,10 @@ export TIDEPOOL_STORETEST_TEMPLATES="$templates"
 # limit the caller set, or the container's on its CPU time, wins.
 parallel=()
 limit="$(cut -d' ' -f1 /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
-if [[ -z "${GOMAXPROCS:-}" && " ${GOFLAGS:-}" != *" -p="* && ! "$limit" =~ ^[0-9]+$ ]]; then
-  procs="$(getconf _NPROCESSORS_ONLN)"
+flags="$(go env GOFLAGS)"
+if [[ -z "${GOMAXPROCS:-}" && ! "$flags" =~ (^|[[:space:]])--?p= && ! "$limit" =~ ^[0-9]+$ ]]; then
+  # nproc counts the cores of the CPU set this runs in; macOS has none.
+  procs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
   parallel=(-p "$((procs + (procs + 1) / 2))")
 fi
 
