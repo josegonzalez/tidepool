@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -102,13 +103,14 @@ func TestThroughTunnel(t *testing.T) {
 	e := newEnv(t)
 	v := e.running("brave-otter")
 	p := e.add(v, previews.AddRequest{Port: e.appPort, Access: previews.AccessPublic})
-	// A port nothing listens on: one this test held and closed.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	// A port nothing listens on, and that nothing else can take: this
+	// machine's end of a connection to the app.
+	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(e.appPort)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed := e.add(v, previews.AddRequest{Port: l.Addr().(*net.TCPAddr).Port, Access: previews.AccessPublic})
-	_ = l.Close()
+	defer func() { _ = conn.Close() }()
+	closed := e.add(v, previews.AddRequest{Port: conn.LocalAddr().(*net.TCPAddr).Port, Access: previews.AccessPublic})
 	hub := agentTunnel(t, v.ID)
 	e.mu.Lock()
 	e.hub = hub
@@ -170,7 +172,7 @@ func TestThroughTunnel(t *testing.T) {
 	// Each WebSocket gives its place back when it closes: more of them
 	// than a server has places open one after another.
 	for i := range previews.MaxConns + 4 {
-		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.site.URL, "http")+"/ws", &websocket.DialOptions{Host: host(p)})
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.site.URL, "http")+"/ws", &websocket.DialOptions{Host: host(p), HTTPClient: e.site.Client()})
 		if err != nil {
 			t.Fatalf("WebSocket %d: %v", i, err)
 		}
@@ -184,6 +186,40 @@ func TestThroughTunnel(t *testing.T) {
 	}
 	if resp, body := e.do(http.MethodGet, host(p), "/after"); resp.StatusCode != http.StatusOK || body != "app:/after" {
 		t.Errorf("after the WebSockets = %d %q", resp.StatusCode, body)
+	}
+}
+
+// An app that answers while the request's body still arrives gets all of
+// it, and its answer comes at once.
+func TestAnswerBeforeTheBodyEnds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	p := e.add(e.running("brave-otter"), previews.AddRequest{Port: e.appPort, Access: previews.AccessPublic})
+	e.serve(func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Error(err)
+		}
+		if _, err := io.CopyN(w, r.Body, 5); err != nil {
+			t.Error(err)
+		}
+		_ = http.NewResponseController(w).Flush()
+		if _, err := io.Copy(w, r.Body); err != nil {
+			t.Errorf("the app reading the rest: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	body, send := io.Pipe()
+	// The client waits for its body to end, even once it gave up.
+	defer context.AfterFunc(ctx, func() { _ = send.CloseWithError(ctx.Err()) })()
+	go func() { _, _ = io.WriteString(send, "first") }()
+	resp := e.open(ctx, http.MethodPost, host(p), "/", body)
+	go func() {
+		_, _ = io.WriteString(send, " and the rest")
+		_ = send.Close()
+	}()
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "first and the rest" {
+		t.Errorf("the answer = %q, %v", got, err)
 	}
 }
 
