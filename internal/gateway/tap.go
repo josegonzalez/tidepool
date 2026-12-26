@@ -461,15 +461,42 @@ func (t *tapped) request(fromUser bool) func(req *ssh.Request) bool {
 	}
 }
 
-// targetEnded notes that the server's side ended, its command or its
-// channel, unless the user's side or the connection was closed before,
-// which ends the server's too.
-func (t *tapped) targetEnded() {
-	if ct, ok := t.tap.(connTap); ok && ct.ss.c.closedBy.Load() != 0 {
-		return
+// connOpen reports whether nobody closed the user's connection yet.
+func (t *tapped) connOpen() bool {
+	ct, ok := t.tap.(connTap)
+	return !ok || ct.ss.c.closedBy.Load() == 0
+}
+
+// inputEnded reports whether the end of the user's input was passed on.
+func (t *tapped) inputEnded() bool {
+	t.upMu.Lock()
+	defer t.upMu.Unlock()
+	return t.upEOF
+}
+
+// endOutput passes the end of the server's output on, once. It reports
+// whether that was sent, and whether this call did it.
+func (t *tapped) endOutput() (sent, now bool) {
+	t.eofMu.Lock()
+	defer t.eofMu.Unlock()
+	if t.eof {
+		return false, false
 	}
-	if !t.userGone.Load() {
+	t.eof = true
+	return t.down.CloseWrite() == nil, true
+}
+
+// targetEnded notes that the server's side ended, its command or its
+// channel, and whether the first thing the user was sent of it was sent. A
+// user who closes their channel ends the server's side too, by the end of
+// their input, which arrives like that of one who only has no more to
+// type; but their channel takes nothing more from then on, so what can't
+// be sent says that they closed it first.
+func (t *tapped) targetEnded(sent bool) {
+	if sent {
 		t.targetFirst.Store(true)
+	} else {
+		t.userGone.Store(true)
 	}
 }
 
