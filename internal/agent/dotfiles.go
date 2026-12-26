@@ -582,9 +582,10 @@ const hiddenAtCut = minCredentialPart - 1
 // its mark, the first hiddenAtCut bytes are masked. An end of a value that
 // is longer is masked whole, there and at the start of any text.
 //
-// A value that is login, "" for none, stays in the path of the account's
-// home, which everybody who sees the text knows: a mask there would only
-// tell them that a secret is the login.
+// A value that is login, "" for none, with or without the line break its
+// file ends with, stays in the path of the account's home, which everybody
+// who sees the text knows: a mask there would only tell them that a secret
+// is the login.
 func maskText(text string, values []string, cut bool, login string) string {
 	if text == "" || len(values) == 0 {
 		return text
@@ -597,7 +598,7 @@ func maskText(text string, values []string, cut bool, login string) string {
 			if j < 0 {
 				break
 			}
-			if v != login || !inHomePath(text, i+j, i+j+len(v)) {
+			if strings.TrimRight(v, " \t\r\n") != login || !inHomePath(text, i+j, i+j+len(login)) {
 				spans = append(spans, span{i + j, i + j + len(v)})
 			}
 			i += j + 1

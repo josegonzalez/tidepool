@@ -642,6 +642,10 @@ func TestLoginAsCredential(t *testing.T) {
 		"/home/vera2 and /homes/vera":            "/home/***2 and /homes/***",
 		"password=vera at /home/vera":            "password=*** at /home/vera",
 		"/home/hunter2":                          "/home/***",
+		// The credential's file ends with a line break, which stays too.
+		"/home/vera\nnext line":        "/home/vera\nnext line",
+		"/home/vera\n/home/vera\nvera": "/home/vera\n/home/vera\n***",
+		"/home/vera\nvera\nnext line":  "/home/vera\n***next line",
 	} {
 		for _, m := range []masker{b.masker(vera, nil).withCredentials(), b.knownMasker(vera, nil).withCredentials()} {
 			if got := m.own(in); got != want {
