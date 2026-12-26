@@ -113,7 +113,7 @@ tidepool access approve <request>
 tidepool access deny <request> --reason "use the runbook"
 ```
 
-`access approve` shows the request first, then asks you to confirm it, and approves it for the hosts it showed. Go by that text rather than by what someone told you about the request. In a script, `--yes` approves without asking. If the hosts change before the approval arrives, nothing is approved: you see the request again and are asked again, and with `--yes` the command fails.
+`access approve` shows the request first, then asks you to confirm it, and approves it for the hosts it showed that you may approve for and that the request still covers. Go by that text rather than by what someone told you about the request. In a script, `--yes` approves without asking. If the hosts change before the approval arrives, nothing is approved: you see the request again and are asked again, and with `--yes` the command fails.
 
 `tidepool access cancel <request>` withdraws one of your own. The API token must be one they made themselves, with the scope `vm_control`, or `admin` to approve as an admin.
 

@@ -70,14 +70,18 @@ func (c *AccessApproveCommand) approve(id string) error {
 			show = c.Ui.Error
 		}
 		show(requestText(r))
+		// It is for the hosts they are shown, may approve for and that the
+		// request still covers.
+		r.HiddenHosts = 0
+		r.Hosts = slices.DeleteFunc(r.Hosts, func(h gen.AccessRequestHost) bool { return h.Lapsed != nil || !h.CanDecide })
 		switch {
 		case !r.CanDecide:
 			return command.NewUserError("you can't approve this request: it is your own, it is no longer pending, or you may not decide on its hosts", "")
+		case len(r.Hosts) == 0:
+			return command.NewUserError("nothing was approved: the request covers none of the hosts you may approve for now", "")
 		case c.yes && again:
 			return command.NewUserError("the request's hosts changed, so nothing was approved", "Look at it again as it is above, and approve it again if it's right.")
 		case !c.yes:
-			// It isn't for the hosts they aren't shown.
-			r.HiddenHosts = 0
 			yes, err := c.Confirm(printable(fmt.Sprintf("Approve %s on %s for %s, for %s?", accessLogin(r.Login, r.Sudo), requestHosts(r), r.Username, requestDuration(r))))
 			if _, ok := errors.AsType[*command.UserError](err); ok {
 				return command.NewUsageError("there is no terminal to ask on. Give --yes to approve what is shown")

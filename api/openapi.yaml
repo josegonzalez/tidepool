@@ -15713,7 +15713,7 @@ components:
     AccessRequestHost:
       type: object
       additionalProperties: false
-      required: [id, name, profile_name, labels, approvals, approvals_required]
+      required: [id, name, profile_name, labels, approvals, approvals_required, can_decide]
       properties:
         id:
           type: string
@@ -15731,6 +15731,9 @@ components:
         lapsed:
           type: string
           description: Why the user can't have the login there any more; absent when they can. Such a host isn't covered.
+        can_decide:
+          type: boolean
+          description: Whether the caller may approve or deny the request for this host now. An admin is also shown hosts that only others may decide on.
     AccessRequestDecision:
       type: object
       additionalProperties: false

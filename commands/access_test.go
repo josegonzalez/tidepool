@@ -166,6 +166,9 @@ func TestAccessApproveAsks(t *testing.T) {
 		"changed, then no":  {"y\nn\n", nil, 1, 1, []string{`{"host_ids":["h1"]}`}, "nothing was approved"},
 		"changed, with yes": {"", []string{"--yes"}, 1, 1, []string{`{"host_ids":["h1"]}`}, "Host:      web-2"},
 		"json":              {"", []string{"--yes", "--json"}, 0, 0, []string{`{"host_ids":["h1"]}`}, "Host:      web-1"},
+		"none left":         {"y\n", nil, 0, 1, nil, "covers none of the hosts you may approve for"},
+		"theirs only":       {"n\n", nil, 0, 1, nil, "Approve root on web-1 for ivy"},
+		"others' shown":     {"n\n", nil, 0, 1, nil, "0 of 0 approvals; not yours to approve for"},
 		"not theirs":        {"y\n", nil, -1, 1, nil, "you can't approve this request"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -184,8 +187,13 @@ func TestAccessApproveAsks(t *testing.T) {
 						return
 					}
 				}
+				gone := "the host is gone"
+				hosts := []gen.AccessRequestHost{{Id: "h" + id, Name: "web-" + id, CanDecide: true}, {Id: "h8", Name: "other"}, {Id: "h9", Name: "old", CanDecide: true, Lapsed: &gone}}
+				if name == "none left" {
+					hosts = append(hosts[1:], gen.AccessRequestHost{Id: "h1", Name: "web-1", CanDecide: true, Lapsed: &gone})
+				}
 				_ = json.NewEncoder(w).Encode(gen.AccessRequest{Id: "r1", Username: "ivy", Login: "root", State: gen.AccessRequestStatePending, CanDecide: tc.changes >= 0,
-					Hosts: []gen.AccessRequestHost{{Id: "h" + id, Name: "web-" + id}}, Decisions: []gen.AccessRequestDecision{}})
+					Hosts: hosts, Decisions: []gen.AccessRequestDecision{}})
 			}))
 			defer srv.Close()
 			ui := cli.NewMockUi()

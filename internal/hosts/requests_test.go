@@ -622,3 +622,37 @@ func TestRequestReaders(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestDecidableHosts checks that an admin, who is shown all hosts of a
+// request, is told which of them only others may approve for.
+func TestDecidableHosts(t *testing.T) {
+	t.Parallel()
+	e := newRequestEnv(t)
+	ctx := context.Background()
+	e.jitHosts("web", "", "h1")
+	e.jitHosts("db", `,"approvers":["label_approvers"]`, "h2")
+	r := e.ask(NewRequest{Labels: map[string]string{"env": "prod"}, Login: "deploy"})
+	check := func(when, who, want string) {
+		t.Helper()
+		got, err := e.svc.AccessRequest(ctx, e.users[who], r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var may []string
+		for _, h := range got.Hosts {
+			if h.CanDecide {
+				may = append(may, h.Host.ID)
+			}
+		}
+		if s := strings.Join(may, " "); len(got.Hosts) != 2 || s != want {
+			t.Errorf("%s, %s may decide on %q of %d hosts, want %q", when, who, s, len(got.Hosts), want)
+		}
+	}
+	check("pending", "u1", "h1")
+	check("pending", "ann", "h1 h2")
+	check("pending", "bob", "")
+	if _, err := e.decide("ann", r.ID, DecisionDeny); err != nil {
+		t.Fatal(err)
+	}
+	check("denied", "u1", "")
+}

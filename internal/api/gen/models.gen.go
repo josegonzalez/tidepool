@@ -3532,9 +3532,12 @@ type AccessRequestDecisionDecision string
 // AccessRequestHost defines model for AccessRequestHost.
 type AccessRequestHost struct {
 	// Approvals How many approvers who may still approve for it have done so.
-	Approvals         int    `json:"approvals"`
-	ApprovalsRequired int    `json:"approvals_required"`
-	Id                string `json:"id"`
+	Approvals         int `json:"approvals"`
+	ApprovalsRequired int `json:"approvals_required"`
+
+	// CanDecide Whether the caller may approve or deny the request for this host now. An admin is also shown hosts that only others may decide on.
+	CanDecide bool   `json:"can_decide"`
+	Id        string `json:"id"`
 
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels HostLabels `json:"labels"`

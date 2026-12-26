@@ -113,6 +113,9 @@ func requestText(r gen.AccessRequest) string {
 		if h.Lapsed != nil {
 			out += "; not covered, as " + *h.Lapsed
 		}
+		if r.CanDecide && !h.CanDecide {
+			out += "; not yours to approve for"
+		}
 	}
 	if r.HiddenHosts > 0 {
 		out += fmt.Sprintf("\nHosts:     %d more that you aren't shown", r.HiddenHosts)

@@ -127,6 +127,9 @@ type RequestHost struct {
 	// Needs is how many approvers its profile requires, and Has how many
 	// approved who may still.
 	Needs, Has int
+	// CanDecide is set when the reader may approve or deny the request
+	// for this host now.
+	CanDecide bool
 }
 
 // Decision is what an approver said.
@@ -552,6 +555,9 @@ func (s *Service) view(ctx context.Context, q querier, c Caller, r Request, rd r
 		r.State, r.DecidedAt = RequestExpired, r.ExpiresAt
 	}
 	r.CanDecide = r.State == RequestPending && len(may) > 0
+	for i, h := range r.Hosts {
+		r.Hosts[i].CanDecide = r.CanDecide && may[h.Host.ID]
+	}
 	if c.Admin {
 		return r, true, nil
 	}
