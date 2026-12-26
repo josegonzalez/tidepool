@@ -143,7 +143,7 @@
       <section class="card side-card" aria-labelledby="details-heading">
         <h2 id="details-heading" class="caption">Details</h2>
         <dl class="details">
-          <dt class="muted">Profile</dt><dd>{{.Profile}}</dd>
+          <dt class="muted">Profile</dt><dd class="host-name">{{if .ProfileHref}}<a href="{{.ProfileHref}}">{{.Profile}}</a>{{else}}{{.Profile}}{{end}}</dd>
           <dt class="muted">Mode</dt><dd>{{.Mode}}</dd>
           {{- with .Address}}
           <dt class="muted">Address</dt><dd class="wrap">{{.}}</dd>

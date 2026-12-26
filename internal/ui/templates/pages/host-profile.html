@@ -1,0 +1,138 @@
+{{/* The host profile editor (PRD §7.35.2, §14.9): one card of rows, as the
+     template editor has. Every field shows the value in effect; one the
+     version doesn't set inherits from the host defaults and is marked ↺.
+     pages/templates.js counts the changes, resets fields to inherit, warns
+     before leaving and lists the changes in the publish dialog. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/templates.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/templates.js"}}" defer></script>
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{- with .Page}}
+<div class="admin-layout">
+{{template "admin-sidebar" .}}
+<div class="admin-main">
+<form id="editor" class="tpl-editor" method="post" action="{{.Action}}" autocomplete="off"{{if .Broken}} data-broken{{end}} x-data="templateEditor" @input="changed" @change="changed" @submit="submitting">
+  <section class="tpl-head">
+    {{- if .New}}
+    <h1>New host profile</h1>
+    {{- else}}
+    <h1>Host profile: {{.PublishedName}}</h1>
+    <span class="chip">v{{.Version}} published</span>
+    <span class="muted">{{.HostCount}}</span>
+    {{- end}}
+    <span class="muted tpl-changes" x-show="hasChanges" x-text="changesLabel" x-cloak></span>
+    <span class="grow"></span>
+    {{- if .New}}
+    <button class="btn btn-primary" type="submit">Create host profile</button>
+    {{- else}}
+    <button class="btn btn-primary" type="submit" @click.prevent="openPublish">Publish v{{.NextVersion}}</button>
+    {{- end}}
+  </section>
+  <noscript><p class="notice notice-warn">This page needs JavaScript to {{if .New}}create{{else}}publish{{end}} a host profile.</p></noscript>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
+  {{- with .Error}}
+  <p id="editor-error" class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Conflict}}
+  <p class="notice notice-warn"><a href="{{.Action}}">Open the current version</a> to see what changed; your changes here are lost when you leave, so copy what you need first.</p>
+  {{- end}}
+  {{- with .Problems}}
+  <section class="card tpl-problems" aria-labelledby="problems-heading">
+    <h2 id="problems-heading" class="caption">{{if and $.Page.Broken (not $.Page.Error)}}Nobody can connect to its {{$.Page.HostCount}} until this is fixed{{else}}Problems{{end}}</h2>
+    <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
+  </section>
+  {{- end}}
+  {{- if .Unknown}}
+  <p class="notice notice-warn">It sets fields that this version of Tidepool doesn't know: {{range $i, $k := .Unknown}}{{if $i}}, {{end}}<code data-unknown="{{$k}}">{{$k}}</code>{{end}}. Publishing removes them.</p>
+  {{- end}}
+  <input type="hidden" name="inherit" value="" x-ref="inherit">
+  <input type="hidden" name="fields" value="" x-ref="fields">
+  {{- if not .New}}
+  <input type="hidden" name="base_name" value="{{.BaseName}}">
+  <input type="hidden" name="base_version" value="{{.BaseVersion}}">
+  {{- end}}
+  <section class="card tpl-rows" aria-label="Fields">
+    <div class="tpl-row">
+      <span class="caption tpl-row-label">Name</span>
+      <div class="tpl-fields">
+        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.BaseName}}" maxlength="64" required x-ref="name"{{if .NameError}} aria-invalid="true" aria-describedby="editor-error"{{end}}></label>
+      </div>
+    </div>
+    {{- range .Rows}}
+    <div class="tpl-row">
+      <span class="caption tpl-row-label">{{.Label}}</span>
+      <div class="tpl-fields">
+        {{- range .Fields}}
+        {{template "editor-field" .}}
+        {{- end}}
+        {{- with .Note}}
+        <span class="tf-note">{{.}}</span>
+        {{- end}}
+      </div>
+    </div>
+    {{- end}}
+    <p class="tpl-foot muted">Fields marked ↺ inherit from the host defaults.</p>
+  </section>
+  {{- if not .New}}
+  <dialog class="card tpl-dialog" x-ref="publish" aria-labelledby="publish-heading">
+    <h2 id="publish-heading">Publish {{.PublishedName}} v{{.NextVersion}}</h2>
+    <p class="muted" x-show="nothing">Nothing changed yet.</p>
+    <table class="tpl-diff" x-show="hasDiff">
+      <thead class="visually-hidden"><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">Next</th></tr></thead>
+      <tbody>
+        <template x-for="change in diff"><tr><th scope="row" x-text="change.name"></th><td><del x-text="change.was"></del></td><td><ins x-text="change.now"></ins></td></tr></template>
+      </tbody>
+    </table>
+    {{- if .Broken}}
+    <p>Publishing replaces stored values that can't be used with those on the page.</p>
+    {{- end}}
+    {{- if .Hosts}}
+    <p class="notice notice-warn">It applies to {{if eq .Hosts 1}}its host{{else}}all {{.HostCount}}{{end}} at once. Sessions that it no longer allows end.</p>
+    {{- else}}
+    <p class="muted">No host uses it yet.</p>
+    {{- end}}
+    <div class="tpl-dialog-actions">
+      <button class="btn" type="button" @click="closePublish">Cancel</button>
+      <button class="btn btn-primary" type="submit" :disabled="nothing">Publish{{if .Hosts}} to {{.HostCount}}{{end}}</button>
+    </div>
+  </dialog>
+  {{- end}}
+</form>
+{{- if .Versions}}
+<section class="card tpl-versions" aria-labelledby="versions-heading">
+  <h2 id="versions-heading" class="caption">Versions</h2>
+  <table>
+    <thead><tr><th scope="col">Version</th><th scope="col">Published by</th><th scope="col">At</th><th scope="col">Changed</th></tr></thead>
+    <tbody>
+      {{- range .Versions}}
+      <tr>
+        <td><span class="chip">v{{.Version}}</span>{{if .Current}} <span class="muted">current</span>{{end}}</td>
+        <td>{{.By}}</td>
+        <td class="muted">{{.At}}</td>
+        <td class="mono">{{or .Changed "-"}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+</section>
+{{- end}}
+{{- if not .New}}
+<details class="card tpl-delete">
+  <summary>Delete this host profile</summary>
+  <form method="post" action="{{.Action}}/delete">
+    <p>Delete {{.PublishedName}} and its {{len .Versions}} version(s)? One that a host, a join token or a permission set uses can't be deleted.</p>
+    <button class="btn btn-danger" type="submit">Delete {{.PublishedName}}</button>
+  </form>
+</details>
+{{- end}}
+</div>
+</div>
+{{- end}}
+{{- end}}

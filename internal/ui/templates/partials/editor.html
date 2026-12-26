@@ -1,0 +1,39 @@
+{{/* A field of the template editor and the host profile editor (editorField,
+     tplpages.go): its input with what it inherits, the button that makes it
+     inherit again, and what is wrong with it. pages/templates.js reads the
+     data attributes. */}}
+{{define "editor-field" -}}
+<div class="tf{{if .Set}} tf-set{{end}}{{if .Error}} tf-error{{end}}{{if eq .Input "textarea"}} tf-wide{{end}}" data-key="{{.Key}}" data-default="{{.Default}}" data-published="{{.Published}}" data-published-set="{{.PublishedSet}}" data-name="{{.Name}}">
+  {{- if eq .Input "check"}}
+  <label class="tf-check"><input type="checkbox" name="f.{{.Key}}" value="true"{{if .Checked ""}} checked{{end}}{{template "editor-invalid" .}}>{{.Label}}</label>
+  {{- else if eq .Input "checks"}}
+  <span class="tf-group" role="group" aria-label="{{.Label}}">{{.Label}}
+    {{- $f := .}}{{range .Options}}
+    <label class="tf-check"><input type="checkbox" name="f.{{$f.Key}}" value="{{.}}"{{if $f.Checked .}} checked{{end}}{{template "editor-invalid" $f}}>{{.}}</label>
+    {{- end}}
+  </span>
+  {{- else if eq .Input "select"}}
+  {{- $v := .Value}}
+  <label>{{.Label}} <select name="f.{{.Key}}"{{template "editor-invalid" .}}>
+    {{- range .Options}}
+    <option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
+    {{- end}}
+  </select></label>
+  {{- else if eq .Input "textarea"}}
+  <label class="tf-area">{{.Label}} <textarea name="f.{{.Key}}" rows="6" spellcheck="false"{{template "editor-invalid" .}}>{{.Value}}</textarea></label>
+  {{- if eq .Key "provider_options"}}
+  <p class="notice notice-warn tf-warning" role="status" data-privileged-warning x-show="privileged"{{if not .Privileged}} x-cloak{{end}}>runtime=privileged: with the Docker provider, each server is a privileged container, which is root on its Docker host.</p>
+  {{- end}}
+  {{- else}}
+  <label>{{.Label}} <input type="text" name="f.{{.Key}}" value="{{.Value}}" class="w-{{.Width}}{{if eq .Input "number"}} mono{{end}}"{{if eq .Input "number"}} inputmode="numeric"{{end}}{{template "editor-invalid" .}}></label>
+  {{- end}}
+  <span class="tf-inherit muted" title="Inherits from the {{.From}} defaults">↺</span>
+  <button class="tf-reset" type="button" @click="inherit" title="Inherit the {{.From}} default{{with .Default}}: {{.}}{{end}}" aria-label="Inherit the {{.From}} default for {{.Key}}">↺ default</button>
+  {{- with .Error}}
+  <span class="tf-message" id="err-{{$.Key}}">{{.}}</span>
+  {{- end}}
+</div>
+{{- end}}
+
+{{/* What says that an input of the field is wrong, and points at why. */}}
+{{define "editor-invalid"}}{{if .Error}} aria-invalid="true" aria-describedby="err-{{.Key}}"{{end}}{{end}}

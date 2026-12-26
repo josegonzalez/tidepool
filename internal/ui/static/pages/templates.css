@@ -8,7 +8,7 @@
   align-items: center;
   gap: var(--space-3);
 }
-.tpl-head h1 { margin: 0; font-size: var(--text-lg); }
+.tpl-head h1 { margin: 0; min-width: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
 .tpl-changes { font-size: var(--text-sm); }
 
 .tpl-editor { display: flex; flex-direction: column; gap: var(--space-5); }
@@ -80,6 +80,8 @@
 .tpl-list .empty { margin: 0; padding: var(--space-5); color: var(--text-muted); }
 .tpl-versions { padding: var(--space-3) var(--space-4); overflow-x: auto; }
 .tpl-list { overflow-x: auto; }
+.tpl-list td:first-child { min-width: 14ch; overflow-wrap: anywhere; }
+.tpl-list td .small { max-width: 44ch; }
 
 .tpl-dialog {
   max-width: 520px;
@@ -91,9 +93,16 @@
 }
 .tpl-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
 .tpl-dialog::backdrop { background: var(--scrim); }
-.tpl-dialog h2 { margin: 0; font-size: var(--text-md); }
+.tpl-dialog h2 { margin: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
 .tpl-dialog p { margin: 0; font-size: var(--text-sm); }
 .tpl-dialog-actions { display: flex; gap: var(--space-2); justify-content: flex-end; }
+
+.tpl-diff { border-collapse: collapse; font-size: var(--text-sm); }
+.tpl-diff th, .tpl-diff td { padding: 4px var(--space-3) 4px 0; text-align: left; vertical-align: top; }
+.tpl-diff td { overflow-wrap: anywhere; }
+.tpl-diff th { font-weight: 500; }
+.tpl-diff del { color: var(--text-muted); }
+.tpl-diff ins { text-decoration: none; font-weight: 600; }
 
 .tf-homefiles, .tf-secretrefs { display: inline-flex; align-items: center; gap: var(--space-2); }
 .tpl-home { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -104,10 +113,16 @@
 .tpl-delete { padding: var(--space-3) var(--space-4); }
 .tpl-delete summary { cursor: pointer; color: var(--text-danger); font-size: var(--text-sm); }
 .tpl-delete form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-2); }
-.tpl-delete p { margin: 0; }
+.tpl-delete p { margin: 0; overflow-wrap: anywhere; }
+.tpl-delete .btn { max-width: 100%; padding-block: 6px; white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 640px) {
   .tpl-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .tpl-row-label { padding-top: 0; }
   .tf-name input, .w-mid { width: 100%; }
+  .tpl-rows input[type="text"], .tpl-rows select, .tf-check, .tf-reset { min-height: var(--touch-target); }
+  .tf-reset { min-width: var(--touch-target); align-items: center; justify-content: center; }
+  .tpl-list td a { display: inline-flex; align-items: center; min-height: var(--touch-target); }
+  .tpl-rows select { min-width: var(--touch-target); }
+  .tpl-delete summary { padding: 14px 0; }
 }

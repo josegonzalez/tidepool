@@ -39,6 +39,9 @@ var (
 	// ErrVersionConflict means the profile's current version isn't the
 	// one the change was made from: someone else published since.
 	ErrVersionConflict = errors.New("hosts: the profile changed since it was read")
+	// ErrRenamed means the profile's name isn't the one the change was made
+	// from.
+	ErrRenamed = errors.New("hosts: the profile was renamed since it was read")
 	// ErrProfileInUse means a live host, a join token that can still be
 	// used or a permission set names the profile, which then can't be
 	// deleted.
@@ -260,6 +263,10 @@ func resolve(c *config.Config, spec config.HostProfileSpec) (config.HostProfileS
 // checkSpec resolves a spec to publish, refusing one with problems.
 func (s *Service) checkSpec(spec config.HostProfileSpec) (config.HostProfileSettings, error) {
 	settings, problems := resolve(s.cfg(), spec)
+	if spec == "" {
+		// Never read as one that sets nothing, which is "{}".
+		problems = []string{"spec: must be a JSON object"}
+	}
 	if len(problems) > 0 {
 		return settings, invalid(problems...)
 	}
@@ -390,6 +397,10 @@ type ProfileChange struct {
 	// publishing answers ErrVersionConflict if the current version is
 	// another.
 	BaseVersion *int
+	// BaseName, when set, is the name the change was made from: a change to
+	// a profile that has another answers ErrRenamed, as a rename makes no
+	// version.
+	BaseName *string
 }
 
 // Published is what a change did.
@@ -430,6 +441,9 @@ func (s *Service) UpdateProfile(ctx context.Context, by, id string, c ProfileCha
 		}
 		if c.Spec != nil && c.BaseVersion != nil && *c.BaseVersion != p.Version {
 			return ErrVersionConflict
+		}
+		if c.BaseName != nil && *c.BaseName != p.Name {
+			return ErrRenamed
 		}
 		did := false
 		now := s.clock.Now().UTC()

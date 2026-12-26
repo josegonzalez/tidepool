@@ -205,6 +205,30 @@ func TestTemplatePages(t *testing.T) {
 	}
 	expectPage(t, s.send(http.MethodGet, page+"?published=2", nil), http.StatusOK, "Published version 2.", "policy applied", "on recreate", "current")
 
+	// A number is set however it is written, and what the script says is
+	// set is, also to the default.
+	numbers := editorForm(got.Settings.FlatValues())
+	numbers.Set("name", "golang")
+	numbers.Set("f.snapshots.keep", "010")
+	var fields, inherit []string
+	for key := range config.TemplateFieldKinds() {
+		fields = append(fields, key)
+		if key != "snapshots.keep" && key != "size" && !slices.Contains(got.Spec.Keys(), key) {
+			inherit = append(inherit, key)
+		}
+	}
+	numbers.Set("inherit", strings.Join(inherit, " "))
+	numbers.Set("fields", strings.Join(fields, " "))
+	other, err := s.svc.Create(t.Context(), "U1", "numbers", got.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers.Set("name", "numbers")
+	expectRedirect(t, s.send(http.MethodPost, "/admin/templates/"+other.ID, numbers), "/admin/templates/"+other.ID+"?published=2")
+	if other, _ = s.svc.Get(t.Context(), other.ID); other.Settings.Snapshots.Keep != 10 || strings.Join(other.Spec.Keys(), ",") != "idle_timeout,provider,recording,setup_script,size,snapshots.keep" {
+		t.Errorf("numbers published %s", other.Spec)
+	}
+
 	// A page loaded before that publish can't undo it: its draft is shown
 	// again with a link to the current version, counted from version 2.
 	stale := editorForm(tpl.Settings.FlatValues())
@@ -227,7 +251,7 @@ func TestTemplatePages(t *testing.T) {
 	}
 	clash := editorForm(got.Settings.FlatValues())
 	clash.Set("name", "rust")
-	expectPage(t, s.send(http.MethodPost, page, clash), http.StatusConflict, "Another template has that name", `value="rust"`)
+	expectPage(t, s.send(http.MethodPost, page, clash), http.StatusConflict, "Another template has that name", `value="rust"`, `aria-describedby="editor-error"`)
 
 	// A declared template is read-only; the database one it hides can
 	// only be renamed or deleted.

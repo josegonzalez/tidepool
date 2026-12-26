@@ -1,13 +1,15 @@
-// The template editor (templates/pages/template.html). Each field is a
+// The template editor and the host profile editor (templates/pages/
+// template.html and host-profile.html). Each field is a
 // .tf element with data-key and data-default; .tf-set marks a field the
-// version sets, and the others inherit from the global defaults. Editing
+// version sets, and the others inherit from the defaults. Editing
 // a field sets it; its reset button makes it inherit again, which the
 // form sends in the hidden "inherit" input. The unpublished changes are
 // the fields whose value or inheritance differs from the current
 // version's, which each field carries in data-published and
 // data-published-set (the name in its data-published), so a page shown
 // again after a failed save still counts the draft. Drafts live only in
-// the page: leaving it with changes asks first.
+// the page: leaving it with changes asks first. The hidden "fields" input
+// lists the fields the page has: one that isn't in "inherit" is set.
 
 // fieldValue is a field's value as text, as the server writes it: a
 // checkbox is "true" or "false", and a group of checkboxes lists the
@@ -24,11 +26,10 @@ function fieldValue(el) {
   return input ? input.value : "";
 }
 
-// publishedValue is a field's value in the current version, written as
-// fieldValue writes it: a group's values are sorted, as their order
-// means nothing.
-function publishedValue(el) {
-  const value = el.dataset.published || "";
+// writtenValue is a value of a field as the server gives it, written as
+// fieldValue writes it: a group's values are sorted, as their order means
+// nothing.
+function writtenValue(el, value) {
   if (el.querySelectorAll("input[type=checkbox]").length > 1) {
     return value.split(",").map((v) => v.trim()).filter((v) => v !== "").sort().join(", ");
   }
@@ -70,10 +71,19 @@ function fieldName(key) {
   return key.replace(/[._]/g, " ");
 }
 
+// stateText is a field's value for the list of changes, saying when it
+// inherits it.
+function stateText(value, set) {
+  return (value === "" ? "empty" : value) + (set ? "" : " (default)");
+}
+
 document.addEventListener("alpine:init", () => {
   Alpine.data("templateEditor", () => ({
     changes: 0,
     changedKeys: [],
+    // diff is each changed field as { name, was, now }, and what
+    // publishing removes.
+    diff: [],
     leaving: false,
     // privileged shows the warning that a privileged server is root on
     // its host.
@@ -87,9 +97,26 @@ document.addEventListener("alpine:init", () => {
       this.initialName = this.$refs.name ? this.$refs.name.dataset.published || "" : "";
       this.initial = {};
       this.fields().forEach((el) => {
-        this.initial[el.dataset.key] = { value: publishedValue(el), set: el.dataset.publishedSet === "true" };
+        this.initial[el.dataset.key] = { value: writtenValue(el, el.dataset.published || ""), set: el.dataset.publishedSet === "true" };
       });
       this.recount();
+      // Back can show the page as it was left, or fill the edits in anew.
+      window.addEventListener("pageshow", () => {
+        this.leaving = false;
+        if (this.$refs.publish && this.$refs.publish.open) {
+          this.closePublish();
+        }
+        this.fields().forEach((el) => {
+          if (fieldValue(el) !== writtenValue(el, el.dataset.default || "")) {
+            el.classList.add("tf-set");
+          }
+        });
+        this.recount();
+      });
+      const invalid = this.$root.querySelector("[aria-invalid=true]");
+      if (invalid) {
+        invalid.focus();
+      }
       window.addEventListener("beforeunload", (event) => {
         if (this.changes > 0 && !this.leaving) {
           event.preventDefault();
@@ -105,6 +132,15 @@ document.addEventListener("alpine:init", () => {
 
     get hasChanges() {
       return this.changes > 0;
+    },
+
+    // nothing says that publishing would change nothing.
+    get nothing() {
+      return !this.hasDiff && this.$root.dataset.broken === undefined;
+    },
+
+    get hasDiff() {
+      return this.diff.length > 0;
     },
 
     get changesLabel() {
@@ -137,12 +173,15 @@ document.addEventListener("alpine:init", () => {
 
     recount() {
       const inherit = [];
+      const fields = [];
       const keys = [];
+      const diff = [];
       const checked = {};
       this.fields().forEach((el) => {
         const key = el.dataset.key;
         const set = el.classList.contains("tf-set");
         const value = fieldValue(el);
+        fields.push(key);
         if (!set) {
           inherit.push(key);
         }
@@ -153,20 +192,30 @@ document.addEventListener("alpine:init", () => {
         const was = this.initial[key];
         if (was && (was.value !== value || was.set !== set)) {
           keys.push(set ? fieldName(key) + " (" + (value === "" ? "empty" : value) + ")" : fieldName(key) + " (inherits)");
+          diff.push({ name: el.dataset.name, was: stateText(was.value, was.set), now: stateText(value, set) });
         }
       });
       if (this.$refs.name && this.$refs.name.value !== this.initialName) {
         keys.unshift("name (" + this.$refs.name.value + ")");
+        diff.unshift({ name: "Name", was: this.initialName, now: this.$refs.name.value });
       }
+      this.$root.querySelectorAll("[data-unknown]").forEach((el) => {
+        diff.push({ name: el.dataset.unknown, was: "set", now: "removed" });
+      });
       this.dockerRoot = checked.devcontainers === true && checked.sudo === false;
       this.$refs.inherit.value = inherit.join(" ");
+      this.$refs.fields.value = fields.join(" ");
       this.changedKeys = keys;
+      this.diff = diff;
       this.changes = keys.length;
     },
 
     openPublish() {
       this.recount();
-      this.$refs.publish.showModal();
+      // The browser can't point at a field behind the dialog.
+      if (this.$root.reportValidity()) {
+        this.$refs.publish.showModal();
+      }
     },
 
     closePublish() {

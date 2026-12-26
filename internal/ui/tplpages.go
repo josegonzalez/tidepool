@@ -167,6 +167,10 @@ var editorRows = []rowDef{
 // editorField is a field as the editor shows it.
 type editorField struct {
 	fieldDef
+	// Name is the field with its row, as the list of changes names it.
+	Name string
+	// From names the defaults it inherits from: "global", or "host".
+	From string
 	// Value is the value shown, and Default what the field inherits,
 	// both as text; lists are comma-separated.
 	Value   string
@@ -280,6 +284,8 @@ type templateEditor struct {
 	// template invalid.
 	Error    string
 	Problems []string
+	// NameError says that the name can't be used.
+	NameError bool
 	// Notice confirms what the last save did.
 	Notice string
 }
@@ -343,8 +349,13 @@ func normalize(key, kind, v string) string {
 // shows), published (the current version's) and base (what the template
 // inherits).
 func editorRowsFor(shown, published fieldState, base map[string]string, problems []string) []editorRow {
+	return fillRows(editorRows, config.TemplateFieldKinds(), "global", shown, published, base, problems)
+}
+
+// fillRows is editorRowsFor for the rows of any editor, whose fields have
+// the kinds and inherit from the from defaults.
+func fillRows(defs []rowDef, kinds map[string]string, from string, shown, published fieldState, base map[string]string, problems []string) []editorRow {
 	errs := map[string]string{}
-	kinds := config.TemplateFieldKinds()
 	for _, p := range problems {
 		key, msg, _ := strings.Cut(p, ": ")
 		key, _, _ = strings.Cut(key, "[")
@@ -357,11 +368,11 @@ func editorRowsFor(shown, published fieldState, base map[string]string, problems
 			errs[key] = msg
 		}
 	}
-	rows := make([]editorRow, len(editorRows))
-	for i, r := range editorRows {
+	rows := make([]editorRow, len(defs))
+	for i, r := range defs {
 		rows[i] = editorRow{Label: r.Label, Note: r.Note, Fields: make([]editorField, len(r.Fields))}
 		for j, f := range r.Fields {
-			rows[i].Fields[j] = editorField{fieldDef: f, Value: shown.values[f.Key], Default: base[f.Key], Set: shown.set[f.Key],
+			rows[i].Fields[j] = editorField{fieldDef: f, Name: r.Label + ": " + f.Label, From: from, Value: shown.values[f.Key], Default: base[f.Key], Set: shown.set[f.Key],
 				Published: published.values[f.Key], PublishedSet: published.set[f.Key], Error: errs[f.Key]}
 		}
 	}
@@ -430,12 +441,23 @@ func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEd
 // order means nothing, such as a group of checkboxes, are compared as
 // sets, so a page sent without JavaScript doesn't set untouched fields.
 func submitted(r *http.Request, base map[string]string, current map[string]bool) (config.TemplateSpec, fieldState) {
-	kinds := config.TemplateFieldKinds()
-	inherit := keySet(strings.Fields(r.PostForm.Get("inherit")))
+	spec, shown := submittedRows(r, editorRows, config.TemplateFieldKinds(), base, current)
+	return config.SpecFromValues(spec), shown
+}
+
+// submittedRows is submitted for the rows of any editor, whose fields have
+// the kinds; it returns the values of the fields that are set. A form that
+// the page's script filled in lists the fields it has and those that
+// inherit, so the others are set, also to what they would inherit. One it
+// doesn't have, as this version of Tidepool is newer than the page,
+// inherits.
+func submittedRows(r *http.Request, defs []rowDef, kinds, base map[string]string, current map[string]bool) (map[string]string, fieldState) {
+	inherit, sent := keySet(strings.Fields(r.PostForm.Get("inherit"))), keySet(strings.Fields(r.PostForm.Get("fields")))
+	byScript := scripted(r)
 	shown := map[string]string{}
 	set := map[string]bool{}
 	spec := map[string]string{}
-	for _, row := range editorRows {
+	for _, row := range defs {
 		for _, f := range row.Fields {
 			if f.Input == inputHomeFiles || f.Input == inputSecretRefs {
 				continue
@@ -454,7 +476,7 @@ func submitted(r *http.Request, base map[string]string, current map[string]bool)
 				v = strings.ReplaceAll(v, "\r\n", "\n")
 			}
 			kind := kinds[f.Key]
-			if inherit[f.Key] || (!current[f.Key] && normalize(f.Key, kind, v) == normalize(f.Key, kind, base[f.Key])) {
+			if inherit[f.Key] || byScript && !sent[f.Key] || (!byScript && !current[f.Key] && normalize(f.Key, kind, v) == normalize(f.Key, kind, base[f.Key])) {
 				shown[f.Key] = base[f.Key]
 				continue
 			}
@@ -463,8 +485,11 @@ func submitted(r *http.Request, base map[string]string, current map[string]bool)
 			spec[f.Key] = v
 		}
 	}
-	return config.SpecFromValues(spec), fieldState{values: shown, set: set}
+	return spec, fieldState{values: shown, set: set}
 }
+
+// scripted reports whether the editor's script filled in the form.
+func scripted(r *http.Request) bool { return r.PostForm.Get("fields") != "" }
 
 func (u *UI) templatesList(w http.ResponseWriter, r *http.Request) {
 	ts, err := u.templates.List(r.Context())
@@ -626,8 +651,10 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 	switch {
 	case invalid:
 		problems = ie.Problems
+		e.NameError = slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, "name: ") })
 		e.Error = "The template can't be saved: fix the fields below."
 	case errors.Is(err, templates.ErrNameTaken):
+		e.NameError = true
 		status, e.Error = http.StatusConflict, "Another template has that name. Choose another."
 	case errors.Is(err, templates.ErrConfigManaged):
 		status, e.Error = http.StatusConflict, "This template is managed in the configuration file; change it there."

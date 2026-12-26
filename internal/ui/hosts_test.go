@@ -521,7 +521,7 @@ func TestEnrollHost(t *testing.T) {
 	t.Parallel()
 	s := newVMSite(t)
 	ada := []string{"X-Test-User", "ada"}
-	has(t, s.asAda("/hosts/enroll"), "No host profile to enroll with", "host-profiles create")
+	has(t, s.asAda("/hosts/enroll"), "No host profile to enroll with", `href="/admin/host-profiles/new"`)
 	id := s.host("{}", false)
 	h, _ := s.u.hosts.Host(s.Ctx, hosts.Caller{UserID: vmstest.Ada, Admin: true}, id)
 	w := s.send(http.MethodGet, "/hosts/enroll", nil, ada...)

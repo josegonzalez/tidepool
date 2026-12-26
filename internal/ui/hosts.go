@@ -67,9 +67,11 @@ type hostLogin struct {
 type hostView struct {
 	ID, Name, Href string
 	Profile        string
-	Agentless      bool
-	Health         hostHealth
-	Labels         []hostLabel
+	// ProfileHref is the profile's editor, for admins.
+	ProfileHref string
+	Agentless   bool
+	Health      hostHealth
+	Labels      []hostLabel
 	// KeyWaits says an admin has to decide on its SSH host key first, so
 	// nobody connects.
 	KeyWaits bool
@@ -216,6 +218,9 @@ func (u *UI) viewHosts(r *http.Request, c hosts.Caller, hs []hosts.Host) ([]host
 			if v.AskHref = accessRequestPage + q; ls[i].BreakGlass {
 				v.GlassHref = breakGlassPage + q
 			}
+		}
+		if c.Admin {
+			v.ProfileHref = profileHref(h.ProfileID)
 		}
 		if u.terminal && !v.KeyWaits && (v.Any || len(ls[i].Logins) > 0) {
 			v.TerminalHref = v.Href + "/terminal"

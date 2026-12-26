@@ -1,0 +1,44 @@
+{{/* The host profiles admins manage (PRD §7.35.2, §14.9). */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/templates.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <script src="{{asset "pages/admin.js"}}" defer></script>
+{{end}}
+
+{{define "content" -}}
+{{- with .Page}}
+<div class="admin-layout">
+{{template "admin-sidebar" .}}
+<div class="admin-main">
+<section class="tpl-head">
+  <h1>Host profiles</h1>
+  <span class="grow"></span>
+  <a class="btn btn-primary" href="/admin/host-profiles/new">New host profile</a>
+</section>
+{{- with .Notice}}
+<p class="notice" role="status">{{.}}</p>
+{{- end}}
+<section class="card tpl-list" aria-label="Host profiles">
+  {{- if .Rows}}
+  <table>
+    <thead><tr><th scope="col">Name</th><th scope="col">Version</th><th scope="col">Used by</th><th scope="col">Status</th><th scope="col">Updated</th></tr></thead>
+    <tbody>
+      {{- range .Rows}}
+      <tr>
+        <td><a href="{{.Href}}">{{.Name}}</a>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td>
+        <td><span class="chip">v{{.Version}}</span></td>
+        <td>{{.Hosts}}</td>
+        <td>{{if .Problems}}<span class="chip chip-danger">{{.Problems}} problem(s)</span>{{else}}<span class="state state-running">usable</span>{{end}}</td>
+        <td class="muted">{{.Updated}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  {{- else}}
+  <p class="empty">No host profiles yet. A host profile says how people log in to the hosts that use it, what is recorded, and whether access needs asking for. Fields it doesn't set inherit from the host defaults.</p>
+  {{- end}}
+</section>
+</div>
+</div>
+{{- end}}
+{{- end}}

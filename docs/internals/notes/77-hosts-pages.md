@@ -23,7 +23,6 @@ Not there yet:
 - Deregistering waits for #76, which decides what it removes from the host.
 - A token to enroll a host again, the list of join tokens, and pasting another key for a host that is registered are in the CLI and the API only.
 - Relays, stored credentials and discovery sources have no marks, since the features don't exist yet.
-- The host's profile is a name, not a link, until the profile editor exists.
 - The pages don't reload by themselves.
 
 ## Why

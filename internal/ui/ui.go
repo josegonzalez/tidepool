@@ -357,6 +357,14 @@ func (u *UI) Mount(r chi.Router) {
 			r.Get(templatesPage+"/{id}/home-files", u.templateHomePage)
 			r.Post(templatesPage+"/{id}/home-files", u.saveTemplateHome)
 		}
+		if u.hosts != nil {
+			r.Get(profilesPage, u.profilesList)
+			r.Get(profilesPage+"/new", u.newProfilePage)
+			r.Post(profilesPage, u.createHostProfile)
+			r.Get(profilesPage+"/{id}", u.hostProfilePage)
+			r.Post(profilesPage+"/{id}", u.saveHostProfile)
+			r.Post(profilesPage+"/{id}/delete", u.deleteHostProfile)
+		}
 		if u.hosts != nil && u.terminal {
 			r.Get(hostsPage+"/{id}/terminal", u.hostTerminalPage)
 		}

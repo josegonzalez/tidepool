@@ -58,7 +58,7 @@
         <tr role="row" data-host="{{.ID}}">
           <td role="cell" data-label="Host"><a class="host-name" href="{{.Href}}">{{.Name}}</a></td>
           <td role="cell" data-label="Labels"><span class="host-labels">{{range .Shown}}{{template "host-label" .}}{{end}}{{with .Folded}}<details class="host-more"><summary class="chip">+{{len .}}<span class="visually-hidden"> more labels</span></summary><span class="host-labels">{{range .}}{{template "host-label" .}}{{end}}</span></details>{{end}}</span></td>
-          <td role="cell" data-label="Profile">{{.Profile}}</td>
+          <td role="cell" data-label="Profile">{{if .ProfileHref}}<a class="host-name" href="{{.ProfileHref}}">{{.Profile}}</a>{{else}}<span class="host-name">{{.Profile}}</span>{{end}}</td>
           <td role="cell" data-label="Mode">{{if .Agentless}}<span class="chip">agentless</span>{{else}}agent{{end}}</td>
           <td role="cell" data-label="Health"><span>{{template "host-health" .Health}}</span></td>
           <td role="cell" data-label="Access"><span class="host-access">
