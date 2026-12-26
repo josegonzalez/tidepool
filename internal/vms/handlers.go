@@ -102,6 +102,10 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 		if err == nil {
 			err = h(audit.WithActor(ctx, audit.System), v, job)
 		}
+		if !errors.Is(err, errDetachGoneOnce) {
+			// Two answers in a row are two attempts in a row.
+			s.forgetGone(v)
+		}
 		if name, held := jobs.IsHold(err); held && job.HeldBy == "" {
 			s.held(ctx, v, job, name)
 		}
@@ -804,13 +808,9 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	}); err != nil {
 		return err
 	}
-	// The volumes are detached first, where the provider can, and kept.
-	if err := s.detachVolumes(ctx, v); err != nil {
-		return err
-	}
 	// Every live instance list finds is destroyed besides the recorded
 	// one: a create that failed may have made one all the same.
-	if _, err := s.destroyAll(ctx, v); err != nil {
+	if _, err := s.destroyAll(ctx, v, true); err != nil {
 		return err
 	}
 	if name, err := s.providerName(ctx, v); err == nil {

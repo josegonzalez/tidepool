@@ -250,7 +250,7 @@ func TestTerminateThatCantPushStopsTheInstance(t *testing.T) {
 }
 
 // loseInstance has the server's machine gone at the provider.
-func (e *syncEnv) loseInstance(id string) {
+func (e *env) loseInstance(id string) {
 	e.t.Helper()
 	v, err := e.svc.Get(e.ctx, id)
 	if err != nil {
@@ -263,10 +263,10 @@ func (e *syncEnv) loseInstance(id string) {
 }
 
 // noStop has the provider's next stop answer that it has none.
-func (e *syncEnv) noStop() { e.without(providers.ModeStop) }
+func (e *env) noStop() { e.without(providers.ModeStop) }
 
 // without has the provider's next call of mode answer that it has none.
-func (e *syncEnv) without(mode providers.Mode) {
+func (e *env) without(mode providers.Mode) {
 	e.fake.FailNext(mode, &providers.Error{Provider: "fake", Mode: mode, Kind: providers.KindUnsupported, Err: providers.ErrUnsupported})
 }
 

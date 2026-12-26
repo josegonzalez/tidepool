@@ -387,15 +387,18 @@ type Service struct {
 	homeOpen sync.Map
 	// goneOnce holds the instance that list showed for a server whose
 	// create is retried and that status said is gone, once (adopt).
-	goneOnce  sync.Map
-	homes     *homefiles.Service
-	secrets   SecretSource
-	homeApply HomeApplier
-	applies   applyLimiter
-	dotfiles  DotfilesSource
-	dotRun    DotfilesRunner
-	dotRuns   runLimiter
-	secRun    SecretsRefresher
+	goneOnce sync.Map
+	// goneDetach holds when an attempt to detach an instance's volumes
+	// first found it gone, by goneKey (goneTwice).
+	goneDetach sync.Map
+	homes      *homefiles.Service
+	secrets    SecretSource
+	homeApply  HomeApplier
+	applies    applyLimiter
+	dotfiles   DotfilesSource
+	dotRun     DotfilesRunner
+	dotRuns    runLimiter
+	secRun     SecretsRefresher
 	// secretsRandom is rand.Float64 when nil (secretsDelay).
 	secretsRandom func() float64
 	secRuns       runLimiter

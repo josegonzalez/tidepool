@@ -288,6 +288,8 @@ func (o Options) otherModes(t tb, p providers.Provider) {
 	}
 	call(VolumeResource, providers.Request{Mode: providers.ModeVolumeAttach, InstanceID: instance, Region: o.Region, Volume: vol})
 	call(VolumeResource, providers.Request{Mode: providers.ModeVolumeDetach, InstanceID: instance, Region: o.Region, Volume: vol})
+	// A retry may detach a volume that is detached already (§7.3).
+	call(VolumeResource, providers.Request{Mode: providers.ModeVolumeDetach, InstanceID: instance, Region: o.Region, Volume: vol})
 	destroy()
 	call(VolumeResource, providers.Request{Mode: providers.ModeVolumeResize, Region: o.Region, Volume: vol})
 	var snap providers.SnapshotResult

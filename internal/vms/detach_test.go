@@ -1,0 +1,415 @@
+package vms_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/providertest"
+	"github.com/josegonzalez/tidepool/internal/vms"
+)
+
+// ending are the calls that end a server, without those that look.
+func (e *env) ending() []providers.Mode {
+	return slices.DeleteFunc(e.modes(), func(m providers.Mode) bool {
+		return m == providers.ModeStatus || m == providers.ModeList
+	})
+}
+
+// released fails the test unless the server's two volumes are kept and
+// free.
+func (e *env) released() {
+	e.t.Helper()
+	if n := e.count(`SELECT count(*) FROM volumes WHERE state = 'available' AND attached_vm_id IS NULL`); n != 2 {
+		e.t.Errorf("%d volumes are free", n)
+	}
+}
+
+// Ending a server whose provider refuses to detach a volume in use stops
+// the instance first, and only then.
+func TestDetachInUse(t *testing.T) {
+	t.Parallel()
+	const detach, stop, destroy = providers.ModeVolumeDetach, providers.ModeStop, providers.ModeDestroy
+	for name, c := range map[string]struct {
+		inUse, failed bool
+		want          []providers.Mode
+	}{
+		"in use":         {inUse: true, want: []providers.Mode{detach, stop, detach, detach, destroy}},
+		"in use, failed": {inUse: true, failed: true, want: []providers.Mode{detach, stop, detach, detach, destroy}},
+		"not in use":     {want: []providers.Mode{detach, detach, destroy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := volEnv(t, false)
+			v := e.running()
+			e.fake.InUse = c.inUse
+			if c.failed {
+				e.failStop(v)
+				e.fake.ForgetCalls()
+				e.runOK(e.jobsOf(v.ID, vms.KindCleanup)[0])
+				e.wantState(v.ID, vms.StateFailed)
+			} else {
+				e.fake.ForgetCalls()
+				e.terminated(v.ID)
+				e.wantState(v.ID, vms.StateTerminated)
+			}
+			if got := e.ending(); !slices.Equal(got, c.want) {
+				t.Errorf("called %v, want %v", got, c.want)
+			}
+			e.released()
+			if log := e.eventLog(v.ID); strings.Contains(log, "couldn't be detached; detaching it again") != c.inUse {
+				t.Errorf("progress log = %s", log)
+			}
+		})
+	}
+}
+
+// While a volume can't be detached its instance isn't destroyed, the
+// terminate goes on trying, and the provider stays healthy for others.
+func TestDetachKeepsFailing(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		// fails has the provider's next attempt fail.
+		fails func(e *env, v vms.VM)
+		says  string
+	}{
+		"it has no stop": {func(e *env, _ vms.VM) { e.noStop() }, "the provider can't stop the instance"},
+		"stopped too": {func(e *env, _ vms.VM) {
+			refused := errors.New("refused")
+			e.fake.FailNext(providers.ModeVolumeDetach, refused, refused)
+		}, "detaching it again"},
+		"the stop fails": {func(e *env, _ vms.VM) { e.fake.FailNext(providers.ModeStop, errors.New("no power")) }, "fake: stop: exited"},
+		"status alone says it is gone": {func(e *env, v vms.VM) {
+			e.fake.Gone = map[string]bool{v.InstanceID: true}
+			e.fake.FailNext(providers.ModeStop, errors.New("no instance"))
+		}, "fake: volume-detach: exited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := volEnv(t, false)
+			v := e.running()
+			e.fake.InUse = true
+			_, job, err := e.svc.Terminate(e.ctx, v.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 6 {
+				c.fails(e, v)
+				if err := e.run(job); err == nil {
+					t.Fatal("the terminate finished")
+				}
+				if h := e.Providers.Health("fake"); h != providers.HealthHealthy {
+					t.Fatalf("the provider is %s for everyone", h)
+				}
+			}
+			e.wantState(v.ID, vms.StateTerminating)
+			if slices.Contains(e.modes(), providers.ModeDestroy) {
+				t.Error("the instance was destroyed with a volume attached")
+			}
+			if log := e.eventLog(v.ID); !strings.Contains(log, c.says) {
+				t.Errorf("progress log = %s", log)
+			}
+			e.fake.Gone = nil
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateTerminated)
+			e.released()
+		})
+	}
+}
+
+// detaches are the instances a detach was asked from, one for each call,
+// up to the first destroy.
+func (e *env) detaches() []string {
+	var out []string
+	for _, c := range e.fake.Calls() {
+		if c.Mode == providers.ModeDestroy {
+			break
+		}
+		if c.Mode == providers.ModeVolumeDetach {
+			out = append(out, c.InstanceID)
+		}
+	}
+	return out
+}
+
+// terminating asks for the server's terminate, with the calls so far
+// forgotten.
+func (e *env) terminating(id string) jobs.Job {
+	e.t.Helper()
+	e.fake.ForgetCalls()
+	_, job, err := e.svc.Terminate(e.ctx, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return job
+}
+
+// An instance that is gone, as two attempts find, has nothing to detach a
+// volume from. The provider is asked for each volume all the same, for
+// its own record of what is attached.
+func TestDetachFromAGoneInstance(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v := e.running()
+	e.loseInstance(v.ID)
+	job := e.terminating(v.ID)
+	none := errors.New("no instance")
+	e.fake.FailNext(providers.ModeList, errors.New("list is down"))
+	if err := e.run(job); err == nil || !strings.Contains(err.Error(), "fake: list:") {
+		t.Errorf("without list: %v", err)
+	}
+	e.fake.FailNext(providers.ModeVolumeDetach, none)
+	if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
+		t.Errorf("gone once: %v", err)
+	}
+	e.clock.Advance(jobs.DeferWait)
+	// The first volume fails twice, and the second still gets its turn.
+	e.fake.ForgetCalls()
+	e.fake.FailNext(providers.ModeVolumeDetach, none, none)
+	e.runOK(job)
+	if got := e.detaches(); !slices.Equal(got, []string{v.InstanceID, v.InstanceID, v.InstanceID}) {
+		t.Errorf("detached from %v", got)
+	}
+	e.wantState(v.ID, vms.StateTerminated)
+	e.released()
+	log := e.eventLog(v.ID)
+	for _, want := range []string{"is gone, so its volumes need no detach", "from instance " + v.InstanceID + ", which is gone; going on"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %q in the progress log: %s", want, log)
+		}
+	}
+}
+
+// A status that is wrong now and then doesn't get a live instance
+// destroyed with its volume attached, also without the provider's list.
+func TestDetachDoubtsAGoneInstance(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v := e.running()
+	e.fake.InUse = true
+	job := e.terminating(v.ID)
+	for i, gone := range []bool{true, false, true} {
+		e.fake.Gone = map[string]bool{v.InstanceID: gone}
+		e.without(providers.ModeList)
+		e.fake.FailNext(providers.ModeStop, errors.New("the API is down"))
+		if err := e.run(job); err == nil {
+			t.Fatalf("attempt %d finished the terminate", i)
+		}
+	}
+	if slices.Contains(e.modes(), providers.ModeDestroy) {
+		t.Error("destroyed an instance with a volume attached")
+	}
+	e.fake.Gone = nil
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateTerminated)
+	e.released()
+}
+
+// goneOnce has status say the instance is gone, and a run of the job find
+// it so for the first time.
+func (e *env) goneOnce(v vms.VM, job jobs.Job, when string) {
+	e.t.Helper()
+	e.fake.Gone = map[string]bool{v.InstanceID: true}
+	e.looksAgain(job, when)
+}
+
+// looksAgain runs the job without the provider's list, with a detach and
+// a stop that fail, and fails the test unless the instance is still
+// doubted to be gone.
+func (e *env) looksAgain(job jobs.Job, when string) {
+	e.t.Helper()
+	// Any call that works has the provider count as healthy again.
+	if _, err := e.Providers.Call(e.ctx, "fake", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.without(providers.ModeList)
+	e.stopFails()
+	if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
+		e.t.Fatalf("%s: %v", when, err)
+	}
+	if slices.Contains(e.modes(), providers.ModeDestroy) {
+		e.t.Fatalf("%s: destroyed an instance with a volume attached", when)
+	}
+}
+
+// stopFails has the provider's next stop fail.
+func (e *env) stopFails() { e.fake.FailNext(providers.ModeStop, errors.New("the API is down")) }
+
+// The second answer that an instance is gone counts only some time after
+// the first, whichever job saw that.
+func TestDetachGoneTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v := e.running()
+	e.fake.InUse = true
+	e.failStop(v)
+	e.fake.ForgetCalls()
+	e.goneOnce(v, e.jobsOf(v.ID, vms.KindCleanup)[0], "the cleanup")
+	e.clock.Advance(jobs.DeferWait - time.Second)
+	job := e.terminating(v.ID)
+	e.looksAgain(job, "a terminate at once")
+	// The first answer's time stays.
+	e.clock.Advance(time.Second)
+	e.without(providers.ModeList)
+	e.stopFails()
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateTerminated)
+}
+
+// A volume that is detached already, whose detach works again each time,
+// doesn't keep a terminate from finding the instance gone.
+func TestDetachGoneWithOneDetached(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{vms.VolumeHome, vms.VolumeData} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			e := volEnv(t, false)
+			v := e.running()
+			id := e.volumesOf(v.ID)[kind].ProviderVolumeID
+			if _, err := e.fake.Call(e.ctx, providers.Request{Mode: providers.ModeVolumeDetach, InstanceID: v.InstanceID,
+				Volume: &providers.Volume{ID: id}, State: []byte(`{"instance_id":"` + id + `"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			e.fake.InUse = true
+			job := e.terminating(v.ID)
+			e.goneOnce(v, job, "the first time")
+			e.clock.Advance(jobs.DeferWait)
+			e.without(providers.ModeList)
+			e.stopFails()
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateTerminated)
+			e.released()
+		})
+	}
+}
+
+// Whatever says that the instance is there, or a call that fails, between
+// two answers that it is gone starts over, as does a long time.
+func TestDetachGoneStartsOver(t *testing.T) {
+	t.Parallel()
+	// fails runs the job, which has to go on.
+	fails := func(e *env, job jobs.Job) {
+		e.t.Helper()
+		if err := e.run(job); err == nil {
+			e.t.Fatal("the terminate finished")
+		}
+	}
+	for name, between := range map[string]func(e *env, job jobs.Job){
+		"list shows it": func(e *env, job jobs.Job) {
+			e.stopFails()
+			fails(e, job)
+		},
+		"list fails": func(e *env, job jobs.Job) {
+			e.fake.FailNext(providers.ModeList, errors.New("list is down"))
+			fails(e, job)
+		},
+		"held back": func(e *env, job jobs.Job) {
+			e.degrade()
+			fails(e, job)
+			e.svc.Probe(e.ctx, "fake")
+		},
+		"a detach works": func(e *env, job jobs.Job) {
+			e.fake.InUse = false
+			e.fake.FailNext(providers.ModeDestroy, errors.New("not now"))
+			e.without(providers.ModeList)
+			fails(e, job)
+			e.fake.ForgetCalls()
+			e.fake.FailNext(providers.ModeVolumeDetach, errors.New("in use"))
+		},
+		"a long time": func(e *env, _ jobs.Job) { e.clock.Advance(10 * time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := volEnv(t, false)
+			v := e.running()
+			e.fake.InUse = true
+			job := e.terminating(v.ID)
+			e.goneOnce(v, job, "the first time")
+			between(e, job)
+			e.clock.Advance(jobs.DeferWait)
+			e.looksAgain(job, "after it")
+			e.clock.Advance(jobs.DeferWait)
+			e.without(providers.ModeList)
+			e.stopFails()
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateTerminated)
+		})
+	}
+}
+
+// stateless is a Fake that needs no state from Tidepool to find an
+// instance, as a script that asks its cloud, so it takes calls for any.
+type stateless struct{ *providertest.Fake }
+
+func (s stateless) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
+	switch req.Mode {
+	case providers.ModeStop, providers.ModeStatus, providers.ModeDestroy:
+		req.State = []byte(`{"instance_id":"` + req.InstanceID + `"}`)
+	}
+	return s.Fake.Call(ctx, req)
+}
+
+// The volumes are detached from every instance that a terminate destroys,
+// as a create that got lost may have left one with them.
+func TestDetachFromEveryInstance(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []string{"none", "gone", "another"} {
+		t.Run(recorded, func(t *testing.T) {
+			t.Parallel()
+			fake := &providertest.Fake{Name: "fake", Volumes: true}
+			e := newEnvWith(t, stateless{fake})
+			e.fake = fake
+			v, create := e.create(vms.CreateRequest{})
+			drop := e.fault("UPDATE ON vms", "NEW.instance_id IS NOT OLD.instance_id")
+			if err := e.run(create); err == nil {
+				t.Fatal("recorded the instance")
+			}
+			drop()
+			e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, create.ID)
+			vol, _ := e.fake.Volume(e.volumesOf(v.ID)[vms.VolumeData].ProviderVolumeID)
+			lost := vol.Instance
+			if lost == "" {
+				t.Fatal("the volume isn't attached")
+			}
+			other := "i-old"
+			if recorded == "another" {
+				resp, err := e.fake.Call(e.ctx, providers.Request{Mode: providers.ModeCreate})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var made providers.CreateResult
+				if err := resp.Decode(&made); err != nil {
+					t.Fatal(err)
+				}
+				other = made.InstanceID
+			}
+			if recorded != "none" {
+				e.exec(`UPDATE vms SET instance_id = ? WHERE id = ?`, other, v.ID)
+			}
+			job := e.terminating(v.ID)
+			if recorded == "gone" {
+				if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
+					t.Fatalf("gone once: %v", err)
+				}
+				e.clock.Advance(jobs.DeferWait)
+			}
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateTerminated)
+			e.released()
+			n := 0
+			for _, id := range e.detaches() {
+				if id == lost {
+					n++
+				}
+			}
+			if n != 2 {
+				t.Errorf("detached from %v before the destroy, want 2 from %s", e.detaches(), lost)
+			}
+		})
+	}
+}
