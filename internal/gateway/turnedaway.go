@@ -14,6 +14,9 @@ import (
 // closes the connection before SSH starts. x/crypto/ssh skips the line,
 // and returns only that the connection ended.
 
+// defaultVersion is the gateway's SSH version string when none is set.
+const defaultVersion = "SSH-2.0-Tidepool"
+
 // maxGreeting is how much of what sshd sends first is kept, more than its
 // lines for a connection it turns away.
 const maxGreeting = 128
@@ -46,6 +49,13 @@ func (g *greeting) turnedAway() (string, bool) {
 		return "", false
 	}
 	return string(bytes.TrimSpace(g.read)), true
+}
+
+// began reports whether the other side began SSH.
+func (g *greeting) began() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return bytes.HasPrefix(g.read, []byte("SSH-")) || bytes.Contains(g.read, []byte("\nSSH-"))
 }
 
 // turnedAwayRefusal refuses a connection the target's sshd didn't take.

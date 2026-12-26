@@ -61,7 +61,7 @@ func (s *Service) EnrollHostTx(ctx context.Context, tx *sql.Tx, t enroll.Token, 
 		return enroll.EnrolledHost{}, err
 	}
 	now := s.clock.Now().UTC()
-	h := Host{ID: newID(), Name: name, ProfileID: t.ProfileID, Mode: ModeAgent, State: StateActive, EnrolledBy: t.CreatedBy,
+	h := Host{ID: newID(), Name: name, ProfileID: t.ProfileID, Mode: ModeAgent, Health: HealthUnknown, State: StateActive, EnrolledBy: t.CreatedBy,
 		NamedByAdmin: by.Admin}
 	_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at,
 		named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, h.ID, h.Name, h.ProfileID, h.Mode, h.State,

@@ -343,7 +343,7 @@ func New(o Options) (*Server, error) {
 		s.limiter = auth.NewGatewayLimiter()
 	}
 	if s.o.Version == "" {
-		s.o.Version = "SSH-2.0-Tidepool"
+		s.o.Version = defaultVersion
 	}
 	return s, nil
 }

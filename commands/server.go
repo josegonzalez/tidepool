@@ -835,6 +835,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	}
 	go gw.RunHostSweep(runCtx)
 	go hostSvc.RunGrants(runCtx)
+	go hostSvc.RunHealth(runCtx, gateway.ReadHostKey(hosts.Dialer{Timeout: hosts.CheckDialTimeout}.DialHost))
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- queue.Run(runCtx) }()
 	auditDone := make(chan struct{})

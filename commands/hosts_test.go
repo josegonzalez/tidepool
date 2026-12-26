@@ -66,7 +66,7 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	fail(t, "hosts", "add", "nas", "--address", "a.b", "--profile", "storage")
 
 	if out := ok(t, "hosts", "list"); !strings.Contains(out, "agentless 10.0.0.5:22") || !strings.Contains(out, "env=prod") ||
-		!strings.Contains(out, "vault") {
+		!strings.Contains(out, "vault") || !strings.Contains(out, "HEALTH") {
 		t.Errorf("hosts list = %q", out)
 	}
 	ok(t, "hosts", "list", "--json")

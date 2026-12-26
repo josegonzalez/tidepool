@@ -15677,6 +15677,29 @@ components:
           type: string
           enum: [enrollment, ui, agent, discovery]
           description: Where the label comes from (PRD §7.35.8); agent and discovery labels are read-only.
+    HostHealth:
+      type: object
+      additionalProperties: false
+      required: [state]
+      description: Whether a live host can be reached (PRD §7.35.10). Absent for a deregistered host.
+      properties:
+        state:
+          type: string
+          enum: [unknown, ok, unreachable, key_changed, key_pending]
+          description: |
+            `unknown` before the first check, or while the checks of
+            agentless hosts are off; `ok`; `unreachable` when the host's
+            agent wasn't seen for 90 seconds, or two checks in a row
+            couldn't reach an agentless host's sshd; `key_changed` or
+            `key_pending` when an SSH host key waits for an admin, as in
+            `host_key_state`.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the state last changed. Absent when that isn't known, as for an `unknown` host.
+        error:
+          type: string
+          description: Why the host is unreachable. Admins only.
     Host:
       type: object
       additionalProperties: false
@@ -15703,6 +15726,8 @@ components:
         state:
           type: string
           enum: [active, deregistered]
+        health:
+          $ref: "#/components/schemas/HostHealth"
         agent_last_seen_at:
           type: string
           format: date-time

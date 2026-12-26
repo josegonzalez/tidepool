@@ -165,6 +165,21 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 	if theirs.CaTrust == nil || *theirs.CaTrust != gen.HostCaTrustFailed || theirs.CaTrustError != nil {
 		t.Errorf("a developer's view = %+v", theirs)
 	}
+	// The same goes for its health.
+	if theirs.Health == nil || theirs.Health.State != gen.HostHealthStateUnknown || theirs.Health.ChangedAt != nil {
+		t.Errorf("health before a check = %+v", theirs.Health)
+	}
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET health = 'unreachable', health_error = 'no route', health_changed_at = enrolled_at`); err != nil {
+		t.Fatal(err)
+	}
+	for who, why := range map[string]string{"ada": "no route", "vera": ""} {
+		var got gen.Host
+		h.expect(who, http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &got)
+		if got.Health == nil || got.Health.State != gen.HostHealthStateUnreachable || got.Health.ChangedAt == nil ||
+			(got.Health.Error != nil) != (why != "") || (why != "" && *got.Health.Error != why) {
+			t.Errorf("health for %s = %+v", who, got.Health)
+		}
+	}
 	// Nor does she see which file a Match block names.
 	if err := trust.Handle(t.Context(), host, json.RawMessage(`{"error":"","match_ca":"/etc/corp","warning":"add a line"}`)); err != nil {
 		t.Fatal(err)

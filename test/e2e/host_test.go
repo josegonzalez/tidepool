@@ -478,6 +478,11 @@ func (h *host) mapped(t *testing.T, s *suite) (id string) {
 	if err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-mapped: %q, %v\n%s", out, err, stderr)
 	}
+	var seen gen.Host
+	s.api.do(t, http.MethodGet, "/api/hosts/"+made.Host.Id, nil, http.StatusOK, &seen)
+	if seen.Health == nil || seen.Health.State != gen.HostHealthStateOk {
+		t.Errorf("health after a login = %+v", seen.Health)
+	}
 	// On the sshd that the agent sets up too, the agent has taken its own
 	// lines out, as they would refuse this registration's certificates.
 	h.logged(t, "sshd takes certificates that name only the login again (")

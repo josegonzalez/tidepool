@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,11 @@ type Hosts interface {
 	// NamesRefused hears of a login that a host's sshd refused to a
 	// certificate naming the host alone, on its agent's word.
 	NamesRefused(ctx context.Context, id string) error
+	// HostReached and HostUnreached hear of a login whose host's sshd
+	// answered, and of one that couldn't connect to it, for the host's
+	// health.
+	HostReached(ctx context.Context, h hosts.Host) error
+	HostUnreached(h hosts.Host)
 }
 
 // Refusal codes of registered hosts.
@@ -826,5 +832,65 @@ func PolicyByKind(servers func(context.Context, Target) (SessionPolicy, error), 
 			out.Warnings = append(out.Warnings, w.Std())
 		}
 		return out, nil
+	}
+}
+
+// unreached notes that a login couldn't connect to the registered host t,
+// unless it ended by itself, and returns err with since when the host has
+// been unreachable, if it is.
+func (s *Server) unreached(c *conn, t Target, err error, ended bool) error {
+	hc, _ := c.hostOf()
+	h := hc.host
+	if h.ID == "" || ended {
+		return err
+	}
+	r := &Refusal{}
+	refused := errors.As(err, &r)
+	if !refused || r.Code == CodeHostAddress {
+		s.o.Hosts.HostUnreached(h)
+	}
+	if h.Health != hosts.HealthUnreachable || (refused && r.Code != CodeAgentOffline) {
+		return err
+	}
+	since := h.HealthChangedAt.UTC().Format("2006-01-02 15:04 UTC")
+	if refused {
+		return &Refusal{Code: r.Code, Message: r.Message + ". It has been unreachable since " + since}
+	}
+	s.log.Warn("gateway: couldn't connect to a host", slog.String("host", h.ID), slog.String("error", err.Error()))
+	return &Refusal{Code: CodeHopFailed, Message: fmt.Sprintf("the gateway couldn't connect to host %q, which has been unreachable since %s; "+
+		"try again later, or ask an admin", t.Name, since)}
+}
+
+// errKeyRead ends a handshake that got as far as the host key.
+var errKeyRead = errors.New("gateway: the host key was read")
+
+// ReadHostKey returns the hosts.KeyReader that connects with dial. It ends
+// the connection once sshd has proved to have the key, before a login.
+func ReadHostKey(dial func(context.Context, hosts.Host) (net.Conn, error)) hosts.KeyReader {
+	return func(ctx context.Context, h hosts.Host, algorithms []string) (ssh.PublicKey, error) {
+		nc, err := dial(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = nc.Close() }()
+		defer context.AfterFunc(ctx, func() { _ = nc.Close() })()
+		var got ssh.PublicKey
+		greeted := &greeting{Conn: nc}
+		_, _, _, err = ssh.NewClientConn(greeted, net.JoinHostPort(h.Name, strconv.Itoa(h.Port)), &ssh.ClientConfig{
+			HostKeyCallback:   func(_ string, _ net.Addr, key ssh.PublicKey) error { got = key; return errKeyRead },
+			HostKeyAlgorithms: algorithms,
+			ClientVersion:     defaultVersion,
+		})
+		if got != nil {
+			return got, nil
+		}
+		if said, away := greeted.turnedAway(); away {
+			why := "its sshd takes no connections from the gateway right now; check PerSourcePenalties and MaxStartups in its settings, and fail2ban"
+			if said != "" {
+				why += " (it said: " + said + ")"
+			}
+			return nil, errors.New(why)
+		}
+		return nil, err
 	}
 }
