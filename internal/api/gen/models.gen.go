@@ -5892,7 +5892,7 @@ type RunJob struct {
 	Id            string `json:"id"`
 	KeepOnFailure bool   `json:"keep_on_failure"`
 
-	// KeepRefused Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server. The server was terminated.
+	// KeepRefused Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server.
 	KeepRefused *string `json:"keep_refused,omitempty"`
 
 	// KeepUntil When the output and artifacts are deleted.

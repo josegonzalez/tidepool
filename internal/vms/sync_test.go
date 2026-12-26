@@ -101,7 +101,13 @@ func (e *syncEnv) lease(id string, take bool) vms.SyncLease {
 // writer makes a server that holds the lease, restored and running.
 func (e *syncEnv) writer() vms.VM {
 	e.t.Helper()
-	v := e.server()
+	return e.written(e.server())
+}
+
+// written takes a bootstrapping server to running, holding the lease with
+// the home restored.
+func (e *syncEnv) written(v vms.VM) vms.VM {
+	e.t.Helper()
 	if l := e.lease(v.ID, true); l.Role != vms.SyncWriter {
 		e.t.Fatalf("lease = %+v", l)
 	}

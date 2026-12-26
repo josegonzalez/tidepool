@@ -1,16 +1,20 @@
 package vms_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/vms"
+	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
 // A job's server is made as any other, but for its quotas, its volumes
@@ -160,5 +164,133 @@ func TestKeepJobServerThatGoes(t *testing.T) {
 		if !errors.Is(err, vms.ErrNotFound) || refused != "" || !got.Job {
 			t.Errorf("%s: KeepJobTx() = %q, %v; still a job's %v", want, refused, err, got.Job)
 		}
+	}
+}
+
+// jobWriter makes a job's server that holds its owner's sync home, whose
+// pushes fail; the job is in state.
+func (e *syncEnv) jobWriter(state string) vms.VM {
+	e.t.Helper()
+	tpl := e.template("synced-jobs", strings.TrimSuffix(syncSpec, "}")+`, "jobs": {"attach_volumes": true}}`)
+	v, job, err := e.svc.CreateJob(e.ctx, e.ada, vms.CreateRequest{Template: tpl.ID}, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.runOK(job)
+	e.exec(`INSERT INTO run_jobs (id, seq, user_id, vm_id, template_id, command, max_runtime_seconds, token, state, created_at)
+		VALUES ('job', 1, ?, ?, ?, 'make', 60, 't', ?, ?)`, vmstest.Ada, v.ID, tpl.ID, state, e.clock.Now())
+	if v = e.written(v); !v.Job {
+		e.t.Fatalf("the server = %+v", v)
+	}
+	e.failPushes()
+	return v
+}
+
+// putBack runs a terminate whose pushes fail until the server comes back.
+func (e *syncEnv) putBack(job jobs.Job, err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.run(job); err == nil {
+		e.t.Fatal("the first attempt finished")
+	}
+	e.clock.Advance(vms.FinalPushLimit + time.Second)
+	e.runOK(job)
+}
+
+// The server of a job that ended comes back from a terminate that
+// couldn't push its home as an ordinary one: it counts toward its owner's
+// quotas and caps, which don't hold it back, and says why it is there.
+func TestJobServerPutBack(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		terminate func(e *syncEnv, id string) (vms.VM, jobs.Job, error)
+		want      vms.State
+	}{
+		"by its owner": {func(e *syncEnv, id string) (vms.VM, jobs.Job, error) { return e.svc.Terminate(e.ctx, id) }, vms.StateRunning},
+		"by the system": {func(e *syncEnv, id string) (vms.VM, jobs.Job, error) {
+			return e.svc.TerminateJob(e.ctx, id, "job_errored")
+		}, vms.StateStopped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSyncEnv(t)
+			v := e.jobWriter("errored")
+			e.Config.Quotas.ConcurrentVMs = config.CountQuota{Limit: 1, Action: "block"}
+			_, job, err := c.terminate(e, v.ID)
+			e.putBack(job, err)
+			e.wantState(v.ID, c.want)
+			got, _ := e.svc.Get(e.ctx, v.ID)
+			if got.Job {
+				t.Error("it is still a job's")
+			}
+			if st, _ := e.svc.SyncStatusOf(e.ctx, got); !strings.Contains(st.Attention, "its job ended, so it is an ordinary server of yours now") {
+				t.Errorf("attention = %q", st.Attention)
+			} else if strings.Contains(st.Attention, "server quotas once you start it") != (c.want == vms.StateStopped) {
+				t.Errorf("attention of a %s server = %q", c.want, st.Attention)
+			}
+			if !strings.Contains(e.eventLog(v.ID), "put back after its job ended") {
+				t.Errorf("events: %s", e.eventLog(v.ID))
+			}
+			// A cap stops it while it runs, as any server.
+			var capped []string
+			e.Quotas.OnStop(func(_ context.Context, id string) error { capped = append(capped, id); return nil })
+			e.Config.Quotas.VMHours = config.AmountQuota{Limit: 0, Action: "stop"}
+			if _, err := e.Quotas.Sweep(e.ctx); err != nil || slices.Contains(capped, v.ID) != (c.want == vms.StateRunning) {
+				t.Errorf("the cap stopped %q, %v", capped, err)
+			}
+			e.Config.Quotas.VMHours = config.AmountQuota{Limit: config.Unlimited}
+			// Nothing takes it for a job's any more.
+			if _, _, err := e.svc.TerminateJob(e.ctx, v.ID, "job_errored"); err != nil {
+				t.Errorf("TerminateJob() = %v", err)
+			}
+			e.wantState(v.ID, c.want)
+			_, _, err = e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "go-dev"})
+			if full := errors.As(err, new(*quotas.ExceededError)); full != (c.want == vms.StateRunning) {
+				t.Errorf("another server beside it: %v", err)
+			}
+		})
+	}
+}
+
+// One whose job still runs stays the job's, which terminates it again as
+// it ends.
+func TestJobServerPutBackWhileItsJobRuns(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	v := e.jobWriter("running")
+	_, job, err := e.svc.Terminate(e.ctx, v.ID)
+	e.putBack(job, err)
+	e.wantState(v.ID, vms.StateRunning)
+	if got, _ := e.svc.Get(e.ctx, v.ID); !got.Job {
+		t.Error("it isn't the job's any more")
+	}
+}
+
+// Starting the stopped server of a job that ended makes it an ordinary
+// one, within its owner's quotas.
+func TestStartAJobServer(t *testing.T) {
+	t.Parallel()
+	e := newSyncEnv(t)
+	v := e.jobWriter("errored")
+	e.stopUnpushed(v.ID)
+	e.Config.Quotas.ConcurrentVMs = config.CountQuota{Limit: 0, Action: "block"}
+	if _, _, err := e.svc.Start(e.ctx, v.ID); !errors.As(err, new(*quotas.ExceededError)) {
+		t.Errorf("a start past the quota = %v", err)
+	}
+	if got, _ := e.svc.Get(e.ctx, v.ID); !got.Job || got.State != vms.StateStopped {
+		t.Errorf("after a refused start: %+v", got)
+	}
+	e.Config.Quotas.ConcurrentVMs = config.CountQuota{Limit: 1, Action: "block"}
+	started, _, err := e.svc.Start(e.ctx, v.ID)
+	if err != nil || started.Job {
+		t.Fatalf("Start() = %+v, %v", started, err)
+	}
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.Job || got.State != vms.StateBootstrapping {
+		t.Errorf("the started server = %+v", got)
+	}
+	if _, _, err := e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "go-dev"}); !errors.As(err, new(*quotas.ExceededError)) {
+		t.Errorf("another server beside it: %v", err)
 	}
 }

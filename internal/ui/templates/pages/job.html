@@ -45,7 +45,7 @@
   <p class="notice" role="status" data-server-kept>The command failed, so the job kept its server: <a href="{{.ServerHref}}">{{.Server}}</a> is now an ordinary server of yours, with its timers and cost.</p>
   {{- end}}
   {{- with .KeepRefused}}
-  <p class="notice notice-warn" role="status" data-keep-refused>The command failed, but the job's server wasn't kept and was terminated: {{.}}.</p>
+  <p class="notice notice-warn" role="status" data-keep-refused>The command failed, but the job's server wasn't kept: {{.}}.</p>
   {{- end}}
   <div class="server-columns">
     <div class="server-main">

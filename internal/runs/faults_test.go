@@ -45,11 +45,11 @@ func (f *flaky) Get(ctx context.Context, id string) (vms.VM, error) {
 	return f.Servers.Get(ctx, id)
 }
 
-func (f *flaky) TerminateFor(ctx context.Context, id, reason string) (vms.VM, jobs.Job, error) {
+func (f *flaky) TerminateJob(ctx context.Context, id, reason string) (vms.VM, jobs.Job, error) {
 	if err := take(&f.mu, &f.termErr); err != nil {
 		return vms.VM{}, jobs.Job{}, err
 	}
-	return f.Servers.TerminateFor(ctx, id, reason)
+	return f.Servers.TerminateJob(ctx, id, reason)
 }
 
 func (f *flaky) KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.RecordFunc, id string) (string, error) {
@@ -282,5 +282,25 @@ func TestNewDefaults(t *testing.T) {
 	}
 	if _, err := s.archive(); !errors.Is(err, archive.ErrNoBackend) {
 		t.Errorf("archive() = %v", err)
+	}
+}
+
+// The server of a job that ended isn't terminated any more once it is an
+// ordinary one, as when it came back with a home it couldn't push.
+func TestReapLeavesOrdinaryServers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	f := &flaky{Servers: e.Service, termErr: []error{errors.New("busy")}}
+	e.svc.o.Servers = f
+	j, c := e.running(StartRequest{})
+	c.end(result(j, jobrun.StateExited, 0), 0)
+	j = e.done(j.ID)
+	_, err := e.Store.DB().Exec(`UPDATE vms SET is_job = 0 WHERE id = ?`, j.VMID)
+	e.check(err)
+	e.svc.reap(t.Context())
+	// Nor when it became one after it was listed.
+	e.svc.terminate(t.Context(), j.VMID, string(j.State))
+	if v := e.vm(j.VMID); v.State != vms.StateRunning {
+		t.Errorf("the server is %s", v.State)
 	}
 }

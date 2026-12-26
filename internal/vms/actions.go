@@ -310,16 +310,36 @@ func (s *Service) KeepJobTx(ctx context.Context, tx *sql.Tx, record activity.Rec
 			return "", err
 		}
 	}
+	return "", s.ordinaryTx(ctx, tx, id, "kept after its job failed; it is an ordinary server from here")
+}
+
+// ordinaryTx makes a job's server an ordinary one of its owner's, saying
+// why in its events.
+func (s *Service) ordinaryTx(ctx context.Context, tx *sql.Tx, id, why string) error {
 	now := s.clock.Now().UTC()
 	// Its hours so far were a job's.
 	if err := s.closePeriodTx(ctx, tx, id, now); err != nil {
-		return "", err
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE vms SET is_job = 0, accrued_at = CASE WHEN accrued_at IS NULL THEN NULL ELSE ? END
 		WHERE id = ?`, now, id); err != nil {
-		return "", err
+		return err
 	}
-	return "", s.eventTx(ctx, tx, id, "job", "kept after its job failed; it is an ordinary server from here")
+	return s.eventTx(ctx, tx, id, "job", why)
+}
+
+// jobOverTx reports whether v is a job's server whose job has ended. One
+// that comes back, as its home couldn't be pushed or its owner starts it,
+// is an ordinary server from then on, or it would count toward neither
+// the servers nor the jobs of its owner (§7.31).
+func jobOverTx(ctx context.Context, tx *sql.Tx, v VM) (bool, error) {
+	if !v.Job {
+		return false, nil
+	}
+	var live int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_jobs WHERE vm_id = ? AND state IN ('starting', 'running', 'collecting')`,
+		v.ID).Scan(&live)
+	return err == nil && live == 0, err
 }
 
 // claimedTx finishes a create that claimed the pool server v: it audits
@@ -584,10 +604,12 @@ func (s *Service) enqueue(ctx context.Context, kind string, job *jobs.Job, opts 
 // Start starts a stopped server (§7.4.5): it is bootstrapping until its
 // agent connects again. The owner's quotas are checked first (§7.21):
 // one that refuses answers a *quotas.ExceededError, and the server's
-// Warnings hold the quota warnings. Audited as vm.start.
+// Warnings hold the quota warnings. The server of a job that ended is an
+// ordinary one from then on. Audited as vm.start.
 func (s *Service) Start(ctx context.Context, id string) (VM, jobs.Job, error) {
 	var job jobs.Job
 	var warnings []string
+	over := false
 	enqueue := s.enqueue(ctx, KindStart, &job)
 	v, err := s.transition(ctx, id, []State{StateStopped}, StateBootstrapping, "vm.start", func(tx *sql.Tx, v VM) error {
 		if err := ownerEnabledTx(ctx, tx, v.OwnerID); err != nil {
@@ -604,9 +626,19 @@ func (s *Service) Start(ctx context.Context, id string) (VM, jobs.Job, error) {
 				return err
 			}
 		}
+		var err error
+		if over, err = jobOverTx(ctx, tx, v); err != nil {
+			return err
+		}
+		if over {
+			if err := s.ordinaryTx(ctx, tx, v.ID, "started after its job ended; it is an ordinary server from here"); err != nil {
+				return err
+			}
+		}
 		return enqueue(tx, v)
 	})
 	v.Warnings = warnings
+	v.Job = v.Job && !over
 	return v, job, err
 }
 
@@ -725,6 +757,13 @@ func (s *Service) StopFor(ctx context.Context, id, reason string) (VM, jobs.Job,
 // the reason.
 func (s *Service) TerminateFor(ctx context.Context, id, reason string) (VM, jobs.Job, error) {
 	v, job, _, err := s.actFor(ctx, id, StateTerminating, sysAction{reason: reason})
+	return v, job, err
+}
+
+// TerminateJob is TerminateFor for the server of a job that ended: one
+// that is an ordinary server by now is left alone.
+func (s *Service) TerminateJob(ctx context.Context, id, reason string) (VM, jobs.Job, error) {
+	v, job, _, err := s.actFor(ctx, id, StateTerminating, sysAction{reason: reason, due: func(v VM) bool { return v.Job }})
 	return v, job, err
 }
 

@@ -8740,7 +8740,7 @@ components:
           description: Whether the job failed and kept its server.
         keep_refused:
           type: string
-          description: Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server. The server was terminated.
+          description: Why a failed job that asked to keep its server didn't - the owner's server quota that refused one more server.
         output_bytes:
           type: integer
           format: int64
