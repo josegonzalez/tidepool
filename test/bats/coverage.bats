@@ -6,7 +6,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   # The tests check the script's defaults, whatever the caller set.
-  unset COVERAGE_THRESHOLD COVERAGE_PROFILE
+  unset COVERAGE_THRESHOLD COVERAGE_PROFILE GOMAXPROCS GOFLAGS
 
   module="$BATS_TEST_TMPDIR/module"
   mkdir -p "$module/scripts" "$module/covered" "$module/cmd/tidepool" "$module/gen"
@@ -148,4 +148,30 @@ EOF
   run_coverage
   [ "$status" -ne 0 ]
   [[ "$output" == *"boom"* ]]
+}
+
+# with_go_args has a go that prints how it is called to test, and fails.
+with_go_args() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho "go $*"\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/go"
+  chmod +x "$BATS_TEST_TMPDIR/bin/go"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+}
+
+@test "GOMAXPROCS and -p in GOFLAGS limit the packages run at once" {
+  with_go_args
+  GOMAXPROCS=2 run_coverage
+  [[ "$output" == "go test "* && "$output" != *" -p "* ]]
+  GOFLAGS="-mod=mod -p=2" run_coverage
+  [[ "$output" == "go test "* && "$output" != *" -p "* ]]
+}
+
+@test "half as many packages again as cores run at once by default" {
+  if grep -q '^[0-9]' /sys/fs/cgroup/cpu.max 2>/dev/null; then
+    skip "the container has a CPU limit"
+  fi
+  with_go_args
+  cores="$(getconf _NPROCESSORS_ONLN)"
+  run_coverage
+  [[ "$output" == *" -p $((cores + (cores + 1) / 2)) "* ]]
 }
