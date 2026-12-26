@@ -502,8 +502,9 @@ func (s *Service) transitionChecked(ctx context.Context, id string, from []State
 func (s *Service) endedRunsTx(ctx context.Context, tx *sql.Tx, id string, to State) error {
 	now := s.clock.Now().UTC()
 	var dotfiles, secrets sql.NullTime
-	if err := tx.QueryRowContext(ctx, `SELECT dotfiles_run_at, secrets_refresh_at FROM vms WHERE id = ?`, id).
-		Scan(&dotfiles, &secrets); err != nil {
+	var scheduled bool
+	if err := tx.QueryRowContext(ctx, `SELECT dotfiles_run_at, secrets_refresh_at, secrets_refresh_scheduled FROM vms WHERE id = ?`, id).
+		Scan(&dotfiles, &secrets, &scheduled); err != nil {
 		return err
 	}
 	why := "the server is " + string(to)
@@ -516,7 +517,8 @@ func (s *Service) endedRunsTx(ctx context.Context, tx *sql.Tx, id string, to Sta
 			return err
 		}
 	}
-	if !secrets.Valid || now.Sub(secrets.Time) >= secretsRefreshStale {
+	// Nothing was written of a scheduled refresh.
+	if !secrets.Valid || scheduled || secretsStale(secrets.Time, now) {
 		return nil
 	}
 	return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: StatusFailed,
@@ -535,7 +537,7 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	// of the server's secrets (§7.19.2): one asked for before a stop or a
 	// start isn't under way after it.
 	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL, dotfiles_run_at = NULL,
-		secrets_refresh_at = NULL`
+		secrets_refresh_at = NULL, secrets_refresh_due_at = NULL, secrets_refresh_tried_at = NULL, secrets_failures = 0, secrets_failing_since = NULL, secrets_error = ''`
 	args := []any{string(to), now, nullStr(errMsg), now}
 	switch to {
 	case StateRunning:
@@ -554,6 +556,10 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 		// The bootstrap run ends with the states it runs in, so a start
 		// makes a new one and a stale report counts for nothing.
 		q += `, bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL`
+	}
+	if to == StateProvisioning || to == StateBootstrapping {
+		// The start's secrets step says which it skips.
+		q += `, secrets_skipped = ''`
 	}
 	if to == StateTerminated {
 		q += `, terminated_at = ?`

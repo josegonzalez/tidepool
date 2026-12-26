@@ -122,3 +122,29 @@ func TestRefreshSecretsRoute(t *testing.T) {
 		t.Errorf("no problem = %d %q", status, msg)
 	}
 }
+
+// TestServerSecretsHealth: the detail says when the server last fetched its
+// secrets and how the scheduled refreshes fail, to its owner and admins.
+func TestServerSecretsHealth(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	v := h.create("ada", `{"template":"go-dev"}`)
+	path := "/api/vms/" + v.Vm.Id
+	health := func() *gen.SecretsRefreshHealth {
+		t.Helper()
+		var out gen.VM
+		h.expect("ada", http.MethodGet, path, "", http.StatusOK).JSON(t, &out)
+		return out.SecretsRefresh
+	}
+	if got := health(); got != nil {
+		t.Errorf("before a fetch = %+v", got)
+	}
+	at := h.Clock.Now().UTC()
+	if _, err := h.Store.DB().Exec(`UPDATE vms SET secrets_refreshed_at = ?, secrets_failures = 1, secrets_failing_since = ?, secrets_error = 'no'
+		WHERE id = ?`, at, at, v.Vm.Id); err != nil {
+		t.Fatal(err)
+	}
+	if got := health(); got == nil || !got.LastSuccessAt.Equal(at) || got.Failures != 1 || !got.FailingSince.Equal(at) || *got.Error != "no" {
+		t.Errorf("after a failure = %+v", got)
+	}
+}

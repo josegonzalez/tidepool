@@ -433,6 +433,44 @@ type progressLine struct {
 	ISO   string
 }
 
+// secretsHealthView is when a server last fetched its secrets, how often
+// it does so on its own, and what the last scheduled refreshes failed with.
+type secretsHealthView struct {
+	// At is nil when the server never fetched them.
+	At, Since *timeText
+	Interval  string
+	Failures  int
+	Warn      bool
+	Error     string
+}
+
+// secretsHealth is the server's secretsHealthView, nil without a refresh
+// or an interval.
+func (u *UI) secretsHealth(ctx context.Context, v vms.VM) (*secretsHealthView, error) {
+	if u.secrets == nil || v.State != vms.StateRunning {
+		return nil, nil
+	}
+	interval, err := u.vms.SecretsInterval(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	h := v.Secrets
+	if h.At.IsZero() && interval == 0 {
+		return nil, nil
+	}
+	out := &secretsHealthView{Failures: h.Failures, Warn: h.Warn(), Error: h.Error}
+	if interval > 0 {
+		out.Interval = config.FormatDuration(interval)
+	}
+	if !h.At.IsZero() {
+		out.At = new(timeOf(h.At))
+	}
+	if !h.Since.IsZero() {
+		out.Since = new(timeOf(h.Since))
+	}
+	return out, nil
+}
+
 // serverDetailView is a server's detail page.
 type serverDetailView struct {
 	VM       serverView
@@ -473,6 +511,9 @@ type serverDetailView struct {
 	// SecretsRefresh offers fetching the server's secrets again
 	// (§7.19.2).
 	SecretsRefresh bool
+	// Secrets is how the refreshes of the server's secrets go, for its
+	// owner and admins; nil when there is nothing to say.
+	Secrets *secretsHealthView
 	// Previews is the previews card, nil when previews aren't served
 	// (previews.go).
 	Previews *previewsView
@@ -595,6 +636,9 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	for i, e := range evs {
+		evs[i] = e.For(reach.Owner)
+	}
 	// The page follows the server's own stream from where its log was
 	// read, appending the lines that come after.
 	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),
@@ -637,6 +681,10 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 	d.Joins = u.joins(r, v.ID)
 	// The volumes and the sync home are the owner's.
 	if reach.Owner {
+		if d.Secrets, err = u.secretsHealth(r.Context(), v); err != nil {
+			u.serversFailed(w, r, err)
+			return
+		}
 		if d.Storage, err = u.storage(r.Context(), v); err != nil {
 			u.serversFailed(w, r, err)
 			return

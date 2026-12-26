@@ -48,7 +48,7 @@ func SecretsRefreshProblem(err error) (int, string) {
 	case errors.Is(err, vms.ErrSecretsRefreshBusy):
 		return http.StatusTooManyRequests, "You asked for too many secrets refreshes. Try again in a minute."
 	case errors.Is(err, vms.ErrSecretsRefreshing):
-		return http.StatusConflict, "A secrets refresh is under way on this server. Its progress log shows it; try again once it is done."
+		return http.StatusConflict, "A secrets refresh is under way on this server. Try again once it is done."
 	case errors.Is(err, vms.ErrNoSecretsRefresh):
 		if why, ok := strings.CutPrefix(err.Error(), vms.ErrNoSecretsRefresh.Error()+": "); ok {
 			return http.StatusConflict, "The secrets can't be refreshed: " + why + "."

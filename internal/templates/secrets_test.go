@@ -103,3 +103,23 @@ func TestSecretStoreMustExist(t *testing.T) {
 		t.Error("users without servers")
 	}
 }
+
+// TestSecretStoreRefreshers finds the templates that refresh their servers'
+// secrets from each store.
+func TestSecretStoreRefreshers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *config.Config) {
+		c.SecretStores = config.SecretStores{{Name: "Vault", Type: secrets.TypeVault, Audience: "a", Address: "https://v", Role: "r"},
+			{Name: "files", Type: secrets.TypeVault, Audience: "a", Address: "https://v", Role: "r"}}
+		const refs = `"secret_refs":[{"name":"npm","store":"vault","path":"p","env":"NPM_TOKEN"},{"name":"key","store":"files","path":"k"}]`
+		declare(c, "often", `{"provider":"docker","secrets":{"refresh_interval":"1h"},`+refs+`}`)
+		declare(c, "never", `{"provider":"docker",`+refs+`}`)
+	})
+	if _, err := e.svc.SyncConfig(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	by, err := e.svc.SecretStoreRefreshers(t.Context())
+	if err != nil || len(by) != 1 || !slices.Equal(by["vault"], []string{"often"}) {
+		t.Errorf("refreshers = %v, %v", by, err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -61,8 +62,10 @@ type TemplateSettings struct {
 	HomeFiles []homeseed.File `yaml:"home_files"`
 	// SecretRefs are the template's secret refs (§7.19.2): where the
 	// secrets its servers get are, never their values.
-	SecretRefs    []secrets.Ref `yaml:"secret_refs"`
-	Devcontainers bool          `yaml:"devcontainers"`
+	SecretRefs []secrets.Ref `yaml:"secret_refs"`
+	// Secrets is how the servers' secrets are kept up to date (§7.19.2).
+	Secrets       TemplateSecrets `yaml:"secrets"`
+	Devcontainers bool            `yaml:"devcontainers"`
 	// Sudo gives the server's owner passwordless sudo (§7.9.2); true
 	// unless the template turns it off.
 	Sudo bool `yaml:"sudo"`
@@ -78,6 +81,20 @@ type TemplateSettings struct {
 
 	TemplateDefaults `yaml:",inline"`
 }
+
+// TemplateSecrets is how a template's running servers get changed secrets
+// (§7.19.2).
+type TemplateSecrets struct {
+	// RefreshInterval is how often each fetches its secrets again, from
+	// MinSecretsRefresh to MaxSecretsRefresh; 0, the default, is never.
+	RefreshInterval Duration `yaml:"refresh_interval"`
+}
+
+// The shortest and the longest secrets.refresh_interval.
+const (
+	MinSecretsRefresh = 15 * time.Minute
+	MaxSecretsRefresh = 7 * 24 * time.Hour
+)
 
 // ProviderOptions maps an option's name to its value. Names follow the
 // rule of environment variable names, and values are plain text.
@@ -601,6 +618,9 @@ func (s TemplateSettings) validate(ch *checker, p string) {
 		ch.add(key, "%s", pr.Msg)
 	}
 	validateSecretRefs(ch, p, s)
+	if d := s.Secrets.RefreshInterval.Std(); d != 0 && (d < MinSecretsRefresh || d > MaxSecretsRefresh) {
+		ch.add(p+"secrets.refresh_interval", "must be off, or from %s to %s", FormatDuration(MinSecretsRefresh), FormatDuration(MaxSecretsRefresh))
+	}
 	ch.oneOf(p+"connect.on_stopped", s.Connect.OnStopped, "create", "prompt", "refuse")
 	s.RecordingRetention.validate(ch, p+"recording_retention.")
 	if s.Pool.Region != "" && !slices.Contains(s.Regions, s.Pool.Region) {

@@ -443,6 +443,12 @@ func (s *Service) ReportStep(ctx context.Context, id string, r StepReport) error
 				return err
 			}
 		}
+		if r.Step == StepSecrets && r.Status == StatusSucceeded {
+			skipped, _ := skippedSecrets(r.Detail)
+			if err := s.secretsFetchedTx(ctx, tx, id, skipped, true); err != nil {
+				return err
+			}
+		}
 		if r.Status == StatusSucceeded {
 			if err := s.dotfilesPendingTx(ctx, tx, id, ru.steps, r); err != nil {
 				return err
@@ -554,7 +560,11 @@ func (s *Service) Bootstrapped(ctx context.Context, id string, r Result) error {
 		}
 		if !r.OK {
 			msg := "the bootstrap step " + r.Step + " failed"
-			if e := printableStart(r.Error, maxError); e != "" {
+			if r.Step == StepSecrets {
+				// People the server is shared with see this, and not the
+				// names of its secrets and stores (Event.For).
+				msg += "; its line in the progress log says why"
+			} else if e := printableStart(r.Error, maxError); e != "" {
 				msg += ": " + strings.ReplaceAll(e, "\n", " ")
 			}
 			if cur, err = s.setStateTx(ctx, tx, cur, StateFailed, msg); err != nil {

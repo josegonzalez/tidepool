@@ -846,6 +846,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// queue's stop and terminate jobs.
 	timersDone := make(chan struct{})
 	go func() { vmSvc.RunTimers(runCtx); close(timersDone) }()
+	// Templates may have their servers' secrets fetched again on an
+	// interval (§7.19.2).
+	secretsDone := make(chan struct{})
+	go func() { vmSvc.RunSecretsRefreshes(runCtx); close(secretsDone) }()
 	quotasDone := make(chan struct{})
 	go func() { quotaSvc.Run(runCtx); close(quotasDone) }()
 	// Degraded providers are probed every minute, and failed, stuck and
@@ -943,6 +947,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	<-enrollDone
 	<-reconcileDone
 	<-timersDone
+	<-secretsDone
 	// The gateway's sessions have closed: their activity is kept for the
 	// idle timers after the restart.
 	if ferr := vmSvc.FlushActivity(context.Background()); ferr != nil {

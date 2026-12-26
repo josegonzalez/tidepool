@@ -306,6 +306,27 @@ func names(ctx context.Context, q querier, query string) ([]string, error) {
 // since such a server still fetches that version's secrets. It is for
 // refusing to delete a store and for telling which are missing.
 func (s *Service) SecretStoreUsers(ctx context.Context) (map[string][]string, error) {
+	return s.storeUsers(ctx, func(set config.TemplateSettings) map[string]bool { return secrets.StoreNames(set.SecretRefs) })
+}
+
+// SecretStoreRefreshers returns, as SecretStoreUsers does, which of them
+// refresh their servers' secrets from the store on an interval.
+func (s *Service) SecretStoreRefreshers(ctx context.Context) (map[string][]string, error) {
+	return s.storeUsers(ctx, RefreshedStores)
+}
+
+// RefreshedStores are the stores, in lower case, that the template's
+// servers log in to on its secrets.refresh_interval; none without one. A
+// ref with neither a variable nor a file is for a home file, which a
+// refresh doesn't write.
+func RefreshedStores(set config.TemplateSettings) map[string]bool {
+	if set.Secrets.RefreshInterval == 0 {
+		return nil
+	}
+	return secrets.StoreNames(slices.DeleteFunc(slices.Clone(set.SecretRefs), func(r secrets.Ref) bool { return r.Env == "" && r.File == "" }))
+}
+
+func (s *Service) storeUsers(ctx context.Context, stores func(config.TemplateSettings) map[string]bool) (map[string][]string, error) {
 	q := s.st.ReadDB()
 	c, err := s.view(ctx, q)
 	if err != nil {
@@ -322,7 +343,7 @@ func (s *Service) SecretStoreUsers(ctx context.Context) (map[string][]string, er
 			continue
 		}
 		current[t.ID] = t.Version
-		for name := range secrets.StoreNames(t.Settings.SecretRefs) {
+		for name := range stores(t.Settings) {
 			out[name] = append(out[name], t.Name)
 		}
 	}
@@ -343,7 +364,7 @@ func (s *Service) SecretStoreUsers(ctx context.Context) (map[string][]string, er
 			continue
 		}
 		settings, _ := resolve(c, config.TemplateSpec(spec))
-		for store := range secrets.StoreNames(settings.SecretRefs) {
+		for store := range stores(settings) {
 			out[store] = append(out[store], fmt.Sprintf("%s v%d", name, version))
 		}
 	}

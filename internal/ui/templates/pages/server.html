@@ -295,13 +295,26 @@
         </form>
       </section>
       {{- end}}
-      {{- if .SecretsRefresh}}
+      {{- if or .SecretsRefresh .Secrets}}
       <section class="card" aria-labelledby="secrets-heading" data-secrets-refresh>
-        <div class="card-head"><h2 id="secrets-heading">Secrets</h2><span class="grow"></span><a class="muted small" href="/account/secrets">Your secrets</a></div>
+        <div class="card-head"><h2 id="secrets-heading">Secrets</h2><span class="grow"></span>{{if .SecretsRefresh}}<a class="muted small" href="/account/secrets">Your secrets</a>{{end}}</div>
+        {{- with .Secrets}}
+        {{- if .Warn}}
+        <p class="notice notice-warn" role="status" data-secrets-failing>The last {{.Failures}} scheduled refreshes of this server's secrets failed{{with .Since}}, since <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}. The server keeps the values it has, which may be out of date, and tries again at each interval. The last error: {{.Error}}</p>
+        {{- end}}
+        <dl class="facts">
+          <div><dt>Last fetched</dt><dd data-secrets-fetched>{{with .At}}<time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{else}}not yet{{end}}</dd></div>
+          {{- with .Interval}}
+          <div><dt>Refreshed</dt><dd data-secrets-interval>every {{.}}, while the server runs</dd></div>
+          {{- end}}
+        </dl>
+        {{- end}}
+        {{- if .SecretsRefresh}}
         <form method="post" action="/vms/{{$vm.ID}}/secrets/refresh" class="home-apply">
-          <p class="muted">The server fetched its secrets when it started. Fetch them again to pick up a rotated value or a changed secret ref: the variables and files are replaced, and the files Tidepool wrote for refs you removed are deleted, unless you changed them or your home is a network home. Only sessions you start afterwards get the new variables; running ones keep theirs. The progress log below shows what was fetched.</p>
+          <p class="muted">Fetch the server's secrets again to pick up a rotated value or a changed secret ref: the variables and files are replaced, and the files Tidepool wrote for refs you removed are deleted, unless you changed them or your home is a network home. Only sessions you start afterwards get the new variables; running ones keep theirs. The progress log below shows what was fetched.</p>
           <button class="btn" type="submit">Refresh secrets</button>
         </form>
+        {{- end}}
       </section>
       {{- end}}
       <section class="card" aria-labelledby="progress-heading">

@@ -667,3 +667,66 @@ func TestSecretsStepLimits(t *testing.T) {
 		t.Errorf("a login out of time = %q, %v", out, err)
 	}
 }
+
+// TestFailedFilesDontKeepOldSecrets: a write of the secret files that
+// fails, which the owner's processes can bring about each time, doesn't keep
+// a variable or a file that was changed or taken away.
+func TestFailedFilesDontKeepOldSecrets(t *testing.T) {
+	t.Parallel()
+	h := newSecretHome(t)
+	h.refs(fileRef(".old"), gen.AgentSecretRef{Source: source("gone", "vault", "npm", "token", false), Env: new("GONE")})
+	h.refresh()
+	write := h.seeder.write
+	vars := func() string { return strings.Join(h.owner.secretEnv(10000), " ") }
+	fails := func(err error) {
+		seeder := *h.seeder
+		seeder.write = func(context.Context, gen.AgentAccount, string, bool, map[string]bool, io.Reader) (homeseed.Result, error) {
+			return homeseed.Result{}, err
+		}
+		h.seeder = &seeder
+	}
+	fails(errors.New("no space"))
+	h.refs(fileRef(".new"), gen.AgentSecretRef{Source: source("kept", "vault", "npm", "token", false), Env: new("KEPT")})
+	late, cancel := context.WithDeadline(t.Context(), time.Now().Add(time.Hour))
+	defer cancel()
+	out, err := h.fetchSecrets(late, h.p, true)
+	if err == nil || !strings.Contains(err.Error(), "the secret variables were set, but the files weren't all written: ") ||
+		!strings.Contains(err.Error(), "no space") {
+		t.Errorf("the refresh = %v", err)
+	}
+	h.has(out, "removed 1 secret files of refs no longer set")
+	env := vars()
+	if strings.Contains(env, "GONE") || !strings.Contains(env, "KEPT") {
+		t.Errorf("the variables = %q", env)
+	}
+	// A writer that stays has the remover left out, and one that was ended
+	// with the refresh ends it.
+	fails(&staysError{also: []error{errUnsaid}})
+	h.refs(fileRef(".new"))
+	if _, err := h.fetchSecrets(t.Context(), h.p, true); !errors.Is(err, errStays) {
+		t.Errorf("a writer that stays = %v", err)
+	}
+	if env := vars(); strings.Contains(env, "KEPT") {
+		t.Errorf("the variables after a writer that stays = %q", env)
+	}
+	fails(errors.New("no space"))
+	seeder := *h.seeder
+	ctx, end := context.WithCancel(t.Context())
+	seeder.write = func(context.Context, gen.AgentAccount, string, bool, map[string]bool, io.Reader) (homeseed.Result, error) {
+		end()
+		return homeseed.Result{}, context.Canceled
+	}
+	h.seeder = &seeder
+	h.refs(fileRef(".new"), gen.AgentSecretRef{Source: source("late", "vault", "npm", "token", false), Env: new("LATE")})
+	if _, err := h.fetchSecrets(ctx, h.p, true); !errors.Is(err, context.Canceled) {
+		t.Errorf("a refresh that was ended = %v", err)
+	}
+	if env := vars(); strings.Contains(env, "LATE") {
+		t.Errorf("the variables after a refresh that was ended = %q", env)
+	}
+	h.seeder.write = write
+	h.refresh()
+	if h.read(".new") != secretValue || !strings.Contains(vars(), "LATE") {
+		t.Error("the next refresh didn't write the secrets")
+	}
+}

@@ -286,3 +286,22 @@ func TestNeedsAttentionHeldServers(t *testing.T) {
 	check(t, err)
 	h.send("ada", http.MethodGet, "/api/admin/needs-attention", "", http.StatusInternalServerError)
 }
+
+func TestNeedsAttentionFailingSecrets(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	v := h.running("stale")
+	since := h.Clock.Now().UTC()
+	_, err := h.Store.DB().Exec(`UPDATE vms SET secrets_failures = 2, secrets_failing_since = ?, secrets_error = 'HTTP 503' WHERE id = ?`, since, v.ID)
+	check(t, err)
+	if got := h.list(); len(got.FailingSecrets) != 0 {
+		t.Fatalf("after 2 failures = %+v", got.FailingSecrets)
+	}
+	_, err = h.Store.DB().Exec(`UPDATE vms SET secrets_failures = 3 WHERE id = ?`, v.ID)
+	check(t, err)
+	got := h.list().FailingSecrets
+	if len(got) != 1 || got[0].Vm.Id != v.ID || got[0].Refresh.Failures != 3 || *got[0].Refresh.Error != "HTTP 503" ||
+		!got[0].Refresh.FailingSince.Equal(since) || got[0].Refresh.LastSuccessAt != nil {
+		t.Fatalf("failing = %+v", got)
+	}
+}

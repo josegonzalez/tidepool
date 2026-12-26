@@ -488,3 +488,29 @@ func TestWriteSeedErrors(t *testing.T) {
 		t.Errorf("EOF counted: %v %v", err, tr.err)
 	}
 }
+
+// TestFailedSeedOwnsOnlyWhatItWrote: of a seed that fails, only the files
+// the writer says it wrote are the seed's.
+func TestFailedSeedOwnsOnlyWhatItWrote(t *testing.T) {
+	t.Parallel()
+	s := &seedArchive{}
+	s.addArchive("a1", "x.zip", zipOf(t, map[string]string{"f": "x", "g": "y"}))
+	h := testSeeder(t, s, t.TempDir())
+	h.write = func(_ context.Context, _ gen.AgentAccount, _ string, _ bool, _ map[string]bool, r io.Reader) (homeseed.Result, error) {
+		_, _ = io.Copy(io.Discard, r)
+		return homeseed.Result{Written: []string{"f"}}, errors.New("no space")
+	}
+	var wrote map[string]bool
+	h.wrote = func(_ gen.AgentAccount, paths map[string]bool) { wrote = paths }
+	p, err := h.prepare(t.Context(), ada(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	if _, err := h.writeSeed(t.Context(), ada(false), p, false, nil); err == nil {
+		t.Error("the seed succeeded")
+	}
+	if len(wrote) != 1 || !wrote["f"] {
+		t.Errorf("the seed's files = %v", wrote)
+	}
+}

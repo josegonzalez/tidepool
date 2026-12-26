@@ -482,12 +482,20 @@ func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh b
 		seen = append(seen, string(f.value))
 	}
 	s.owner.remember(a, seen)
-	// The files first: a write that fails leaves the variables as they
-	// were, and the files written before it with their new values.
+	// The files first. The owner's processes can make writing them fail
+	// each time, which must not keep a secret that was changed or taken
+	// away on the server: the variables, which only root writes, and the
+	// removal of files go on after it, in a time of their own when the
+	// writer used up the step's.
 	holding := map[string][]byte{}
-	res, err := s.writeSecretFiles(ctx, a, files, holding)
-	if err != nil {
-		return "", err
+	res, werr := s.writeSecretFiles(ctx, a, files, holding)
+	if werr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", werr
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), afterWriteTimeout)
+		defer cancel()
 	}
 	var mineEnv, theirEnv []string
 	for _, f := range use {
@@ -522,7 +530,14 @@ func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh b
 		}
 	}
 	p.Secrets = &left
+	if errors.Is(werr, errStays) {
+		// The remover would be held up as the writer is.
+		return secretsSummary(fetched, skipped, len(vars), res, prunedFiles{}), filesFailed(werr)
+	}
 	pruned := s.owner.pruneSecretFiles(ctx, p, holding)
+	if werr != nil {
+		return secretsSummary(fetched, skipped, len(vars), res, pruned), errors.Join(filesFailed(werr), pruned.failed(refresh))
+	}
 	if again := unblocked(files, res.skipped, pruned.removed); len(again) > 0 {
 		more, err := s.writeSecretFiles(ctx, a, again, holding)
 		if err != nil {
@@ -536,6 +551,16 @@ func (s steps) fetchSecrets(ctx context.Context, p gen.AgentBootstrap, refresh b
 		res.skipped = append(res.skipped, more.skipped...)
 	}
 	return secretsSummary(fetched, skipped, len(vars), res, pruned), pruned.failed(refresh)
+}
+
+// afterWriteTimeout bounds what a secrets step still does once writing its
+// files failed.
+const afterWriteTimeout = 10 * time.Second
+
+// filesFailed is a step whose variables were set, and whose files
+// couldn't all be written.
+func filesFailed(err error) error {
+	return fmt.Errorf("the secret variables were set, but the files weren't all written: %w", err)
 }
 
 // failed is why a refresh that couldn't remove the files of refs no longer

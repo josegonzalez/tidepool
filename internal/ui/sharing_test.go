@@ -320,3 +320,26 @@ func TestServersStreamShared(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedServerHidesSecretNames: the server's page shows the names of its
+// secrets and stores to its owner only.
+func TestSharedServerHidesSecretNames(t *testing.T) {
+	t.Parallel()
+	s := newVMSiteWith(t, nil, true)
+	v := s.create("bob", "brave-otter")
+	s.running(v)
+	s.share(v, "user", "gus", s.permSet("pairing", permissions.Permissions{Server: []string{permissions.ServerConnect}}).ID)
+	if _, err := s.Store.DB().Exec(`INSERT INTO vm_events (vm_id, at, kind, detail, step, status) VALUES (?, ?, 'step', 'skipped npm (store vault)',
+		'secrets', 'succeeded')`, v.ID, s.Clock.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET secrets_refreshed_at = ?, secrets_failures = 3, secrets_error = 'the secret deploy' WHERE id = ?`,
+		s.Clock.Now().UTC(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	page := "/vms/" + v.ID
+	expectPage(t, s.send(http.MethodGet, page, nil), http.StatusOK, "secrets succeeded: skipped npm (store vault)", "the secret deploy")
+	w := s.send(http.MethodGet, page, nil, gus()...)
+	expectPage(t, w, http.StatusOK, "secrets succeeded")
+	lacks(t, w, "skipped npm", "the secret deploy")
+}

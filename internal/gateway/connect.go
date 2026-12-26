@@ -850,7 +850,7 @@ func (c *connector) follow(ctx context.Context, term *Term, u auth.User, v vms.V
 			return
 		}
 		printed[e.ID] = true
-		term.Line("  %s  %s", e.At.UTC().Format("15:04:05"), progressText(e))
+		term.Line("  %s  %s", e.At.UTC().Format("15:04:05"), progressText(e.For(u.Role == auth.RoleAdmin || v.OwnerID == u.ID)))
 	}
 	cur := v
 	catchUp := func() error {

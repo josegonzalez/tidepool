@@ -194,7 +194,8 @@ func TestOwnersFilesAreNeverRecorded(t *testing.T) {
 	if _, err := h.fetchSecrets(t.Context(), h.p, true); err == nil || !strings.Contains(err.Error(), "writing the secret files: ") {
 		t.Fatalf("a cut seed = %v", err)
 	}
-	h.recorded(".b", ".n")
+	// .b, whose ref is gone, was removed all the same.
+	h.recorded(".n")
 	// Both are masked: the agent can't be sure of what a writer that
 	// failed left.
 	if got := h.owner.secretFilesState(h.p.Account).Paths; !slices.Contains(got, "/home/ada/.npmrc") || !slices.Contains(got, "/home/ada/.n") {

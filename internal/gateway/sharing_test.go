@@ -309,10 +309,21 @@ func TestSharedServerNeedsConnectAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.setConnect("", "start")
-	s.servers.set(func(f *fakeFleet) { f.onStart = func(v vms.VM) { go f.boot(v.ID) } })
+	s.servers.set(func(f *fakeFleet) {
+		f.onStart = func(v vms.VM) {
+			go func() {
+				f.line(v.ID, vms.Event{Kind: "step", Step: vms.StepSecrets, Status: vms.StatusSucceeded, Detail: "skipped npm (store vault): HTTP 403"})
+				f.boot(v.ID)
+			}()
+		}
+	})
 	tm := command(t, s.mustDial("olga+brave-otter", s.gusKey), "whoami")
 	tm.expect("gus\n")
 	tm.status()
+	// The names of olga's secrets and stores aren't his to see.
+	if got := tm.err.String(); !strings.Contains(got, "secrets succeeded") || strings.Contains(got, "npm") {
+		t.Errorf("the progress log = %q", got)
+	}
 	if started, _ := s.servers.recorded(); !slices.Equal(started, []string{vmID}) {
 		t.Errorf("started %v", started)
 	}

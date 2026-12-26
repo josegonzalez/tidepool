@@ -176,6 +176,19 @@ func list(s []string) []string {
 	return s
 }
 
+// SecretsHealthJSON is how the refreshes of a server's secrets go, as the API
+// shows it.
+func SecretsHealthJSON(h vms.SecretsHealth) gen.SecretsRefreshHealth {
+	out := gen.SecretsRefreshHealth{Failures: h.Failures, Error: optional(h.Error)}
+	if !h.At.IsZero() {
+		out.LastSuccessAt = &h.At
+	}
+	if !h.Since.IsZero() {
+		out.FailingSince = &h.Since
+	}
+	return out
+}
+
 // VMJSON is a server as the API shows it.
 func VMJSON(v vms.VM) gen.VM {
 	out := gen.VM{Id: v.ID, Name: v.Name, OwnerId: v.OwnerID, Owner: v.OwnerName, TemplateId: v.TemplateID,
@@ -306,6 +319,10 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 	if reach.Access.Shared {
 		out.Access, out.AccessPortForwarding = accessJSON(reach.Access.Actions()), &reach.Access.Permissions.PortForwarding
 	}
+	if reach.Owner && (!v.Secrets.At.IsZero() || v.Secrets.Failures > 0) {
+		health := SecretsHealthJSON(v.Secrets)
+		out.SecretsRefresh = &health
+	}
 	if err == nil && a.sharing != nil && reach.Can(permissions.ServerShare) {
 		var grants []auth.Grant
 		if grants, err = a.sharing.ListGrants(r.Context(), v.ID); err == nil {
@@ -326,7 +343,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
-	v, _, err := a.allowed(r, "")
+	v, reach, err := a.allowed(r, "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -338,7 +355,7 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	}
 	out := gen.VMEventList{Items: make([]gen.VMEvent, len(evs))}
 	for i, e := range evs {
-		out.Items[i] = EventJSON(e)
+		out.Items[i] = EventJSON(e.For(reach.Owner))
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }

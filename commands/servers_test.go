@@ -243,6 +243,16 @@ func TestServersCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for failures, want := range map[int]string{0: "", 1: "; the last scheduled refresh failed: HTTP 503",
+		3: "; the last 3 scheduled refreshes failed: HTTP 503"} {
+		if _, err := s.Store.DB().Exec(`UPDATE vms SET secrets_refreshed_at = ?, secrets_failures = ?, secrets_error = 'HTTP 503' WHERE name = 'later'`,
+			s.Clock.Now(), failures); err != nil {
+			t.Fatal(err)
+		}
+		if out := ok(t, "info", "later"); !strings.Contains(out, "Secrets:      last fetched ") || !strings.Contains(out, want) {
+			t.Errorf("info after %d failed refreshes = %q", failures, out)
+		}
+	}
 	if out := ok(t, "info", "later"); !strings.Contains(out, "Agent:        missing") {
 		t.Errorf("info of a server whose agent is missing = %q", out)
 	}

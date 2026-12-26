@@ -319,3 +319,16 @@ templates:
 		}
 	}
 }
+
+func TestTemplateSecretsRefreshInterval(t *testing.T) {
+	t.Parallel()
+	for in, ok := range map[string]bool{"off": true, "15m": true, "36h": true, "7d": true, "14m": false, "8d": false} {
+		set, err := resolve(t, Default(), `{"provider":"d","secrets":{"refresh_interval":"`+in+`"}}`)
+		if refused := err != nil && strings.Contains(err.Error(), "secrets.refresh_interval: must be off, or from 15m to 7d"); refused == ok {
+			t.Errorf("%s: %v", in, err)
+		}
+		if want, _ := ParseDuration(in); set.Secrets.RefreshInterval.Std() != want {
+			t.Errorf("%s = %v", in, set.Secrets)
+		}
+	}
+}

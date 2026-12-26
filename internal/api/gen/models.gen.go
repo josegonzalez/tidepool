@@ -5594,6 +5594,14 @@ type NeedsAttentionDestroy struct {
 // NeedsAttentionDestroyState defines model for NeedsAttentionDestroy.State.
 type NeedsAttentionDestroyState string
 
+// NeedsAttentionFailingSecrets defines model for NeedsAttentionFailingSecrets.
+type NeedsAttentionFailingSecrets struct {
+	// Refresh How the refreshes of the server's secrets go (PRD §7.19.2), on the
+	// detail for its owner and admins only.
+	Refresh SecretsRefreshHealth `json:"refresh"`
+	Vm      VM                   `json:"vm"`
+}
+
 // NeedsAttentionHeldServer defines model for NeedsAttentionHeldServer.
 type NeedsAttentionHeldServer struct {
 	// HeldSince When a system terminate of the server was first skipped.
@@ -5670,6 +5678,11 @@ type NeedsAttentionList struct {
 
 	// FailingPools The warm pools that can't fill (PRD §7.5), as their servers failed 3 times in a row or they can't make servers (`problem`), by template name.
 	FailingPools []Pool `json:"failing_pools"`
+
+	// FailingSecrets Running servers whose scheduled secrets refreshes (PRD §7.19.2)
+	// failed 3 times in a row or more, the longest failing first; at
+	// most 100. They keep the values they have.
+	FailingSecrets []NeedsAttentionFailingSecrets `json:"failing_secrets"`
 
 	// HeldServers Stopped servers holding their sync home's write lease with
 	// changes they couldn't push, whose idle, lifetime or quota
@@ -6953,6 +6966,22 @@ type SecretStoreUpdate struct {
 	UserRefs *bool   `json:"user_refs,omitempty"`
 }
 
+// SecretsRefreshHealth How the refreshes of the server's secrets go (PRD §7.19.2), on the
+// detail for its owner and admins only.
+type SecretsRefreshHealth struct {
+	// Error Why the last of them failed, without any secret's value.
+	Error *string `json:"error,omitempty"`
+
+	// FailingSince When the first of them failed.
+	FailingSince *time.Time `json:"failing_since,omitempty"`
+
+	// Failures How many scheduled refreshes failed in a row; the server keeps the values it has.
+	Failures int `json:"failures"`
+
+	// LastSuccessAt When the server last fetched its secrets, at a start or a refresh; absent when it never did.
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+}
+
 // SecretsRefreshStarted A refresh of the server's secrets that was started (PRD §7.19.2).
 type SecretsRefreshStarted struct {
 	// EventId The id of the progress line that records the request. The refresh is over at the first `secrets` step line after it that `succeeded` or `failed`.
@@ -7445,7 +7474,13 @@ type TemplateSettings struct {
 
 	// SecretRefs The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
 	SecretRefs *[]SecretRefSpec `json:"secret_refs,omitempty"`
-	Sessions   struct {
+
+	// Secrets How running servers get changed secrets (PRD §7.19.2).
+	Secrets struct {
+		// RefreshInterval How often each running server fetches its secrets again, from `15m` to `7d`, or `off` (the default).
+		RefreshInterval *string `json:"refresh_interval,omitempty"`
+	} `json:"secrets"`
+	Sessions struct {
 		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
 
@@ -7680,7 +7715,13 @@ type TemplateSpec struct {
 
 	// SecretRefs The template's secret refs (PRD §7.19.2), which every server made from it gets; each store must exist.
 	SecretRefs *[]SecretRefSpec `json:"secret_refs,omitempty"`
-	Sessions   *struct {
+
+	// Secrets How running servers get changed secrets (PRD §7.19.2).
+	Secrets *struct {
+		// RefreshInterval How often each running server fetches its secrets again, from `15m` to `7d`, or `off` (the default).
+		RefreshInterval *string `json:"refresh_interval,omitempty"`
+	} `json:"secrets,omitempty"`
+	Sessions *struct {
 		// IdleDisconnect A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.
 		IdleDisconnect *Duration `json:"idle_disconnect,omitempty"`
 
@@ -8178,6 +8219,10 @@ type VM struct {
 	// Repo The repository the server was created with (PRD §7.20); absent for none.
 	Repo         *string    `json:"repo,omitempty"`
 	RunningSince *time.Time `json:"running_since,omitempty"`
+
+	// SecretsRefresh How the refreshes of the server's secrets go (PRD §7.19.2), on the
+	// detail for its owner and admins only.
+	SecretsRefresh *SecretsRefreshHealth `json:"secrets_refresh,omitempty"`
 
 	// State Where a server is in its life (PRD §7.1.1).
 	State VMState `json:"state"`

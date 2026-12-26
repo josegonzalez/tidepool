@@ -38,7 +38,7 @@ func MountStreams(o StreamOptions) func(chi.Router) {
 // stream, and shares the caller's open-stream cap with it.
 func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 	p := auth.FromContext(r.Context())
-	v, _, err := Allowed(r.Context(), svc, p, chi.URLParam(r, "id"), "")
+	v, reach, err := Allowed(r.Context(), svc, p, chi.URLParam(r, "id"), "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -51,7 +51,7 @@ func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 			}
 			return ok && id == v.ID
 		},
-		Render: renderStream,
+		Render: func(ev events.Event) ([]byte, error) { return renderStream(ev, reach.Owner) },
 		Key:    "user:" + p.User.ID,
 		Error: func(w http.ResponseWriter, _ *http.Request, status int, code, message string) {
 			server.WriteError(w, status, code, message)
@@ -60,8 +60,9 @@ func stream(w http.ResponseWriter, r *http.Request, svc *vms.Service) {
 }
 
 // renderStream is a server stream event's data: the server, the
-// progress line or the pending warning, as JSON.
-func renderStream(ev events.Event) ([]byte, error) {
+// progress line or the pending warning, as JSON, for the server's owner and
+// admins, or anyone else (vms.Event.For).
+func renderStream(ev events.Event, owner bool) ([]byte, error) {
 	switch d := ev.Data.(type) {
 	case vms.VM:
 		return json.Marshal(VMJSON(d))
@@ -70,7 +71,7 @@ func renderStream(ev events.Event) ([]byte, error) {
 	case vms.SessionsEvent:
 		return []byte("{}"), nil
 	}
-	return json.Marshal(EventJSON(ev.Data.(vms.Line).Event))
+	return json.Marshal(EventJSON(ev.Data.(vms.Line).Event.For(owner)))
 }
 
 // EventJSON is a progress log line as the API shows it.
