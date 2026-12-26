@@ -41,18 +41,13 @@ func (h *host) sh(t *testing.T, script string) string {
 	return dockerExec(t, h.name, "sh", "-ec", script)
 }
 
-// write writes a file on the host.
+// write writes a file on the host. The data is an argument, not standard
+// input: docker exec --interactive hung now and then on CI when its input
+// ended at once.
 func (h *host) write(t *testing.T, path, data string) {
 	t.Helper()
-	args := []string{"exec", "--interactive", h.name, "sh", "-ec", `umask 077; cat > "$0"`, path}
-	if data == "" {
-		// Without standard input: docker exec hung now and then on CI
-		// when its input ended at once, and cat never saw the end.
-		args = []string{"exec", h.name, "sh", "-ec", `umask 077; : > "$0"`, path}
-	}
-	cmd := exec.Command("docker", args...)
-	cmd.Stdin = strings.NewReader(data)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// The data can be a token, so a failure doesn't print the command.
+	if out, err := exec.Command("docker", "exec", h.name, "sh", "-ec", `umask 077; printf %s "$1" > "$0"`, path, data).CombinedOutput(); err != nil {
 		t.Fatalf("writing %s: %v\n%s", path, err, out)
 	}
 }
@@ -116,9 +111,8 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	h.sh(t, "chmod 644 /tmp/ca.pem")
 
 	// A run without root fails before it uses the token.
-	cmd := exec.Command("docker", "exec", "--interactive", "--user", "nobody", h.name, "tidepool", "agent", "enroll",
-		"--agent-url", h.url, "--ca-file", "/tmp/ca.pem", "--state-dir", "/tmp/nobody", "--token-file", "-")
-	cmd.Stdin = strings.NewReader(tok.Token)
+	cmd := exec.Command("docker", "exec", "--user", "nobody", h.name, "sh", "-c",
+		`printf %s "$0" | tidepool agent enroll --agent-url "$1" --ca-file /tmp/ca.pem --state-dir /tmp/nobody --token-file -`, tok.Token, h.url)
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs root") {
 		t.Fatalf("enrolling as nobody = %v\n%s", err, out)
 	}

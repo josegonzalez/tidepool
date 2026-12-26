@@ -82,9 +82,11 @@ func write(t *testing.T, root, rel, body string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	//exectest:never-run a file to sync.
 	if err := os.WriteFile(p, []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}
+	//exectest:never-run a file to sync.
 	if err := os.Chmod(p, mode); err != nil {
 		t.Fatal(err)
 	}

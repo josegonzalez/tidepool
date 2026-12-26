@@ -17,6 +17,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/devcontainer"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
@@ -66,7 +67,7 @@ func newContainerFixture(t *testing.T, rec *devcontainer.Record, answers ...stri
 		}
 	}
 	docker := filepath.Join(t.TempDir(), "docker")
-	_ = os.WriteFile(docker, nil, 0o755)
+	exectest.Write(t, docker, "")
 	f := &containerFixture{host: &hostStreams{}, answers: answers}
 	f.c = &containerStreams{next: f.host, host: f.host, account: func() *gen.AgentAccount { return &gen.AgentAccount{Uid: 1000} },
 		dir: dir, trusted: func(os.FileInfo) bool { return true }, docker: []string{filepath.Join(dir, "missing"), docker},

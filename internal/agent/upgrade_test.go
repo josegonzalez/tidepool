@@ -90,6 +90,7 @@ func (u *upgrading) read(t *testing.T) string {
 func (e *env) newUpgrading(t *testing.T, version, dir string) *upgrading {
 	t.Helper()
 	u := &upgrading{exe: filepath.Join(t.TempDir(), "tidepool"), dir: dir, logs: &logtest.Buffer{}}
+	//exectest:never-run the tests replace exec, and check the mode.
 	if err := os.WriteFile(u.exe, []byte(bin(version)), 0o750); err != nil { // #nosec G306 -- a test binary.
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
 
@@ -20,9 +21,7 @@ func scriptsDir(t *testing.T, names ...string) string {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte("#!/bin/sh\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		exectest.Write(t, filepath.Join(dir, n), "#!/bin/sh\n")
 	}
 	return dir
 }
@@ -31,9 +30,7 @@ func TestResolveScript(t *testing.T) {
 	t.Parallel()
 	dir := scriptsDir(t, "ok.sh", "target.sh")
 	outside := filepath.Join(filepath.Dir(dir), "outside.sh")
-	if err := os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, outside, "#!/bin/sh\n")
 	if err := os.WriteFile(filepath.Join(dir, "plain"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +94,7 @@ func TestScriptStrictModes(t *testing.T) {
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sub, "inner.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, filepath.Join(sub, "inner.sh"), "#!/bin/sh\n")
 	if err := os.Symlink("sub/inner.sh", filepath.Join(dir, "linked.sh")); err != nil {
 		t.Fatal(err)
 	}

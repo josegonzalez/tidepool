@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/josegonzalez/tidepool/internal/exectest"
 )
 
 // running is docker inspect's answer for testID running.
@@ -29,7 +31,7 @@ func session(t *testing.T, rec *Record) (Options, *[]string) {
 		_ = os.WriteFile(File(dir, rec.UID), b, 0o440)
 	}
 	docker := filepath.Join(t.TempDir(), "docker")
-	_ = os.WriteFile(docker, nil, 0o755)
+	exectest.Write(t, docker, "")
 	var ran []string
 	o := Options{Dir: dir, UID: 1000, Trusted: trustAll, Docker: []string{"/nonexistent/docker", docker},
 		Inspect: func(_ context.Context, d string, args ...string) ([]byte, error) {
@@ -157,13 +159,13 @@ func TestRunDocker(t *testing.T) {
 	// RunDocker runs docker with its own environment, reads stdout
 	// alone, and names a missing container.
 	docker := filepath.Join(t.TempDir(), "docker")
-	_ = os.WriteFile(docker, []byte(`#!/bin/sh
+	exectest.Write(t, docker, `#!/bin/sh
 case "$5" in
 inspect) echo "WARNING: something" >&2; echo "`+strings.TrimSpace(running)+`" ;;
 env) env | sort ;;
 *) echo "Error response from daemon: No such container: x" >&2; exit 1 ;;
 esac
-`), 0o755)
+`)
 	out, err := RunDocker(t.Context(), docker, "--config", "/cfg", "--host", DockerSocket, "inspect")
 	if err != nil || string(out) != running {
 		t.Errorf("inspect = %q, %v", out, err)

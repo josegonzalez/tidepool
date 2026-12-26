@@ -14,6 +14,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
@@ -447,9 +448,7 @@ func TestCallDatabaseProvider(t *testing.T) {
 	// So is the script: one that became a link outside the folder is
 	// refused, and counts against the provider.
 	outside := filepath.Join(h.cfg.Storage.DataDir, "evil.sh")
-	if err := os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	exectest.Write(t, outside, "#!/bin/sh\n")
 	if err := os.Remove(real); err != nil {
 		t.Fatal(err)
 	}

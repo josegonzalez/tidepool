@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
 
@@ -21,9 +22,7 @@ func (s *site) addScript(name string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		s.t.Fatal(err)
-	}
+	exectest.Write(s.t, filepath.Join(dir, name), "#!/bin/sh\n")
 }
 
 func TestProvidersPage(t *testing.T) {

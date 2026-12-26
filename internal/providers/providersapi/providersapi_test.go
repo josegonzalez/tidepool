@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -101,9 +102,7 @@ func (h *harness) script(name string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		h.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		h.t.Fatal(err)
-	}
+	exectest.Write(h.t, filepath.Join(dir, name), "#!/bin/sh\n")
 }
 
 func TestProviders(t *testing.T) {
