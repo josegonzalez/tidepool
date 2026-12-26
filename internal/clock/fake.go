@@ -2,6 +2,7 @@ package clock
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -136,6 +137,30 @@ func (f *Fake) Waiters() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.waiters)
+}
+
+// BlockUntilDue waits until, for each of ds, a timer, ticker or AfterFunc
+// callback is due that long from now. Unlike BlockUntil it can't be misled
+// by others that come and go. It returns the context's error if ctx ends
+// first.
+func (f *Fake) BlockUntilDue(ctx context.Context, ds ...time.Duration) error {
+	for {
+		f.mu.Lock()
+		due := func(d time.Duration) bool {
+			return slices.ContainsFunc(f.waiters, func(w *waiter) bool { return w.when.Equal(f.now.Add(d)) })
+		}
+		missing := slices.ContainsFunc(ds, func(d time.Duration) bool { return !due(d) })
+		changed := f.changed
+		f.mu.Unlock()
+		if !missing {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // BlockUntil waits until at least n timers, tickers or AfterFunc callbacks

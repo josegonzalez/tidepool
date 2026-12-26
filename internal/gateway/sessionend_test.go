@@ -75,7 +75,7 @@ func TestMaxDurationCountsFromOpen(t *testing.T) {
 func TestIdleNeedsAGrantedTerminal(t *testing.T) {
 	t.Parallel()
 	e, _, c := policyEnv(t, SessionPolicy{MaxPerUser: 5, IdleDisconnect: 10 * time.Minute})
-	e.settledWaiters(c)
+	e.settle(c)
 	e.sshd.mu.Lock()
 	e.sshd.rejectPTY = true
 	e.sshd.mu.Unlock()
@@ -104,10 +104,10 @@ func TestLimitEndsASessionTheServerHangs(t *testing.T) {
 	t.Parallel()
 	tap := newFakeTap()
 	e, _, c := policyEnv(t, SessionPolicy{MaxPerUser: 5, MaxDuration: time.Hour}, func(c *envConfig) { c.tap = tap })
-	before := e.settledWaiters(c)
+	e.settle(c)
 	_ = tap.waitClosed(t)
 	sh := shell(t, c)
-	e.waitTimers(before, 1)
+	e.waitTimers(time.Hour)
 	answered := make(chan struct{})
 	go func() {
 		_, _ = sh.s.SendRequest("break", true, ssh.Marshal(struct{ Length uint32 }{0}))

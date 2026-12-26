@@ -30,12 +30,11 @@ func policyEnv(t *testing.T, p SessionPolicy, mods ...func(*envConfig)) (*env, a
 	return e, vera, e.mustDial("brave-otter", e.key(vera))
 }
 
-// settledWaiters is how many timers wait on the clock once c's hop is
-// open and its timer stopped, which a first command makes sure of. The
-// command's own session slot may still hold its timers after the client
-// saw it exit, so this waits for the slot to close too: Close stops a
-// slot's timers before it stops counting the session.
-func (e *env) settledWaiters(c *ssh.Client) int {
+// settle has c's hop open and its timer stopped, which a first command makes
+// sure of. The command's own session slot may still hold its timers after
+// the client saw it exit, so this waits for the slot to close too: Close
+// stops a slot's timers before it stops counting the session.
+func (e *env) settle(c *ssh.Client) {
 	e.t.Helper()
 	if _, _, status := run(e.t, c, "whoami"); status != 0 {
 		e.t.Fatalf("whoami status %d", status)
@@ -45,17 +44,17 @@ func (e *env) settledWaiters(c *ssh.Client) int {
 		defer e.gw.mu.Unlock()
 		return len(e.gw.userSessions) == 0
 	})
-	return e.clock.Waiters()
 }
 
-// waitTimers waits until at least n more timers than before wait on the
-// clock.
-func (e *env) waitTimers(before, n int) {
+// waitTimers waits until a timer is due each of ds from now. How many wait
+// on the clock says nothing of a session's own: another session's end can
+// start one for a moment after its slot closed (inputWait).
+func (e *env) waitTimers(ds ...time.Duration) {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 	defer cancel()
-	if err := e.clock.BlockUntil(ctx, before+n); err != nil {
-		e.t.Fatalf("waiting for %d timers: %v", n, err)
+	if err := e.clock.BlockUntilDue(ctx, ds...); err != nil {
+		e.t.Fatalf("waiting for timers due in %v: %v", ds, err)
 	}
 }
 
@@ -153,12 +152,12 @@ func TestMaxSessionDuration(t *testing.T) {
 	e, vera, c := policyEnv(t, SessionPolicy{MaxPerUser: 5, MaxDuration: time.Hour,
 		Warnings: []time.Duration{15 * time.Minute, time.Minute, time.Minute, 2 * time.Hour, 0}},
 		func(c *envConfig) { c.tap = tap })
-	before := e.settledWaiters(c)
+	e.settle(c)
 	_ = tap.waitClosed(t)
 	tm := command(t, c, "hang")
 	// The longest session and two warnings; a warning past it, a
 	// repeated one and a zero one are dropped.
-	e.waitTimers(before, 3)
+	e.waitTimers(45*time.Minute, 59*time.Minute, time.Hour)
 	e.clock.Advance(45 * time.Minute)
 	tm.expect("tidepool: this session ends in 15m; sessions to this server last at most 1h\r\n")
 	e.clock.Advance(14 * time.Minute)
@@ -188,18 +187,18 @@ func TestIdleDisconnect(t *testing.T) {
 	e, _, c := policyEnv(t, SessionPolicy{MaxPerUser: 5, IdleDisconnect: 10 * time.Minute}, func(c *envConfig) { c.tap = tap })
 
 	// A command without a terminal is never idle.
-	before := e.settledWaiters(c)
+	e.settle(c)
 	_ = tap.waitClosed(t)
 	cmd := command(t, c, "hang")
 	sh := shell(t, c)
-	e.waitTimers(before, 1)
+	e.waitTimers(10 * time.Minute)
 	e.clock.Advance(5 * time.Minute)
 	sh.send("x")
 	sh.expect("x")
 	e.clock.Advance(6 * time.Minute)
 	// The timer fired at 10 minutes and waits for the rest from the
 	// input at 5.
-	e.waitTimers(before, 1)
+	e.waitTimers(4 * time.Minute)
 	e.clock.Advance(4 * time.Minute)
 	if status := sh.status(); status != 1 || !strings.Contains(sh.err.String()+sh.out.String(),
 		"tidepool: this session had no input for 10m, so it ended") {

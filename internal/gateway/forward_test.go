@@ -283,7 +283,7 @@ func TestForwardLimits(t *testing.T) {
 			c.tap = tap
 			c.limits.MaxForwards = 1
 		})
-	before := e.settledWaiters(c)
+	e.settle(c)
 	_ = tap.waitClosed(t)
 	conn, err := c.Dial("tcp", "127.0.0.1:80")
 	if err != nil {
@@ -294,7 +294,7 @@ func TestForwardLimits(t *testing.T) {
 		t.Errorf("a second forward = %v", err)
 	}
 	// Only the longest session's timer: a forward is never idle.
-	e.waitTimers(before, 1)
+	e.waitTimers(time.Hour)
 	e.clock.Advance(time.Hour)
 	if _, err := io.ReadAll(conn); err != nil {
 		t.Errorf("read = %v", err)

@@ -59,9 +59,16 @@ func TestSecondStart(t *testing.T) {
 					t.Errorf("the shell printed %q, %v", out, err)
 				}
 			}
+			// Nothing else says when the server has seen a shell that wanted
+			// no answer.
+			var starts []string
+			eventually(t, "the shell", func() bool {
+				_, requests, _ := e.sshd.recorded()
+				starts = slices.DeleteFunc(requests, func(r string) bool { return !startRequests[r] })
+				return len(starts) > 0
+			})
 			_ = ch.Close()
-			_, requests, _ := e.sshd.recorded()
-			if starts := slices.DeleteFunc(requests, func(r string) bool { return !startRequests[r] }); !slices.Equal(starts, []string{"shell"}) {
+			if !slices.Equal(starts, []string{"shell"}) {
 				t.Errorf("the server was asked to start %q, want the shell alone", starts)
 			}
 		})

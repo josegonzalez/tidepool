@@ -402,6 +402,34 @@ func TestFakeBlockUntil(t *testing.T) {
 	}
 }
 
+func TestFakeBlockUntilDue(t *testing.T) {
+	t.Parallel()
+	f := NewFake(epoch)
+	// Another timer doesn't count, also once time went on.
+	f.NewTimer(time.Second)
+	f.NewTimer(time.Hour)
+	f.Advance(time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
+	errs := make(chan error)
+	go func() { errs <- f.BlockUntilDue(ctx, time.Minute, 59*time.Minute) }()
+	f.NewTimer(2 * time.Minute)
+	select {
+	case err := <-errs:
+		t.Fatalf("BlockUntilDue returned early: %v", err)
+	default:
+	}
+	f.NewTimer(time.Minute)
+	if err := <-errs; err != nil {
+		t.Fatalf("BlockUntilDue: %v", err)
+	}
+	go func() { errs <- f.BlockUntilDue(ctx, time.Hour) }()
+	f.NewTimer(time.Second)
+	cancel()
+	if err := <-errs; !errors.Is(err, context.Canceled) {
+		t.Fatalf("BlockUntilDue = %v, want context.Canceled", err)
+	}
+}
+
 func TestFakeBlockUntilContext(t *testing.T) {
 	t.Parallel()
 	f := NewFake(epoch)
