@@ -307,7 +307,9 @@ func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
 	var found bool
 	tokenID := ""
 	if retry {
-		if res, tokenID, found, err = s.adopt(ctx, v); err != nil {
+		if res, tokenID, found, err = s.adopt(ctx, v); errors.Is(err, errGoneOnce) {
+			return err
+		} else if err != nil {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
@@ -419,10 +421,15 @@ var errSeveral = jobs.Safe(errors.New("the provider lists several instances for 
 var errOldAgent = jobs.Permanent(jobs.Safe(errors.New("an earlier attempt's instance was found, but its agent can no longer join: " +
 	"its join token and certificate were revoked or ran out")))
 
+// errGoneOnce has a create retry look again in a while, without counting the
+// attempt.
+var errGoneOnce = jobs.Defer("the provider lists an instance for the server, but says it is gone; looking again")
+
 // adopt returns the instance an earlier attempt made for the server, with
 // the addresses status reports: the one the server records, else the one
 // list finds by its labels (§7.1.4). A provider without list has none to
-// find, and several fail the attempt; one that is gone is none. It returns the id of the join token
+// find, and several fail the attempt. One that is gone is none, but one list
+// shows as live has to be gone twice in a row (errGoneOnce). It returns the id of the join token
 // of the attempt that made the instance too, "" when the instance doesn't
 // say or names none of the server's.
 func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, string, bool, error) {
@@ -441,6 +448,7 @@ func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, stri
 			}
 		}
 		if len(ids) == 0 {
+			s.goneOnce.Delete(v.ID)
 			return providers.CreateResult{}, "", false, nil
 		}
 		if len(ids) > 1 {
@@ -456,8 +464,17 @@ func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, stri
 	var st providers.StatusResult
 	_ = resp.Decode(&st)
 	if st.State == providers.StateGone {
+		// list has just shown one it found as live: one of the two may
+		// lag, and a second instance is worse than a wait.
+		if v.InstanceID == "" {
+			if before, _ := s.goneOnce.Swap(v.ID, id); before != id {
+				return providers.CreateResult{}, "", false, errGoneOnce
+			}
+		}
+		s.goneOnce.Delete(v.ID)
 		return providers.CreateResult{}, "", false, nil
 	}
+	s.goneOnce.Delete(v.ID)
 	made, works, err := s.enroll.ServerToken(ctx, v.ID, attempt)
 	switch {
 	case err != nil:

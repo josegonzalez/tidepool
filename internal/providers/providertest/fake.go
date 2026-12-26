@@ -41,6 +41,9 @@ type Fake struct {
 	// no instance id: list reports it as pending until a create of the
 	// resource succeeds or a destroy, as OpenTofu does (§7.3.2).
 	Unfinished bool
+	// Gone are the instances that status says are gone though list still
+	// shows them, as when one of the two lags. Set it while nothing calls.
+	Gone map[string]bool
 
 	mu sync.Mutex
 	// unfinished are the labels of what failed creates left, by resource.
@@ -326,6 +329,9 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 		gone := ""
 		return result(struct{}{}, &gone), nil
 	case providers.ModeStatus:
+		if f.Gone[req.InstanceID] {
+			return result(providers.StatusResult{State: providers.StateGone}, nil), nil
+		}
 		return result(providers.StatusResult{State: in.state}, nil), nil
 	}
 	return result(struct{}{}, nil), nil

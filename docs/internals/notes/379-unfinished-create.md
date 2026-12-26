@@ -6,7 +6,7 @@ A retried create adopts the instance the provider's `list` finds with the server
 
 ## What was done
 
-A retry adopts only an instance with an id that the provider doesn't report as gone. Otherwise it runs `create` again, which with OpenTofu finishes what the failed one began.
+A retry adopts only an instance with an id that the provider doesn't report as gone. Otherwise it runs `create` again, which with OpenTofu finishes what the failed one began. An instance that `list` shows as live and `status` calls gone may only be one that a provider's lookup lags on, so the retry looks again 30 seconds later first, without counting the attempt. It creates once `list` no longer shows it, or `status` says the same again.
 
 A terminate and the cleanup of a failed server still destroy the entry without an id, since the failed create may have left something behind. The progress log calls it what an unfinished create left.
 

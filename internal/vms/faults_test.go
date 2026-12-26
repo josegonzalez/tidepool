@@ -324,33 +324,50 @@ func TestCreateRetryOfAnUnfinishedCreate(t *testing.T) {
 		t.Errorf("instance = %q", got.InstanceID)
 	}
 
-	// Listed as live, and gone by the time its status is asked, whatever
-	// became of its token.
+	// Listed as live, and gone when its status is asked, whatever became of
+	// its token.
 	w, job := e.create(vms.CreateRequest{})
 	drop := e.fault("UPDATE OF instance_id ON vms", "")
 	if err := e.run(job); err == nil {
 		t.Fatal("the create was recorded")
 	}
 	drop()
-	hang := e.fake.HangNext()
-	ran := make(chan error, 1)
-	go func() { ran <- e.run(job) }()
-	<-hang.Started
-	next := e.fake.HangNext()
-	hang.Release()
-	<-next.Started
 	if _, err := e.enroll.RevokeTokensFor(e.ctx, "vm", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.fake.Call(e.ctx, providers.Request{Mode: providers.ModeDestroy, InstanceID: "i-2",
-		State: []byte(`{"instance_id":"i-2"}`)}); err != nil {
-		t.Fatal(err)
+	e.fake.Gone = map[string]bool{"i-2": true}
+	// It counts only when it is said twice in a row, and the wait doesn't
+	// fail the server on its last attempt.
+	e.exec(`UPDATE jobs SET max_attempts = 2 WHERE id = ?`, job.ID)
+	if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
+		t.Errorf("an instance listed as live, but gone = %v", err)
 	}
-	next.Release()
-	if err := <-ran; err != nil {
-		t.Fatal(err)
-	}
+	e.wantState(w.ID, vms.StateProvisioning)
+	e.exec(`UPDATE jobs SET attempts = 1 WHERE id = ?`, job.ID)
+	e.runOK(job)
 	if got, _ := e.svc.Get(e.ctx, w.ID); got.InstanceID != "i-3" || got.State != vms.StateBootstrapping {
+		t.Errorf("instance %q, %s", got.InstanceID, got.State)
+	}
+}
+
+// TestCreateRetryOfALaggingStatus: an instance that status says is gone
+// once, and then not, is adopted, not made a second time.
+func TestCreateRetryOfALaggingStatus(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	v, job := e.create(vms.CreateRequest{})
+	drop := e.fault("UPDATE OF instance_id ON vms", "")
+	if err := e.run(job); err == nil {
+		t.Fatal("the create was recorded")
+	}
+	drop()
+	e.fake.Gone = map[string]bool{"i-1": true}
+	if err := e.run(job); err == nil {
+		t.Fatal("made another instance")
+	}
+	e.fake.Gone = nil
+	e.runOK(job)
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.InstanceID != "i-1" || got.State != vms.StateBootstrapping {
 		t.Errorf("instance %q, %s", got.InstanceID, got.State)
 	}
 }
