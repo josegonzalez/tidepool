@@ -417,6 +417,11 @@ func (x *proxy) serve(w http.ResponseWriter, r *http.Request) {
 	defer x.release(rt.v.ID, public)
 	x.traffic(rt.v.ID)
 	defer x.traffic(rt.v.ID)
+	// An app may answer while the request's body still arrives. Without
+	// this the HTTP/1 server throws away the rest of the body as the answer
+	// starts, and the app gets it cut short. HTTP/2 has no need of it and
+	// says it isn't supported.
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	x.rp.ServeHTTP(w, r.WithContext(ctx))
 }
 

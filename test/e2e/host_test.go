@@ -336,6 +336,10 @@ func (h *host) settings(t *testing.T, cases []settingsCase) {
 		if c.trusts == agent.SSHCAFile {
 			h.logged(t, named)
 		}
+		// The server answers what the agent reports with a new plan, for
+		// which it tries the settings again. A stopped agent has undone
+		// what it tried.
+		h.stop(t)
 		if got := h.trusts(t); got != c.trusts {
 			t.Errorf("%s: sshd trusts %q, want %q", c.name, got, c.trusts)
 		}

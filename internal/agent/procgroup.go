@@ -29,19 +29,19 @@ const (
 
 // askFirst has cmd, which setProcessGroup set up, asked to end with
 // SIGTERM when its context ends, and killed only when something of its
-// group still runs after wait. The command's Wait returns after that, so
-// nothing of the group runs then, only what left it, as a daemon in a
-// session of its own.
-func askFirst(cmd *exec.Cmd, wait time.Duration) {
+// group still runs once the channel that asked returns then has sent. The
+// command's Wait returns after that, so nothing of the group runs then,
+// only what left it, as a daemon in a session of its own.
+func askFirst(cmd *exec.Cmd, asked func() <-chan time.Time) {
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
 		group := cmd.Process.Pid
 		_ = syscall.Kill(-group, syscall.SIGTERM)
-		if groupEnds(group, wait) {
+		if groupEnds(group, asked()) {
 			return nil
 		}
 		err := kill()
-		groupEnds(group, killedWait)
+		groupEnds(group, time.After(killedWait))
 		return err
 	}
 }
@@ -109,16 +109,19 @@ func warnLeft(log *slog.Logger, what string, err error) error {
 	return err
 }
 
+// forAsked is an ended command's time to end by itself, for askFirst.
+func forAsked(d time.Duration) func() <-chan time.Time {
+	return func() <-chan time.Time { return time.After(d) }
+}
+
 // groupEnds waits until the process group has no process left, at most
-// limit, and reports whether it does.
-func groupEnds(group int, limit time.Duration) bool {
-	late := time.NewTimer(limit)
-	defer late.Stop()
+// until late sends, and reports whether it has none.
+func groupEnds(group int, late <-chan time.Time) bool {
 	look := time.NewTicker(20 * time.Millisecond)
 	defer look.Stop()
 	for syscall.Kill(-group, 0) == nil {
 		select {
-		case <-late.C:
+		case <-late:
 			return false
 		case <-look.C:
 		}
