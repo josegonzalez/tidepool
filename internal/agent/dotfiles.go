@@ -112,15 +112,15 @@ type OwnerRunner func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, o
 
 // execOwner runs commands as execOwnerWait does, with the agent's own
 // waits.
-func execOwner(dir string) OwnerRunner { return execOwnerWait(dir, askedWait, writersWait) }
+func execOwner(dir string) OwnerRunner { return execOwnerWait(dir, forAsked(askedWait), writersWait) }
 
 // execOwnerWait runs commands with the account's uid, gid and groups, their
 // output in a file in dir, as runCommand's, so a daemon a script leaves
 // running doesn't hold the command up. A command whose ctx ends is asked
-// to end, and killed when it hasn't after asked (askFirst). One that is
+// to end, and killed when it hasn't once asked sends (askFirst). One that is
 // still there stays after its ctx ended is left (runWithin). An agent that
 // isn't root runs only an account of its own uid.
-func execOwnerWait(dir string, asked, stays time.Duration) OwnerRunner {
+func execOwnerWait(dir string, asked func() <-chan time.Time, stays time.Duration) OwnerRunner {
 	return func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error {
 		if dir != "" {
 			if err := os.MkdirAll(dir, 0o700); err != nil {

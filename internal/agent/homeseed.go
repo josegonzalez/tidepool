@@ -452,7 +452,7 @@ func runHomeWrite(ctx context.Context, w writeWaits, what, self string, a gen.Ag
 	cmd.WaitDelay = commandWait
 	setProcessGroup(cmd)
 	// It removes the file it was writing, and says what it wrote.
-	askFirst(cmd, w.asked)
+	askFirst(cmd, forAsked(w.asked))
 	switch euid := os.Geteuid(); {
 	case euid == 0:
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: []uint32{}} // #nosec G115 -- checked above 0.

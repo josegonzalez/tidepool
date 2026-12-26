@@ -97,7 +97,7 @@ func TestStuckDotfilesRunLetsGo(t *testing.T) {
 		return n
 	}
 	// It is given up at once, before it would be killed.
-	exe := execOwnerWait(t.TempDir(), time.Hour, time.Millisecond)
+	exe := execOwnerWait(t.TempDir(), forAsked(time.Hour), time.Millisecond)
 	a.boot.steps.owner.run = func(ctx context.Context, acct gen.AgentAccount, c OwnerCommand, out io.Writer) error {
 		acct.Uid, acct.Gid, c.Dir = os.Geteuid(), os.Getegid(), dir
 		return exe(ctx, acct, c, out)
