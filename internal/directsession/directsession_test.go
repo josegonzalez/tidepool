@@ -372,17 +372,47 @@ func TestServerStop(t *testing.T) {
 	}
 }
 
+// TestServerFull: sessions and the connections for SSH agents' sockets have
+// limits of their own, and neither takes the other's places.
 func TestServerFull(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1000)
+	fill := func(n int, u use) {
+		h.srv.mu.Lock()
+		defer h.srv.mu.Unlock()
+		for range n {
+			h.srv.conns[&net.UnixConn{}] = &live{use: u}
+		}
+	}
+	refused := func(typ byte, body, want string) {
+		t.Helper()
+		c := h.dial()
+		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		if typ != 0 {
+			if err := WriteFrame(c, typ, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b := expect(t, c, FrameRefuse); !strings.Contains(string(b), want) {
+			t.Errorf("%c: refused with %s, want %s", typ, b, want)
+		}
+	}
+	const sessions, agents = "too many direct sessions open", "too many sessions with a forwarded agent open"
+	fill(MaxAgentSockets, useAgent)
+	refused(FrameAgent, "{}", agents)
+	refused(FrameHello, "[]", "didn't start as")
+	fill(MaxSessions-1, useSession)
+	refused(FrameHello, "[]", "didn't start as")
 	h.srv.mu.Lock()
-	for i := range MaxSessions {
-		h.srv.conns[&net.UnixConn{}] = &live{uid: i + 5000}
-	}
+	clear(h.srv.conns)
 	h.srv.mu.Unlock()
-	if b := expect(t, h.dial(), FrameRefuse); !strings.Contains(string(b), "too many") {
-		t.Errorf("refusal = %s", b)
-	}
+	fill(MaxSessions, useSession)
+	refused(FrameHello, "[]", sessions)
+	refused(FrameResume, "{}", sessions)
+	refused(FrameAgent, "{}", "no devcontainers")
+	// One that says nothing isn't waited for once there is room for none.
+	fill(MaxAgentSockets, useUnknown)
+	refused(0, "", sessions)
 	h.srv.mu.Lock()
 	clear(h.srv.conns)
 	h.srv.mu.Unlock()

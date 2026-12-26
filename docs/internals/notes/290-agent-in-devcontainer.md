@@ -24,6 +24,8 @@ The lead chose this over the two other ways, that `remoteEnv` wins, and that no 
 
 The agent removes the socket, once the session's connection to it is closed, rather than the session with a `docker exec` at its end. Every command with `ssh -A` waited for that one, up to 10 seconds when Docker hangs, and a session that was killed left its folder.
 
+The connection a session keeps open for this was first counted among the 256 direct sessions, so one with `ssh -A` took two places and one through the gateway took one. It now has a limit of its own, also 256 (#430). A helper that is given up on may have made its folder before it was killed, so the removal is tried once it has ended.
+
 The helper is a process of its own since the container decides what its paths lead to, and may hold up whoever opens them. It is closed to tracing before it enters, because a container that shares the server's process ids and runs as its root has the helper's uid, and could otherwise take over the threads that are still root's.
 
 A `0700` folder with a random name isn't enough where `/tmp` or `/dev/shm` is shared: whoever has the same uid there lists the folder and connects. So the relay looks at which container the process that connects is in. It goes by control groups, which any account can read, where namespaces need root. With Linux before 6.5 a process that connected and ended could, if a process of the container got its id at once, still pass.
