@@ -112,19 +112,32 @@ jobs:
       # either fails, and prints each task's output under its name.
       - name: Lint (golangci-lint, shellcheck, tofu fmt and tofu validate) and shell script tests
         run: "mise run lint ::: test:bats"
+      # go test starts each test binary through the program -exec names. This
+      # one keeps a copy of the agent's for the next step, then becomes the
+      # test binary.
       - name: Unit tests with the race detector and the coverage gate
         env:
           COVERAGE_THRESHOLD: "95.0"
-        run: mise run coverage
+        run: |
+          cat > "$RUNNER_TEMP/keep-agent-test" <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            */agent.test) cp "$1" "$RUNNER_TEMP/agent.test" || exit 1 ;;
+          esac
+          exec "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/keep-agent-test"
+          GOFLAGS="-exec=$RUNNER_TEMP/keep-agent-test" mise run coverage
       # What the kill helper reaches, and what can reach it, is the
       # kernel's to say, and only root can start processes of other uids.
       # Entering another network namespace, as a forward into a
       # devcontainer does, needs root too.
-      # The build flags are the coverage run's, so only the link is new.
+      # They run in the test binary the unit tests ran in. Building it again
+      # compiled most packages a second time: go test compiles the packages
+      # it is told to test differently from those they import.
       # A test that is renamed or skipped fails the step.
       - name: Agent tests that need root
         run: |
-          go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -c -o "$RUNNER_TEMP/agent.test" ./internal/agent
           tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial)
           status=0
           sudo "$RUNNER_TEMP/agent.test" -test.run "^($(IFS='|'; echo "${tests[*]}"))\$" -test.v -test.timeout 1m > "$RUNNER_TEMP/agent.out" || status=$?

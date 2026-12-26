@@ -163,6 +163,15 @@ EOF
   PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
 
+@test "starts the packages with the longest tests first" {
+  mkdir -p "$module/internal/vms" "$module/commands"
+  with_go_args
+  run_coverage
+  [[ "$output" == *" ./internal/vms ./commands ./..." ]]
+  run_coverage ./covered
+  [[ "$output" == *" ./covered" && "$output" != *"./internal/vms"* ]]
+}
+
 @test "GOMAXPROCS and -p in GOFLAGS limit the packages run at once" {
   with_go_args
   GOMAXPROCS=2 run_coverage
