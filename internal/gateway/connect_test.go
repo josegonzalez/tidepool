@@ -748,3 +748,32 @@ func TestCreateFails(t *testing.T) {
 		tm.status()
 	}
 }
+
+// Events published just as the start returns are matched against the
+// server's ID while follow takes the started server. The race detector
+// fails the test when the two touch the same memory.
+func TestEventsAsTheStartReturns(t *testing.T) {
+	t.Parallel()
+	e := accessEnv(t)
+	e.setConnect("", "start")
+	ann := e.user("ann", auth.RoleDeveloper)
+	e.serverID(ann, vmID, "calm-heron", vms.StateStopped)
+	e.servers.set(func(f *fakeFleet) {
+		f.onStart = func(v vms.VM) {
+			first := make(chan struct{})
+			go func() {
+				for i := range 2000 {
+					f.hub.Publish(vms.StreamState, vms.VM{ID: "another"})
+					if i == 0 {
+						close(first)
+					}
+				}
+				f.boot(v.ID)
+			}()
+			<-first
+		}
+	})
+	if status := command(t, e.mustDial("calm-heron", e.key(ann)), "whoami").status(); status != 0 {
+		t.Errorf("exit status %d", status)
+	}
+}
