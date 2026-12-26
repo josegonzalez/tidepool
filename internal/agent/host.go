@@ -402,6 +402,11 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	if err == nil {
 		exempted, warning = s.hostExempt(tctx)
 	}
+	why := a.hostSSHD(tctx, p.GatewaySshd)
+	if p.GatewaySshd && why == "" {
+		// sshd's listener, which the warning is about, isn't the way in.
+		warning = ""
+	}
 	if ctx.Err() != nil {
 		// Cut short by the tunnel's end, which says nothing of sshd. The
 		// next tunnel starts over.
@@ -414,6 +419,10 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 		a.log.Warn("agent: " + warning)
 	}
 	a.warned = warning
+	if why != "" {
+		// The reason is in the log already.
+		warning = strings.TrimPrefix(warning+"; "+why, "; ")
+	}
 	a.reportTrust(matchCA, warning, err)
 	defer a.enforce(tctx, s, id, p, err == nil && matchCA == "")
 	if err != nil {
@@ -427,6 +436,29 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 			a.log.Info("agent: " + d)
 		}
 	}
+}
+
+// maxWhy is the most that hostSSHD says of a reason.
+const maxWhy = 500
+
+// hostSSHD has the gateway's connections go to an sshd of their own when
+// the host's profile says so (on), or else takes away what was set up for
+// that. It returns why they don't, tried with a connection.
+func (a *Agent) hostSSHD(ctx context.Context, on bool) string {
+	own := a.direct.gateway.own
+	a.ownSSHD.Store(on)
+	if !on {
+		if err := own.remove(ctx); err != nil {
+			a.log.Warn("agent: taking away the listener of the gateway's own failed; trying again with the next plan", slog.String("error", err.Error()))
+		}
+		return ""
+	}
+	c, err := own.dial(ctx)
+	if err != nil {
+		return "gateway_sshd has no effect, so users of the host can keep the gateway out by filling its sshd with connections: " + keepEnd(err.Error(), maxWhy)
+	}
+	_ = c.Close()
+	return ""
 }
 
 // reportTrust tells the control server what keeps sshd from following

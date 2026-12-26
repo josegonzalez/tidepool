@@ -6,9 +6,13 @@ That someone on a server can hold open as many connections that don't log in as 
 
 ## What was done
 
-On a server, each of the gateway's connections gets an sshd of its own (§7.11.3). With systemd, a socket unit in a network namespace that only root can enter starts it. Without, the agent starts it. sshd's listener stays the way when that fails, and on registered hosts.
+On a server, each of the gateway's connections gets an sshd of its own (§7.11.3). With systemd, a socket unit in a network namespace that only root can enter starts it. Without, the agent starts it. sshd's listener stays the way when that fails.
+
+On a registered host it takes `gateway_sshd: true` in the host's profile (§7.35.4). `sshd_warning` says when that has no effect.
 
 ## Why
+
+The user chose to have it on every server, and on hosts as a setting that is off by default: it adds units to the operator's machine, and changes when sshd's settings apply.
 
 Measured with OpenSSH 9.9 (AlmaLinux 9, SELinux enforcing) and 10.0 (Debian 13): with 200 to 300 connections held open, sshd's listener turned everyone away, and logins the new way went on. With and without systemd, a process that a session left ran on after the agent had ended, and a session that ran out of memory lost only the process that used it.
 

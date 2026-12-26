@@ -248,6 +248,23 @@ func (s *Service) OwnLogins(ctx context.Context, id string) (mode string, logins
 	return p.Settings.LoginMode, logins, nil
 }
 
+// GatewaySSHD reports whether the host's profile has gateway_sshd, false
+// while it has problems.
+func (s *Service) GatewaySSHD(ctx context.Context, id string) (bool, error) {
+	var p Profile
+	err := s.st.ReadTx(ctx, func(tx *sql.Tx) error {
+		h, err := getHost(ctx, tx, id)
+		if err == nil {
+			p, err = s.hostProfile(ctx, tx, h)
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("hosts: reading the profile of %s: %w", id, err)
+	}
+	return p.Settings.GatewaySSHD && len(p.Problems) == 0, nil
+}
+
 // stale reports whether the host's agent wasn't seen for staleAfter.
 func stale(h Host, now time.Time) bool {
 	return h.Mode == ModeAgent && now.Sub(h.AgentLastSeenAt) > staleAfter

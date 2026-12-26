@@ -3895,7 +3895,10 @@ type AgentHostPlan struct {
 	// nothing, as while the profile has problems, the host has no
 	// pinned key or its sshd doesn't follow the SSH CA.
 	Enforcement AgentHostPlanEnforcement `json:"enforcement"`
-	Heartbeat   AgentHeartbeatPlan       `json:"heartbeat"`
+
+	// GatewaySshd The profile's `gateway_sshd`, false while the profile has problems.
+	GatewaySshd bool               `json:"gateway_sshd"`
+	Heartbeat   AgentHeartbeatPlan `json:"heartbeat"`
 
 	// HostKeys The host's pinned keys, in authorized_keys form, one of which sshd must present before `gateway_only` is applied.
 	HostKeys []string `json:"host_keys"`
@@ -4859,7 +4862,7 @@ type Host struct {
 	// ProfileName Empty for a deregistered host whose profile was deleted since.
 	ProfileName string `json:"profile_name"`
 
-	// SshdWarning What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1). Absent for nothing. Admins only.
+	// SshdWarning What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4). Absent for nothing. Admins only.
 	SshdWarning *string   `json:"sshd_warning,omitempty"`
 	State       HostState `json:"state"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -5253,6 +5256,12 @@ type HostProfileSpec struct {
 	// logins made with them, and issues no certificates for direct
 	// logins yet.
 	Enforcement *HostProfileSpecEnforcement `json:"enforcement,omitempty"`
+
+	// GatewaySshd Whether the agent gives each of the gateway's connections an
+	// sshd of its own, so nobody on a host can keep the gateway out
+	// by filling its sshd with connections (PRD §7.35.4). With
+	// systemd, the agent adds two units to the host for that.
+	GatewaySshd *bool                       `json:"gateway_sshd,omitempty"`
 	GrantExpiry *HostProfileSpecGrantExpiry `json:"grant_expiry,omitempty"`
 
 	// JitMaxDuration A duration such as `90s`, `1h30m`, `7d` or `1y`, or `off` for 0.

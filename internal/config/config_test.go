@@ -179,6 +179,7 @@ func TestDefaults(t *testing.T) {
 		"quotas.warn_at":                           "80%",
 		"quotas.pool_budget_cents":                 "off",
 		"host_defaults.enforcement":                "gateway_only",
+		"host_defaults.gateway_sshd":               "false",
 		"host_defaults.login_mode":                 "mapped",
 		"host_defaults.sudo":                       "false",
 		"host_defaults.recording":                  "output_input",

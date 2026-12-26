@@ -251,6 +251,25 @@ With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doe
 
 The sshd of an agentless host is yours to set up: Tidepool can't enforce anything there, and says so.
 
+### An sshd for the gateway alone
+
+sshd takes only so many connections at once that haven't logged in (`MaxStartups`, by default it drops some from 10 on and all from 100 on). The gateway's connections to a host with an agent count among them, so anyone with a shell on the host can keep everyone out by holding that many open. If that matters on your hosts, set `gateway_sshd: true` in their profile, or in `host_defaults` for all profiles:
+
+```
+tidepool host-profiles edit web
+```
+
+The agent then has a new sshd started for each login through the gateway, with the options of the one that listens on port 22. Before you turn it on, know that:
+
+- On a host with systemd, the agent adds the units `tidepool-sshd.socket` and `tidepool-sshd@.service` in `/run/systemd/system`. They listen on no address that the rest of the machine can reach.
+- Changes to sshd's settings apply to logins through the gateway at once, before you reload sshd. With settings that sshd refuses, the gateway goes to the sshd that runs, which still has the old ones.
+- What you set on `ssh.service` itself, such as `LimitNPROC` or `ReadOnlyPaths` in a drop-in, doesn't apply to logins through the gateway. Put it in a drop-in in `/etc/systemd/system/tidepool-sshd@.service.d/` too, or set limits in `/etc/security/limits.conf`, which apply to both when sshd uses PAM. The agent's log names your files for `ssh.service`.
+- The gateway still gets in while `ssh.service` is stopped. To keep it out, stop the agent.
+
+It has no effect with systemd before 242, or on a host without systemd where SELinux is enforcing, sshd was started with `-f`, or sshd's settings have a `Match LocalPort`. `tidepool hosts show` then has a `Warning` for admins with the reason, and the limit stays. An agent of an older version ignores the setting, without a warning.
+
+To take it back, set it to `false`. The agent stops and removes the socket unit, and open sessions go on. When you deregister a host, turn it off first, or run `systemctl stop tidepool-sshd.socket` there. What is left goes away when the machine restarts.
+
 ## Labels
 
 Permission sets match registered hosts by their labels. A label comes from one of four places, its source, which `tidepool hosts list` and `tidepool hosts show` print after it:

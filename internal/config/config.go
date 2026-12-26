@@ -453,7 +453,9 @@ type AmountQuota struct {
 
 // HostDefaults is the block every host profile inherits (§7.35.2).
 type HostDefaults struct {
-	Enforcement       string   `yaml:"enforcement"`
+	Enforcement string `yaml:"enforcement"`
+	// GatewaySSHD has the agent give the gateway an sshd of its own (§7.35.4).
+	GatewaySSHD       bool     `yaml:"gateway_sshd"`
 	LoginMode         string   `yaml:"login_mode"`
 	Sudo              bool     `yaml:"sudo"`
 	Recording         string   `yaml:"recording"`

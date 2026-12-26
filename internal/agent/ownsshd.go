@@ -714,6 +714,33 @@ func (o *ownSSHD) adopt() int {
 	return n
 }
 
+// remove takes the private listener away. Sessions that came through it go
+// on, for which systemd needs the service's unit: without it, the end of one
+// would end what it left.
+func (o *ownSSHD) remove(ctx context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.units, o.failed = "", nil
+	systemctl := o.systemctl()
+	if _, err := o.steps.sys.Stat(filepath.Join(ownUnitDir, ownSocket)); err != nil || systemctl == "" {
+		return nil //nolint:nilerr // There is none.
+	}
+	run := func(args ...string) error {
+		out := newTail(maxStepOutput)
+		if err := o.steps.sys.Run(ctx, out, systemctl, args...); err != nil {
+			return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(out.String()))
+		}
+		return nil
+	}
+	if err := run("stop", ownSocket); err != nil {
+		return err
+	}
+	if err := o.steps.sys.Remove(filepath.Join(ownUnitDir, ownSocket)); err != nil {
+		return err
+	}
+	return run("daemon-reload")
+}
+
 // kernel is the machine's own sshdHost.
 type kernel struct{}
 

@@ -176,6 +176,8 @@ type Agent struct {
 	// host says the open tunnel's identity is a registered host's, which
 	// takes no server's streams (§7.35.1).
 	host atomic.Bool
+	// ownSSHD is set while a registered host's profile has gateway_sshd.
+	ownSSHD atomic.Bool
 	// checked is set once checkEnrolled has, and trustSaid is the last
 	// report reportTrust sent on this tunnel; enforceSaid is
 	// reportEnforcement's, and dialSSHD reaches the host's sshd.
@@ -313,8 +315,8 @@ func New(o Options) (*Agent, error) {
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
 	a.direct.homeNotice, a.direct.shellOutput = a.homes.notice, a.boot.keepLoginShellOutput
-	// A registered host's sshd is its operator's.
-	a.direct.gateway.own = newOwnSSHD(o.System, o.StateDir, a.clock, a.log, a.host.Load)
+	// A registered host's sshd is its operator's, who turns this on.
+	a.direct.gateway.own = newOwnSSHD(o.System, o.StateDir, a.clock, a.log, func() bool { return a.host.Load() && !a.ownSSHD.Load() })
 	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
