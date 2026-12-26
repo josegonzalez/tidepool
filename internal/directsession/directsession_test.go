@@ -288,7 +288,7 @@ func TestServerEndsSessions(t *testing.T) {
 	if b := expect(t, c, FrameEnd); !strings.Contains(string(b), "can't be recorded") {
 		t.Errorf("end = %s", b)
 	}
-	if r := <-tap.closed; r != gateway.EndGateway {
+	if r := <-tap.closed; r != endIncomplete {
 		t.Errorf("reason = %q", r)
 	}
 	// The server forgets the session just after its tap closes, and End
