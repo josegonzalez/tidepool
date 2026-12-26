@@ -137,6 +137,8 @@ const (
 var (
 	refuseRecording = &gateway.Refusal{Code: EndRecordingFailed,
 		Message: "the session can't be recorded right now, and this server's template requires it; try again later"}
+	refuseEnv = &gateway.Refusal{Code: EndRecordingFailed,
+		Message: "this session sets more environment variables than can be recorded, and your access needs them recorded; send fewer (SendEnv and SetEnv in your SSH config)"}
 	refuseStart = &gateway.Refusal{Code: "session_failed",
 		Message: "the gateway couldn't start the session; try again in a moment"}
 )
@@ -155,6 +157,10 @@ type TargetInfo struct {
 	// Policy is its template's recording policy: off, output or
 	// output_input.
 	Policy string
+	// AllInput has the input of a session without a terminal recorded
+	// too, with the policy output_input: by default it isn't, as it is
+	// usually data piped to a command.
+	AllInput bool
 	// Retention is the recording retention of its template's current
 	// version, or of its host profile (§7.16), stored with each
 	// recording it starts; a value of 0 is the global one.
@@ -188,8 +194,9 @@ type Options struct {
 	Store    *store.Store
 	Recorder *audit.Recorder
 	Feed     *activity.Feed
-	// Lookup finds a target's owner and recording policy. Required.
-	Lookup func(ctx context.Context, t gateway.Target) (TargetInfo, error)
+	// Lookup finds the owner of a session's target and the policy it is
+	// recorded with. Required.
+	Lookup func(ctx context.Context, info gateway.TapInfo) (TargetInfo, error)
 	// DataDir returns the data directory; recordings go in its
 	// recordings folder. Required.
 	DataDir func() string
@@ -659,7 +666,7 @@ type Versions interface {
 	Get(ctx context.Context, id string) (templates.Template, error)
 }
 
-// ServerLookup is Options.Lookup for servers: the owner, the recording
+// ServerLookup is LookupByKind's for servers: the owner, the recording
 // policy of the template version the server was made from (§7.28), and
 // the recording retention of its template's current version, so
 // publishing a new version changes the recordings made after it

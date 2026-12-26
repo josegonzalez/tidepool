@@ -570,7 +570,7 @@ type spoolSink Spool
 
 func (k *spoolSink) sp() *Spool { return (*Spool)(k) }
 
-func (k *spoolSink) lookup(context.Context, gateway.Target) (TargetInfo, error) {
+func (k *spoolSink) lookup(context.Context, gateway.TapInfo) (TargetInfo, error) {
 	p := k.o.Policy()
 	if p == "" {
 		return TargetInfo{}, errNoPolicy

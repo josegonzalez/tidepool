@@ -16,8 +16,9 @@ import (
 // spool for a direct session (Spool), which uploads them later (§7.12).
 // The tap decides what is recorded; the sink only keeps it.
 type sink interface {
-	// lookup finds a target's owner and recording policy.
-	lookup(ctx context.Context, t gateway.Target) (TargetInfo, error)
+	// lookup finds the owner of a session's target and the policy it is
+	// recorded with.
+	lookup(ctx context.Context, info gateway.TapInfo) (TargetInfo, error)
 	// path is the sessions' path: gateway or direct.
 	path() string
 	// file sets a new recording's LocalPath, for a session that started
@@ -49,8 +50,8 @@ type ending struct {
 
 var _ sink = (*Service)(nil)
 
-func (s *Service) lookup(ctx context.Context, t gateway.Target) (TargetInfo, error) {
-	return s.o.Lookup(ctx, t)
+func (s *Service) lookup(ctx context.Context, info gateway.TapInfo) (TargetInfo, error) {
+	return s.o.Lookup(ctx, info)
 }
 
 func (s *Service) path() string { return PathGateway }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -171,7 +172,8 @@ func (s *Service) directServer(ctx context.Context, id string) (directServer, er
 		return d, err
 	}
 	d.login = vms.Login(d.username, uid)
-	ti, err := s.o.Lookup(ctx, gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: id}, Name: d.name, Login: d.login})
+	ti, err := s.o.Lookup(ctx, gateway.TapInfo{User: auth.User{ID: d.ownerID, Username: d.username},
+		Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: id}, Name: d.name, Login: d.login}})
 	if err != nil {
 		return d, err
 	}

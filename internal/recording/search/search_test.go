@@ -39,7 +39,7 @@ func newFixture(t testing.TB) *fixture {
 	rec := audit.New(audit.Options{Store: f.st, Clock: clk})
 	feed := activity.New(activity.Options{Store: f.st, Hub: events.New(events.Options{Clock: clk}), Clock: clk})
 	svc, err := recording.New(recording.Options{Store: f.st, Recorder: rec, Feed: feed,
-		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+		Lookup: func(context.Context, gateway.TapInfo) (recording.TargetInfo, error) {
 			return recording.TargetInfo{}, nil
 		},
 		DataDir: func() string { return f.dir }, Clock: clk})

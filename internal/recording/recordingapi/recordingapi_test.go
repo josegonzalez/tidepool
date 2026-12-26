@@ -94,7 +94,7 @@ func newHarness(t *testing.T, opts ...func(*search.Options)) *harness {
 	cfg.Storage.ObjectStorage = config.ObjectStorage{Endpoint: oc.Endpoint, Bucket: oc.Bucket, Region: oc.Region,
 		AccessKeyID: config.Secret(oc.AccessKeyID), SecretAccessKey: config.Secret(oc.SecretAccessKey)}
 	svc, err := recording.New(recording.Options{Store: h.st, Recorder: rec, Feed: feed,
-		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+		Lookup: func(context.Context, gateway.TapInfo) (recording.TargetInfo, error) {
 			return recording.TargetInfo{}, nil
 		},
 		DataDir: func() string { return h.dir }, Config: func() *config.Config { return cfg }, Queue: h.q, Clock: clk,

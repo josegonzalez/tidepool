@@ -120,6 +120,9 @@ type conn struct {
 	regGen uint64
 	// uses counts what is open on the connection (use), guarded by mu.
 	uses int
+	// forwards is how many of them are forwards and ProxyJumps, guarded
+	// by mu.
+	forwards int
 	// host is set once the connection hopped to the server itself
 	// rather than its devcontainer (§7.20.3).
 	host bool

@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
@@ -27,11 +28,12 @@ import (
 
 type harness struct {
 	*vmstest.Env
-	t    *testing.T
-	svc  *reconcile.Service
-	keys *hostkeys.Service
-	h    http.Handler
-	v    *apitest.Validator
+	t     *testing.T
+	svc   *reconcile.Service
+	keys  *hostkeys.Service
+	hosts *hosts.Service
+	h     http.Handler
+	v     *apitest.Validator
 }
 
 func newHarness(t *testing.T) *harness {
@@ -41,6 +43,8 @@ func newHarness(t *testing.T) *harness {
 	h.svc = reconcile.New(reconcile.Options{Store: e.Store, Recorder: e.Recorder, Queue: e.Queue, Providers: e.Providers,
 		VMs: e.Service, Config: func() *config.Config { return e.Config }, Clock: e.Clock, Logger: slog.New(slog.DiscardHandler)})
 	h.keys = hostkeys.New(hostkeys.Options{Store: e.Store, Recorder: e.Recorder, Clock: e.Clock, Logger: slog.New(slog.DiscardHandler)})
+	h.hosts = hosts.New(hosts.Options{Store: e.Store, Recorder: e.Recorder, Config: func() *config.Config { return e.Config }, Clock: e.Clock,
+		Logger: slog.New(slog.DiscardHandler)})
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := &auth.Principal{User: auth.User{ID: vmstest.Bob, Username: "bob"}, Role: auth.RoleDeveloper}
@@ -52,7 +56,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	srv := server.New(server.Options{Config: func() *config.Config { return e.Config }, Logger: slog.New(slog.DiscardHandler),
 		Clock: e.Clock, Registry: prometheus.NewRegistry(), Middleware: []func(http.Handler) http.Handler{signIn},
-		Mount: Mount(Options{Service: h.svc, HostKeys: h.keys})})
+		Mount: Mount(Options{Service: h.svc, HostKeys: h.keys, Hosts: h.hosts})})
 	h.h = srv.Handler()
 	return h
 }
@@ -304,4 +308,26 @@ func TestNeedsAttentionFailingSecrets(t *testing.T) {
 		!got[0].Refresh.FailingSince.Equal(since) || got[0].Refresh.LastSuccessAt != nil {
 		t.Fatalf("failing = %+v", got)
 	}
+}
+
+// TestBreakGlassReviews checks that the open reviews of break-glass grants
+// are listed.
+func TestBreakGlassReviews(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	for _, q := range []string{
+		`INSERT INTO access_grants (id, user_id, login, source, starts_at, expires_at) VALUES ('g1', '` + vmstest.Bob + `', 'root', 'breakglass', '2026-01-02 03:04:05+00:00', '2026-01-02 04:04:05+00:00')`,
+		`INSERT INTO breakglass_reviews (grant_id, reason) VALUES ('g1', 'INC-412')`,
+	} {
+		if _, err := h.Store.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := h.list(); out.BreakglassReviewsTotal != 1 || len(out.BreakglassReviews) != 1 || out.BreakglassReviews[0].Reason != "INC-412" {
+		t.Errorf("reviews = %+v", out.BreakglassReviews)
+	}
+	if _, err := h.Store.DB().Exec(`DROP TABLE breakglass_reviews`); err != nil {
+		t.Fatal(err)
+	}
+	h.send("ada", http.MethodGet, "/api/admin/needs-attention", "", http.StatusInternalServerError)
 }

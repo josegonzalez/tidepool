@@ -254,16 +254,17 @@ func TestGrants(t *testing.T) {
 	t.Parallel()
 	now := start
 	grant := func(login string, sudo bool, left time.Duration) Grant {
-		return Grant{ID: "g", Login: login, Sudo: sudo, StartsAt: now.Add(-time.Hour), ExpiresAt: now.Add(left)}
+		return Grant{ID: "g", Login: login, Sudo: sudo, Source: SourceJIT, StartsAt: now.Add(-time.Hour), ExpiresAt: now.Add(left)}
 	}
 	revoked := grant("deploy", false, time.Hour)
 	revoked.RevokedAt = now
 	early := grant("deploy", false, time.Hour)
 	early.StartsAt = now.Add(time.Second)
-	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001}
+	bob := Caller{UserID: "u2", Login: "bob", UID: 10001, GID: 10001, Perms: permissions.Permissions{RequestAccess: []permissions.HostLogin{
+		{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"deploy", "root", "ana", "@self"}, Sudo: true}}}}
 	standing := func(sudo bool, logins ...string) Caller {
 		c := bob
-		c.Perms = grants("env", "prod", logins...)
+		c.Perms.HostLogins = grants("env", "prod", logins...).HostLogins
 		c.Perms.HostLogins[0].Sudo = sudo
 		return c
 	}

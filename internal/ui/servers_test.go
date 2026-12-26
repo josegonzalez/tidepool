@@ -121,7 +121,7 @@ func newVMSiteWith(t *testing.T, p providers.Provider, withAuth bool, opts ...fu
 		VMs: s.Service, Config: func() *config.Config { return s.Config }, Clock: s.Clock, Logger: slog.New(slog.DiscardHandler)})
 	s.dataDir = t.TempDir()
 	sessions, err := recording.New(recording.Options{Store: s.Store, Recorder: s.Recorder, Feed: s.Feed,
-		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+		Lookup: func(context.Context, gateway.TapInfo) (recording.TargetInfo, error) {
 			return recording.TargetInfo{}, nil
 		},
 		DataDir: func() string { return s.dataDir }, Config: func() *config.Config { return s.Config }, Queue: s.Queue,

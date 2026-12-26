@@ -65,7 +65,7 @@ func newArchiveEnv(t *testing.T) *archiveEnv {
 		AccessKeyID: config.Secret(oc.AccessKeyID), SecretAccessKey: config.Secret(oc.SecretAccessKey)}
 	var err error
 	e.svc, err = New(Options{Store: e.st, Recorder: e.rec, Feed: e.feed,
-		Lookup:  func(context.Context, gateway.Target) (TargetInfo, error) { return TargetInfo{}, nil },
+		Lookup:  func(context.Context, gateway.TapInfo) (TargetInfo, error) { return TargetInfo{}, nil },
 		DataDir: func() string { return e.dir }, Config: e.config, Queue: e.q,
 		Retention: func() Retention {
 			r := e.config().Retention.Recordings

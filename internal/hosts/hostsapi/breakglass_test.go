@@ -1,0 +1,125 @@
+package hostsapi
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/permissions"
+)
+
+// TestBreakGlass breaks glass and has it reviewed.
+func TestBreakGlass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	if _, err := h.st.DB().Exec(`INSERT INTO users (id, username, role, source, must_change_password, uid, gid, created_at) VALUES ('bob', 'bob', 'developer', 'builtin', 0, 10001, 10001, ?)`, start); err != nil {
+		t.Fatal(err)
+	}
+	prod := permissions.Labels{"env": "prod"}
+	h.perms["bob"] = permissions.Permissions{BreakGlass: true, RequestAccess: []permissions.HostLogin{{Labels: prod, Logins: []string{"root"}}}}
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles", `{"name":"web","spec":{"login_mode":"both","breakglass":true}}`, http.StatusCreated)
+	h.expect("ada", http.MethodPost, "/api/hosts", `{"name":"nas","address":"10.0.0.5","profile":"web","labels":{"env":"prod"}}`, http.StatusCreated)
+	const all, reviews = "/api/breakglass", "/api/admin/breakglass-reviews"
+	ask := `{"host":"nas","login":"root","duration_seconds":3600,"reason":"INC-412"}`
+	for _, tc := range []struct {
+		who, body string
+		status    int
+		code      string
+	}{
+		{"bob", `{`, http.StatusBadRequest, ""},
+		{"vera", ask, http.StatusForbidden, "cant_break_glass"},
+		{"broken", ask, http.StatusInternalServerError, ""},
+		{"ada", ask, http.StatusConflict, "already_have_access"},
+		{"bob/limited", ask, http.StatusForbidden, "forbidden"},
+		{"bob/others", ask, http.StatusForbidden, "forbidden"},
+	} {
+		if c := code(t, h.expect(tc.who, http.MethodPost, all, tc.body, tc.status)); tc.code != "" && c != tc.code {
+			t.Errorf("%s with %s = %s", tc.who, tc.body, c)
+		}
+	}
+	var hosts gen.HostList
+	h.expect("bob", http.MethodGet, "/api/hosts", "", http.StatusOK).JSON(t, &hosts)
+	if len(hosts.Items) != 1 || !hosts.Items[0].Access.CanBreakGlass {
+		t.Errorf("hosts = %+v", hosts)
+	}
+	var u gen.BreakGlassUse
+	h.expect("bob", http.MethodPost, all, ask, http.StatusCreated).JSON(t, &u)
+	if u.Login != "root" || len(u.Hosts) != 1 || u.Hosts[0].Name != "nas" || u.EndedAt != nil || u.Outcome != nil {
+		t.Fatalf("use = %+v", u)
+	}
+	for range 9 {
+		h.expect("bob", http.MethodPost, all, ask, http.StatusCreated)
+	}
+	if resp := h.expect("bob", http.MethodPost, all, ask, http.StatusTooManyRequests); !strings.Contains(string(resp.Body), "You broke glass 10 times") {
+		t.Errorf("one more = %s", resp.Body)
+	}
+
+	one := reviews + "/" + u.Id
+	for _, path := range []string{reviews, one} {
+		h.expect("bob", http.MethodGet, path, "", http.StatusForbidden)
+	}
+	h.expect("ada", http.MethodGet, reviews+"?state=x", "", http.StatusBadRequest)
+	h.expect("ada", http.MethodGet, reviews+"/gone", "", http.StatusNotFound)
+	var list gen.BreakGlassReviewList
+	h.expect("ada", http.MethodGet, reviews, "", http.StatusOK).JSON(t, &list)
+	if list.Total != 10 || len(list.Items) != 10 || list.Items[0].Username != "bob" || list.Items[0].Sessions != nil || list.Items[0].SessionCount != nil {
+		t.Errorf("reviews = %+v", list)
+	}
+	const fine = `{"outcome":"justified","notes":"ok"}`
+	h.expect("ada", http.MethodPost, one, `{`, http.StatusBadRequest)
+	h.expect("ada", http.MethodPost, one, `{"outcome":"justified","notes":1}`, http.StatusBadRequest)
+	h.expect("ada/others", http.MethodPost, one, fine, http.StatusForbidden)
+	h.expect("bob", http.MethodPost, one, fine, http.StatusForbidden)
+	if c := code(t, h.expect("ada", http.MethodPost, one, fine, http.StatusConflict)); c != "grant_runs" {
+		t.Errorf("while it runs = %s", c)
+	}
+	h.expect("bob", http.MethodDelete, "/api/access-grants/"+u.Id, "", http.StatusNoContent)
+	if _, err := h.st.DB().Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, started_at, ended_at, transfer, command, command_bytes, bytes_in, bytes_out)
+		VALUES ('s1', 1, 'host', ?, 'bob', 'root', 'exec', 'gateway', ?, ?, 'rsync', 'rsync', 5000, 7, 8), ('s2', 2, 'host', ?, 'bob', 'root', 'ssh', 'gateway', ?, NULL, NULL, NULL, NULL, 0, 0)`,
+		u.Hosts[0].Id, start, start.Add(time.Minute), u.Hosts[0].Id, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.DB().Exec(`INSERT INTO audit_events (at, actor_kind, actor_id, actor_name, action, outcome, target_id, target_name, details)
+		VALUES (?, 'user', 'ada', 'ada', 'user.disable', 'success', 'cy', 'cy', '{"admin_lost":true}')`, start); err != nil {
+		t.Fatal(err)
+	}
+	var r gen.BreakGlassReview
+	h.expect("ada", http.MethodPost, one, fine, http.StatusOK).JSON(t, &r)
+	if r.Outcome == nil || *r.Outcome != "justified" || *r.Notes != "ok" || *r.ReviewerName != "ada" || *r.OwnReview || len(*r.Sessions) != 2 || *r.SessionCount != 2 || *r.OpenSessions != 1 ||
+		len(*r.AdminsLost) != 1 || (*r.AdminsLost)[0].How != "disabled" || (*r.AdminsLost)[0].ByName != "ada" {
+		t.Errorf("review = %+v", r)
+	}
+	if x := (*r.Sessions)[0]; *x.Transfer != "rsync" || *x.CommandBytes != 5000 || *x.BytesIn != 7 || *x.BytesOut != 8 {
+		t.Errorf("a file transfer = %+v", x)
+	}
+	if x := (*r.Sessions)[1]; x.Transfer != nil || x.CommandBytes != nil || x.BytesIn != nil || x.BytesOut != nil {
+		t.Errorf("a shell that runs = %+v", x)
+	}
+	h.expect("ada", http.MethodGet, one, "", http.StatusOK)
+	if c := code(t, h.expect("ada", http.MethodPost, one, fine, http.StatusConflict)); c != "review_completed" {
+		t.Errorf("again = %s", c)
+	}
+	h.expect("ada", http.MethodGet, reviews+"?state=completed", "", http.StatusOK).JSON(t, &list)
+	if list.Total != 1 || list.Items[0].Id != u.Id {
+		t.Errorf("completed = %+v", list)
+	}
+
+	// Its user reads the outcome, and nothing of the reviewer.
+	var mine gen.BreakGlassUseList
+	resp := h.expect("bob", http.MethodGet, all, "", http.StatusOK)
+	resp.JSON(t, &mine)
+	if len(mine.Items) != 10 || strings.Contains(string(resp.Body), "ada") || strings.Contains(string(resp.Body), "notes") {
+		t.Errorf("bob's = %s", resp.Body)
+	}
+	h.expect("bob/limited", http.MethodGet, all, "", http.StatusOK).JSON(t, &mine)
+	if len(mine.Items) != 0 {
+		t.Errorf("with a token limited to servers = %+v", mine)
+	}
+	if _, err := h.st.DB().Exec(`DROP TABLE breakglass_reviews`); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("bob", http.MethodGet, all, "", http.StatusInternalServerError)
+	h.expect("ada", http.MethodGet, reviews, "", http.StatusInternalServerError)
+}

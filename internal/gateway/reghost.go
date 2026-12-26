@@ -306,8 +306,10 @@ type hostConn struct {
 	policies map[*SessionSlot]string
 	// key is the fingerprint of the SSH host key the host showed.
 	key string
-	// grant is how the login depends on the user's grants.
+	// grant is how the login depends on the user's grants, and glass is
+	// set once the login, or sudo with it, depends on break-glass.
 	grant grantUse
+	glass bool
 }
 
 // leastRecorded is the recording policy of the open session that records
@@ -380,6 +382,7 @@ func (c *conn) seeHost(gen uint64, a hosts.Access) bool {
 	c.reg.seen, c.reg.host = true, a.Host
 	c.reg.own = a.IsOwn(c.reg.target.Login)
 	c.reg.sudo = c.reg.own && a.Sudo
+	c.reg.glass = a.Glass(c.reg.target.Login)
 	return true
 }
 
@@ -491,6 +494,12 @@ type PolicyTap interface {
 	Policy() string
 }
 
+// PolicyEverything is what a PolicyTap says for a session that is recorded
+// as break-glass asks for (hosts.Access.Glass): beside the output and what
+// is typed, input without a terminal, the environment and long commands,
+// which the policy output_input leaves out.
+const PolicyEverything = "everything"
+
 // Request passes the request on, and notes the recording policy a session
 // on a registered host starts under: checkHost closes the connection once
 // the host's profile records more than any of its sessions does.
@@ -521,16 +530,31 @@ func (ct connTap) Request(fromUser bool, typ string, payload []byte) error {
 // recordingRank orders the recording policies by how much they record. One
 // this release doesn't know records everything.
 func recordingRank(policy string) int {
-	if i := slices.Index([]string{"off", "output"}, policy); i >= 0 {
-		return i
+	switch policy {
+	case "off":
+		return 0
+	case "output":
+		return 1
+	case PolicyEverything:
+		return 3
 	}
 	return 2
 }
 
+// recordingOf is how the sessions of someone with the access are recorded
+// as login.
+func recordingOf(a hosts.Access, login string) string {
+	if a.Glass(login) {
+		return PolicyEverything
+	}
+	return a.Recording(login)
+}
+
 // checkHost closes the connection when it goes to a registered host and
 // may not go on: the user lost its login, or sudo with it, or can't see
-// the host, the host's profile allows it no more or records more than one
-// of its open sessions does, the host has another address, its SSH host key
+// the host, the host's profile allows it no more, more is to be recorded than one
+// of its open sessions does (recordingOf), it has forwards from
+// before the user broke glass, the host has another address, its SSH host key
 // is held back as another machine has it, or it can't be read. Its
 // sessions are told why first.
 func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
@@ -588,9 +612,12 @@ func (s *Server) checkHost(ctx context.Context, c *conn, userID string) {
 	case a.Host.Mode != h.host.Mode || a.Host.Address != h.host.Address || a.Host.Port != h.host.Port:
 		why = "the host's address changed"
 		says = fmt.Sprintf("the address of host %q changed", name)
-	case open && recordingRank(a.Settings.Recording) > recordingRank(least):
-		why = "the host's profile records more now"
+	case open && recordingRank(recordingOf(a, login)) > recordingRank(least):
+		why = "the sessions on the host are to be recorded more now"
 		says = fmt.Sprintf("more of the sessions on host %q is recorded now", name)
+	case a.Glass(login) && !c.reachGlass():
+		why = "it has forwards from before the user broke glass"
+		says = fmt.Sprintf("your access to host %q is by break-glass now, and forwards from before can't go on", name)
 	}
 	if why == "" && h.seen {
 		if goesOn {

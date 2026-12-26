@@ -6249,6 +6249,191 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/breakglass:
+    get:
+      operationId: listBreakGlass
+      tags: [Hosts]
+      summary: List your break-glass grants
+      description: |
+        The caller's own break-glass grants (PRD §7.35.7), the newest first,
+        at most 100, with whether an admin has reviewed each and the
+        outcome, but not the reviewer or their notes. An API token limited
+        to certain servers sees none.
+      responses:
+        "200":
+          description: The grants.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassUseList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: breakGlass
+      tags: [Hosts]
+      summary: Break glass
+      description: |
+        Gives the caller a login at once and without approval on one host
+        (`host`, an id or name), or on every host that matches `labels` now
+        and allows it, for a limited time and with a reason (PRD §7.35.7).
+        The hosts' profile must allow break-glass, the caller needs the
+        `break_glass` permission or to be an admin, and the login must be one
+        they could make an access request for (`403 cant_break_glass`
+        otherwise, for a host they can't see too). `409
+        already_have_access` says that they have it on all of the hosts
+        without a grant. The duration is at most the shortest maximum of the
+        hosts' profiles, and a user breaks glass at most 10 times in an hour
+        (`429 rate_limited`). Admins see it in their activity feed at once,
+        sessions that depend on the grant are recorded with their input
+        whatever the profile says, and an admin reviews it once it is over.
+        An API token that someone else made for the caller can't be used
+        (`403`). The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessRequestCreate"
+      responses:
+        "201":
+          description: The grant.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassUse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/breakglass-reviews:
+    get:
+      operationId: listBreakGlassReviews
+      tags: [Hosts]
+      summary: List break-glass reviews
+      description: |
+        The reviews of break-glass grants (PRD §7.35.7), at most 200: the
+        open ones, the oldest first, or those completed, the newest first.
+        They come without their sessions. Admins only.
+      parameters:
+        - name: state
+          in: query
+          description: Which ones, `open` unless given.
+          schema:
+            type: string
+            enum: [open, completed]
+      responses:
+        "200":
+          description: The reviews.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassReviewList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/breakglass-reviews/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The id of the grant it reviews.
+        schema:
+          type: string
+    get:
+      operationId: getBreakGlassReview
+      tags: [Hosts]
+      summary: Show a break-glass review
+      description: The review of a break-glass grant (PRD §7.35.7), with the sessions its user had on the hosts while it ran. Admins only.
+      responses:
+        "200":
+          description: The review.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassReview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: completeBreakGlassReview
+      tags: [Hosts]
+      summary: Complete a break-glass review
+      description: |
+        Completes the review for good, once the grant is over (`409
+        grant_runs` before, `409 review_completed` when someone did
+        already). An admin completes that of their own grant only while there
+        is no other enabled admin (`403 own_review`). `not_justified` needs
+        notes, and does nothing by itself. An API token that someone else
+        made for the caller can't be used (`403`). Admins only. The body is
+        JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BreakGlassReviewComplete"
+      responses:
+        "200":
+          description: The completed review.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BreakGlassReview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/needs-attention:
     get:
       operationId: listNeedsAttention
@@ -12605,9 +12790,22 @@ components:
     NeedsAttentionList:
       type: object
       required: [items, total, checks, host_keys, host_keys_total, stuck_jobs, degraded_providers, pool_budget_exhausted, failing_pools,
-        held_servers, failing_secrets]
+        held_servers, failing_secrets, breakglass_reviews, breakglass_reviews_total]
       additionalProperties: false
       properties:
+        breakglass_reviews:
+          type: array
+          description: |
+            The open reviews of break-glass grants (PRD §7.35.7), also of
+            those that still run, the oldest first; at most 200, without
+            their sessions.
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/BreakGlassReview"
+        breakglass_reviews_total:
+          type: integer
+          minimum: 0
+          description: How many there are; more than breakglass_reviews holds when the list is cut at 200.
         failing_secrets:
           type: array
           description: |
@@ -15536,7 +15734,7 @@ components:
       type: object
       description: The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
       additionalProperties: false
-      required: [logins, any_login, can_request, can_request_any]
+      required: [logins, any_login, can_request, can_request_any, can_break_glass]
       properties:
         logins:
           type: array
@@ -15554,6 +15752,9 @@ components:
         can_request_any:
           type: boolean
           description: Whether they may ask for any account of the host, as an admin.
+        can_break_glass:
+          type: boolean
+          description: Whether they may give themselves what they may ask for at once and without approval (PRD §7.35.7).
     HostAccessLogin:
       type: object
       additionalProperties: false
@@ -16009,6 +16210,232 @@ components:
           description: The hosts it counts on now, by name.
           items:
             $ref: "#/components/schemas/AccessGrantHost"
+    BreakGlassOutcome:
+      type: string
+      enum: [justified, not_justified]
+      description: What the review of a break-glass grant found; absent while it is open.
+    BreakGlassHost:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    BreakGlassUse:
+      type: object
+      description: A break-glass grant as its user sees it (PRD §7.35.7).
+      additionalProperties: false
+      required: [id, login, sudo, reason, starts_at, expires_at, hosts, hidden_hosts]
+      properties:
+        id:
+          type: string
+          description: The grant's id.
+        login:
+          type: string
+          description: An account the hosts have, or `@self` for the user's own.
+        sudo:
+          type: boolean
+        labels:
+          $ref: "#/components/schemas/Labels"
+        reason:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+          description: When it was over, earlier than `expires_at` when it was ended early; absent while it runs.
+        hosts:
+          type: array
+          description: The hosts it is for that the user can see, by name.
+          items:
+            $ref: "#/components/schemas/BreakGlassHost"
+        hidden_hosts:
+          type: integer
+          minimum: 0
+          description: How many more there are.
+        outcome:
+          $ref: "#/components/schemas/BreakGlassOutcome"
+        completed_at:
+          type: string
+          format: date-time
+          description: When an admin completed the review; absent while it is open.
+    BreakGlassUseList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/BreakGlassUse"
+    BreakGlassReview:
+      type: object
+      description: The review of a break-glass grant, for admins (PRD §7.35.7).
+      additionalProperties: false
+      required: [id, user_id, username, login, sudo, reason, starts_at, expires_at, hosts]
+      properties:
+        id:
+          type: string
+          description: The grant's id.
+        user_id:
+          type: string
+        username:
+          type: string
+        login:
+          type: string
+          description: An account the hosts have, or `@self` for the user's own.
+        sudo:
+          type: boolean
+        labels:
+          $ref: "#/components/schemas/Labels"
+        reason:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+          description: When it was over, earlier than `expires_at` when it was ended early; absent while it runs.
+        token_name:
+          type: string
+          description: The API token the glass was broken with; absent for a browser session.
+        hosts:
+          type: array
+          description: The hosts it is for, by name.
+          items:
+            $ref: "#/components/schemas/BreakGlassHost"
+        session_count:
+          type: integer
+          minimum: 0
+          description: How many sessions the user had on the hosts while the grant ran, also those that didn't depend on it, as sudo reaches those that were open before. Only when a single review is read.
+        open_sessions:
+          type: integer
+          minimum: 0
+          description: How many of them still run, as they can with the profile's `grant_expiry` `continue`. Only when a single review is read.
+        sessions:
+          type: array
+          description: The first 100 of them, when a single review is read.
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/BreakGlassSession"
+        outcome:
+          $ref: "#/components/schemas/BreakGlassOutcome"
+        completed_at:
+          type: string
+          format: date-time
+          description: When an admin completed the review; absent while it is open.
+        notes:
+          type: string
+          description: The reviewer's.
+        reviewer_id:
+          type: string
+        reviewer_name:
+          type: string
+        own_review:
+          type: boolean
+          description: Set when the user completed the review of their own grant, as the only enabled admin.
+        admins_lost:
+          type: array
+          description: The other users who were made no admin any more in the 30 days before the grant and since, until the review was completed. Only when a single review is read.
+          items:
+            $ref: "#/components/schemas/BreakGlassAdminLost"
+    BreakGlassAdminLost:
+      type: object
+      description: A user who was made no admin any more, and by whom.
+      additionalProperties: false
+      required: [at, how, user_id, username, by_name]
+      properties:
+        at:
+          type: string
+          format: date-time
+        how:
+          type: string
+          enum: [disabled, demoted, unlinked]
+          description: Whether they were disabled, given another role, or unlinked from the proxy identity that made them an admin.
+        user_id:
+          type: string
+        username:
+          type: string
+        by_id:
+          type: string
+        by_name:
+          type: string
+    BreakGlassSession:
+      type: object
+      additionalProperties: false
+      required: [id, host_id, login, kind, started_at]
+      properties:
+        id:
+          type: string
+        host_id:
+          type: string
+        login:
+          type: string
+        kind:
+          type: string
+        command:
+          type: string
+        command_bytes:
+          type: integer
+          format: int64
+          description: The command line's length when `command` holds only its first 4KiB. The recording of a session that depends on break-glass has it whole. Absent otherwise.
+        recording_id:
+          type: string
+          description: Absent for a session without a recording, such as a file transfer.
+        transfer:
+          type: string
+          description: The protocol of a file transfer, `scp`, `sftp` or `rsync`, of which nothing else is recorded. Absent for any other session.
+        bytes_in:
+          type: integer
+          format: int64
+          description: What the user sent, once the session ended.
+        bytes_out:
+          type: integer
+          format: int64
+          description: What the host sent, once the session ended.
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+    BreakGlassReviewList:
+      type: object
+      additionalProperties: false
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/BreakGlassReview"
+        total:
+          type: integer
+          minimum: 0
+          description: How many there are; more than items holds when the list is cut at 200.
+    BreakGlassReviewComplete:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [justified, not_justified]
+        notes:
+          type: string
+          description: For the other admins and the audit log, at most 2000 characters; needed with `not_justified`.
     AccessGrantHost:
       type: object
       additionalProperties: false

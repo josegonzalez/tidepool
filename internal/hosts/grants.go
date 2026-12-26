@@ -343,7 +343,7 @@ func (s *Service) countsOn(ctx context.Context, q querier, rd reads, g Grant, id
 		if login == permissions.Self {
 			login = user.Login
 		}
-		if may, _ := user.mayRequest(h.Host, h.profile.Settings, g.Login); g.Source == SourceJIT && !may {
+		if may, _ := user.mayHave(g.Source, h.Host, h.profile.Settings, g.Login); !may {
 			continue
 		}
 		// What the grant gives by itself.

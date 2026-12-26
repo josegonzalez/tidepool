@@ -56,7 +56,7 @@ host_logins:
     logins: [deploy]
 ```
 
-These accounts must exist on the host. Admins can use any account they name, `root` included. A connection ends as soon as its user loses the login, or the host's label, profile or address changes in a way that no longer allows it. It also ends when the profile starts to record more than one of its open sessions records. The sessions are told why.
+These accounts must exist on the host. Admins can use any account they name, `root` included. A connection ends as soon as its user loses the login, or the host's label, profile or address changes in a way that no longer allows it. It also ends when more is to be recorded than one of its open sessions records, because the profile changed or the user [broke the glass](#breaking-glass) for sudo. The sessions are told why.
 
 The host's profile sets how sessions are recorded (all output and input by default), how long they last and how long recordings are kept. While a profile has problems, nobody connects to its hosts.
 
@@ -145,6 +145,32 @@ tidepool access deny <request> --reason "use the runbook"
 The request covers the hosts that matched its labels when it was made. One that no longer matches drops out, and one that matches later needs a new request. The time runs from the last approval. `tidepool access grants` lists the grants that run, and `tidepool access revoke <grant>` ends one early and closes its connections. Its user can do that, an admin, and whoever may approve for all of its hosts that are still registered.
 
 A grant stops giving a login when its user may no longer ask for it, for instance because the `request_access` entry is removed.
+
+## Breaking glass
+
+In an emergency a user can give themselves access without waiting for an approval, where the host's profile has `breakglass: true` and their permission sets have `break_glass: true`. Admins don't need the permission. It gives only a login they could [ask for](#asking-for-access), for a limited time and with a reason, and at most 10 times in an hour:
+
+```bash
+curl -H "Authorization: Bearer $TIDEPOOL_TOKEN" --json '{"host": "db-1", "login": "root", "duration_seconds": 3600, "reason": "INC-412: the disk is full"}' \
+  https://tidepool.example.com/api/breakglass
+```
+
+> **Warning:** Tidepool messages nobody about it yet. Admins see it in their activity feed and as an open review, so tell one yourself.
+
+Sessions that depend on it are recorded with output and input, whatever the profile says. That includes data you pipe to a command, such as `ssh root+db-1@tidepool.example.com 'psql app' < dump.sql`: all of it is in the recording, with any secrets in it. Bytes that aren't text show there as `\xNN`. The environment variables your SSH client sends are in it too, with their values; a session that sends more than 100 of them, or more than 32 KiB, is refused. Copy large or secret files with `scp`, `sftp` or `rsync`, of which only the metadata is kept. If it gives your own account sudo, your open connections to that account close if they have sessions or forwards open, whatever the profile records, and you connect again. It ends like any other grant: by itself, or with `tidepool access revoke <grant>`.
+
+The recording doesn't have everything a user can do in that time. It leaves out:
+
+- direct logins with their own key, where the profile has `enforcement: direct_allowed`
+- what goes through a port forward, such as a shell on another port
+- processes they left running before
+- a program of their own that poses as `scp`, `sftp` or `rsync`, which passes for a file transfer; the review says which sessions were file transfers and how much they moved
+
+> **Tip:** Keep `enforcement: gateway_only` in profiles with `breakglass: true`, so that everyone comes in through the gateway.
+
+Once it is over, an admin reviews each use as justified or not, going by the reason and the sessions the user had on the hosts in that time. `GET /api/admin/breakglass-reviews` lists the open reviews, the oldest first, and a `POST` to `/api/admin/breakglass-reviews/<grant>` completes one. Nobody reviews their own use, except an admin while they are the only one; the review then says so. Each review also names the other admins who were disabled, demoted or unlinked from their proxy identity in the 30 days before the grant and since, and who did it, and says how many of the sessions still run. With `grant_expiry: continue`, sessions can go on after the review is completed. The user sees the outcome in `GET /api/breakglass`, but not the notes.
+
+> **Note:** A use that wasn't justified has no consequences by itself. Take `break_glass` out of the user's permission sets if they shouldn't do it again, which also ends their break-glass grants that run.
 
 ## Host keys
 

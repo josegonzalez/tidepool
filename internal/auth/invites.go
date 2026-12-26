@@ -760,7 +760,10 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 		if !u.Linked() {
 			return ErrNotLinked
 		}
-		before := userView(u)
+		before, details := userView(u), map[string]any{"proxy_name": u.ProxyName}
+		if u.Role != RoleAdmin && s.StillAdmin(u) {
+			details[AuditAdminLost] = true
+		}
 		if revoked, err = s.revokeProxyGrants(ctx, tx, u, "proxy_unlink"); err != nil {
 			return err
 		}
@@ -777,9 +780,9 @@ func (s *Service) UnlinkProxy(ctx context.Context, id string) (User, error) {
 		if err := updateUser(ctx, tx, u); err != nil {
 			return err
 		}
+		details["tokens_revoked"], details["keys_deleted"], details["groups_removed"] = len(revoked), len(keys), groups
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "user.proxy_unlink", Target: userTarget(u), Before: before,
-			After: userView(u), Details: map[string]any{"proxy_name": u.UnlinkedProxyName, "tokens_revoked": len(revoked),
-				"keys_deleted": len(keys), "groups_removed": groups}})
+			After: userView(u), Details: details})
 	})
 	if err != nil {
 		return u, err
