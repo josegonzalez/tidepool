@@ -160,6 +160,15 @@ type Host struct {
 	// for an admin; StateChanged when one waits that doesn't match those
 	// pinned; or "" when Tidepool knows none.
 	KeyState string
+	// Health is whether the host can be reached (§7.35.10): HealthUnknown,
+	// HealthOK, HealthUnreachable, HealthKeyChanged or HealthKeyPending.
+	// HealthError is what keeps it from being reached, for admins only,
+	// and HealthChangedAt when Health last changed, zero when that isn't
+	// recorded yet. recordedHealth is Health as it was recorded last.
+	Health          string
+	HealthError     string
+	HealthChangedAt time.Time
+	recordedHealth  string
 	// Labels are ordered by key.
 	Labels []Label
 }
@@ -231,22 +240,23 @@ const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mo
 	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.sshd_warning, h.trust_changed_at,
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
 	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
-	h.named_by_admin, h.cert_names, h.names_applied, h.names_error
+	h.named_by_admin, h.cert_names, h.names_applied, h.names_error, h.health, h.health_error, h.health_changed_at
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
 	var h Host
-	var seen, gone, changed, enforced, said, confirmed sql.NullTime
+	var seen, gone, changed, enforced, said, confirmed, health sql.NullTime
 	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
 		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &h.SSHDWarning, &changed,
 		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin,
-		&h.CertNames, &h.NamesApplied, &h.NamesError)
+		&h.CertNames, &h.NamesApplied, &h.NamesError, &h.Health, &h.HealthError, &health)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
 	h.AgentLastSeenAt, h.DeregisteredAt, h.TrustChangedAt = seen.Time, gone.Time, changed.Time
 	h.EnforceChangedAt, h.EnforceReportedAt, h.ConfirmedAt = enforced.Time, said.Time, confirmed.Time
+	h.HealthChangedAt = health.Time
 	if trust.Valid {
 		h.Trust, h.TrustError = TrustOK, trust.String
 		if h.TrustError != "" {
@@ -295,6 +305,21 @@ func getHost(ctx context.Context, q querier, id string) (Host, error) {
 
 // Hosts lists the live hosts the caller can see, ordered by name.
 func (s *Service) Hosts(ctx context.Context, c Caller) ([]Host, error) {
+	all, err := s.liveHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []Host{}
+	for _, h := range all {
+		if c.sees(h) {
+			out = append(out, h)
+		}
+	}
+	return out, nil
+}
+
+// liveHosts lists every live host, ordered by name.
+func (s *Service) liveHosts(ctx context.Context) ([]Host, error) {
 	q := s.st.ReadDB()
 	rows, err := q.QueryContext(ctx, hostQuery+` WHERE h.deregistered_at IS NULL ORDER BY h.name`)
 	if err != nil {
@@ -315,13 +340,7 @@ func (s *Service) Hosts(ctx context.Context, c Caller) ([]Host, error) {
 	if err := errors.Join(labels(ctx, q, all), keyStates(ctx, q, all)); err != nil {
 		return nil, err
 	}
-	out := []Host{}
-	for _, h := range all {
-		if c.sees(h) {
-			out = append(out, h)
-		}
-	}
-	return out, nil
+	return all, nil
 }
 
 // Host returns the host with the id, if the caller can see it: only
@@ -480,7 +499,7 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 			return err
 		}
 		now := s.clock.Now().UTC()
-		h := Host{ID: newID(), Name: n.Name, ProfileID: p.ID, ProfileName: p.Name, Mode: ModeAgentless, Address: n.Address,
+		h := Host{ID: newID(), Name: n.Name, ProfileID: p.ID, ProfileName: p.Name, Mode: ModeAgentless, Health: HealthUnknown, Address: n.Address,
 			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now,
 			CertNames: n.CertNames}
 		_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, address, port, state, enrolled_by,

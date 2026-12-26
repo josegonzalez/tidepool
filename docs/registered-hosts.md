@@ -184,6 +184,26 @@ tidepool access complete-review <grant> --outcome not_justified --notes "use the
 
 > **Note:** A use that wasn't justified has no consequences by itself. Take `break_glass` out of the user's permission sets if they shouldn't do it again, which also ends their break-glass grants that run.
 
+## Health
+
+`tidepool hosts list` and `tidepool hosts show <host>` say whether a host can be reached:
+
+- `ok`: its agent is connected, or the gateway reached its sshd.
+- `unreachable`: its agent wasn't seen for 90 seconds, or the gateway couldn't reach its sshd twice in a row. `hosts show` says since when, and tells admins why.
+- `key changed` or `key pending`: an SSH host key waits for an admin. See [Host keys](#host-keys).
+- `unknown`: it wasn't checked yet, or checks are off.
+
+You can still try to connect to an unreachable host. The activity feed and the audit log record when a host becomes unreachable and when it can be reached again.
+
+The gateway checks an agentless host every 5 minutes: it connects to the host's sshd, reads its host key and leaves without logging in. Set another interval in the configuration file, at least `3m`, or `off` to check none:
+
+```yaml
+hosts:
+  check_interval: 10m
+```
+
+sshd logs each check as `Connection closed by <address> [preauth]`. With the default settings, neither sshd's `PerSourcePenalties` nor fail2ban locks the gateway out for that. fail2ban's `ddos` and `aggressive` modes count these lines, and an address and port gets at most four checks in ten minutes to stay below their default limit of five. Hosts registered at the same address and port share these. Those that reach one machine by different names or ports add up there. If you have set a lower limit, a longer `findtime` or higher `noauth` penalties, add the gateway's address to fail2ban's `ignoreip` and sshd's `PerSourcePenaltyExemptList`, or use a longer interval.
+
 ## Host keys
 
 A host with an agent reports the keys its sshd uses, and Tidepool pins them. When the host gets new keys, the agent reports those and connections go on.
@@ -199,6 +219,8 @@ Before an agentless host's key changes, pin the new one beside the old one with 
 ### Two machines with the same key
 
 When a host's agent reports a key that Tidepool knows for another machine, one of them is a copy of the other, or someone is passing one off as the other. A key that an admin accepted or pasted stays with its host. A host that an admin enrolled takes the key from one another user enrolled. Otherwise both hosts wait: nobody connects to either, and open connections close, until an admin decides.
+
+The [checks](#health) of an agentless host read its key too, so this can happen without anybody logging in. The usual harmless cause is an address that now belongs to another of your hosts: the old host shows that one's key, and both wait if the key was pinned only because the agent reported it. Change the old host's address with `tidepool hosts edit`, or deregister it, then accept the key for the host that has it.
 
 Machines made from one image often share host keys. Give the copy new ones:
 

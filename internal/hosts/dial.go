@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,6 +74,10 @@ func RefusedAddr(ip netip.Addr) bool {
 // doesn't answer leaves time for the next.
 const dialTimeout = 10 * time.Second
 
+// CheckDialTimeout is Dialer.Timeout for the health checks, which have
+// checkTimeout for all of a host's addresses.
+const CheckDialTimeout = 4 * time.Second
+
 // Dialer connects to agentless hosts. Its zero value uses the system's
 // resolver and network.
 type Dialer struct {
@@ -80,6 +85,8 @@ type Dialer struct {
 	Lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	// Dial connects to an IP address and port.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Timeout bounds connecting to one address; dialTimeout when 0.
+	Timeout time.Duration
 }
 
 // DialHost connects to the agentless host's sshd. It resolves the host's
@@ -104,7 +111,7 @@ func (d Dialer) DialHost(ctx context.Context, h Host) (net.Conn, error) {
 	}
 	dial := d.Dial
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: dialTimeout}).DialContext
+		dial = (&net.Dialer{}).DialContext
 	}
 	var errs []error
 	refused := 0
@@ -114,7 +121,9 @@ func (d Dialer) DialHost(ctx context.Context, h Host) (net.Conn, error) {
 			errs = append(errs, fmt.Errorf("hosts: %s is an address Tidepool doesn't connect to", ip))
 			continue
 		}
-		c, err := dial(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(h.Port)))
+		dctx, cancel := context.WithTimeout(ctx, cmp.Or(d.Timeout, dialTimeout))
+		c, err := dial(dctx, "tcp", net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(h.Port)))
+		cancel()
 		if err == nil {
 			return c, nil
 		}

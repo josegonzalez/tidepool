@@ -189,6 +189,7 @@ func TestDefaults(t *testing.T) {
 		"host_defaults.approvals_required":         "1",
 		"host_defaults.breakglass":                 "false",
 		"host_defaults.grant_expiry":               "end",
+		"hosts.check_interval":                     "5m",
 		"discovery.gone_grace":                     "1d",
 		"reconcile.interval":                       "10m",
 		"gateway.advertise_addr":                   "",

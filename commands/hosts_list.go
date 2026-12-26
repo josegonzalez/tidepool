@@ -112,8 +112,8 @@ func (c *HostsListCommand) Run(args []string) int {
 		}
 		rows := make([][]string, 0, len(list.Items))
 		for _, h := range list.Items {
-			rows = append(rows, []string{h.Id, h.Name, hostWhere(h), h.ProfileName, loginsText(h), labelsText(h.Labels)})
+			rows = append(rows, []string{h.Id, h.Name, hostWhere(h), healthWord(h), h.ProfileName, loginsText(h), labelsText(h.Labels)})
 		}
-		return c.OutputTable([]string{"ID", "Name", "Mode", "Profile", "Logins", "Labels"}, rows)
+		return c.OutputTable([]string{"ID", "Name", "Mode", "Health", "Profile", "Logins", "Labels"}, rows)
 	})
 }

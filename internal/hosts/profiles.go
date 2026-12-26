@@ -172,6 +172,8 @@ type Service struct {
 	onRequest []func(id string)
 	// onBreakGlass are the OnBreakGlass functions.
 	onBreakGlass []func(grantID string)
+	// probes is when agentless hosts are checked (RunHealth).
+	probes prober
 }
 
 // New returns a Service.

@@ -874,6 +874,33 @@ func (e HostEnforcementProblem) Valid() bool {
 	}
 }
 
+// Defines values for HostHealthState.
+const (
+	HostHealthStateKeyChanged  HostHealthState = "key_changed"
+	HostHealthStateKeyPending  HostHealthState = "key_pending"
+	HostHealthStateOk          HostHealthState = "ok"
+	HostHealthStateUnknown     HostHealthState = "unknown"
+	HostHealthStateUnreachable HostHealthState = "unreachable"
+)
+
+// Valid indicates whether the value is a known member of the HostHealthState enum.
+func (e HostHealthState) Valid() bool {
+	switch e {
+	case HostHealthStateKeyChanged:
+		return true
+	case HostHealthStateKeyPending:
+		return true
+	case HostHealthStateOk:
+		return true
+	case HostHealthStateUnknown:
+		return true
+	case HostHealthStateUnreachable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostKeySource.
 const (
 	HostKeySourceAgent    HostKeySource = "agent"
@@ -5185,6 +5212,9 @@ type Host struct {
 	EnrolledBy     *string          `json:"enrolled_by,omitempty"`
 	EnrolledByName *string          `json:"enrolled_by_name,omitempty"`
 
+	// Health Whether a live host can be reached (PRD §7.35.10). Absent for a deregistered host.
+	Health *HostHealth `json:"health,omitempty"`
+
 	// HostKeyState The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
 	HostKeyState *HostHostKeyState `json:"host_key_state,omitempty"`
 	Id           string            `json:"id"`
@@ -5323,6 +5353,31 @@ type HostEnforcementPolicy string
 // `match_block`: a Match block trusts another CA. `waiting`: the
 // agent hasn't applied the policy yet. `failed`: it couldn't.
 type HostEnforcementProblem string
+
+// HostHealth Whether a live host can be reached (PRD §7.35.10). Absent for a deregistered host.
+type HostHealth struct {
+	// ChangedAt When the state last changed. Absent when that isn't known, as for an `unknown` host.
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
+
+	// Error Why the host is unreachable. Admins only.
+	Error *string `json:"error,omitempty"`
+
+	// State `unknown` before the first check, or while the checks of
+	// agentless hosts are off; `ok`; `unreachable` when the host's
+	// agent wasn't seen for 90 seconds, or two checks in a row
+	// couldn't reach an agentless host's sshd; `key_changed` or
+	// `key_pending` when an SSH host key waits for an admin, as in
+	// `host_key_state`.
+	State HostHealthState `json:"state"`
+}
+
+// HostHealthState `unknown` before the first check, or while the checks of
+// agentless hosts are off; `ok`; `unreachable` when the host's
+// agent wasn't seen for 90 seconds, or two checks in a row
+// couldn't reach an agentless host's sshd; `key_changed` or
+// `key_pending` when an SSH host key waits for an admin, as in
+// `host_key_state`.
+type HostHealthState string
 
 // HostJoinToken defines model for HostJoinToken.
 type HostJoinToken struct {

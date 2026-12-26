@@ -48,6 +48,9 @@ func keyStates(ctx context.Context, q querier, hs []Host) error {
 			h.KeyState = hostkeys.StatePending
 		}
 	}
+	for i := range hs {
+		hs[i].showHealth()
+	}
 	return rows.Err()
 }
 

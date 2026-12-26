@@ -49,6 +49,8 @@ type Config struct {
 	Defaults     TemplateDefaults `yaml:"defaults" secret:"false"`
 	Quotas       Quotas           `yaml:"quotas" secret:"false"`
 	HostDefaults HostDefaults     `yaml:"host_defaults" secret:"false"`
+	// Hosts holds the settings of registered hosts (§7.35).
+	Hosts Hosts `yaml:"hosts" secret:"false"`
 	// Discovery holds the settings every discovery source shares
 	// (§7.35.13).
 	Discovery Discovery `yaml:"discovery" secret:"false"`
@@ -467,6 +469,23 @@ type HostDefaults struct {
 	GrantExpiry       string   `yaml:"grant_expiry"`
 }
 
+// Hosts holds the settings of registered hosts (§7.35).
+type Hosts struct {
+	// CheckInterval is the time between checks of an agentless host, at
+	// least MinHostCheckInterval; "off" (0) checks none.
+	CheckInterval Duration `yaml:"check_interval"`
+}
+
+// MinHostCheckInterval is the shortest hosts.check_interval, more than which
+// fail2ban's stricter modes could take for an attack.
+const MinHostCheckInterval = 3 * time.Minute
+
+func (h Hosts) validate(ch *checker) {
+	if h.CheckInterval != 0 && h.CheckInterval.Std() < MinHostCheckInterval {
+		ch.add("hosts.check_interval", "must be at least 3m, or off")
+	}
+}
+
 // Reconcile holds how often reconciliation runs (§7.1.4).
 type Reconcile struct {
 	// Interval is the time between checks, at least a minute; "off" (0)
@@ -636,6 +655,7 @@ func Default() *Config {
 			ApprovalsRequired: 1,
 			GrantExpiry:       "end",
 		},
+		Hosts:     Hosts{CheckInterval: Duration(5 * time.Minute)},
 		Discovery: Discovery{GoneGrace: Duration(Day)},
 		Reconcile: Reconcile{Interval: Duration(10 * time.Minute)},
 		Retention: Retention{

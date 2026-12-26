@@ -142,6 +142,7 @@ func (c *Config) Validate() error {
 	c.validateTemplates(ch)
 	c.Quotas.validate(ch)
 	c.HostDefaults.validate(ch)
+	c.Hosts.validate(ch)
 	c.Discovery.validate(ch)
 	c.Reconcile.validate(ch)
 	c.Gateway.validate(ch)

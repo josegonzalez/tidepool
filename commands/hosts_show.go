@@ -44,6 +44,9 @@ func hostText(h gen.Host) string {
 	}
 	out := fmt.Sprintf("ID:           %s\nName:         %s\nMode:         %s\nProfile:      %s (%s)\nState:        %s\nLabels:       %s\nEnrolled:     %s",
 		h.Id, h.Name, hostWhere(h), cmp.Or(h.ProfileName, "deleted"), h.ProfileId, h.State, labelsText(h.Labels), h.EnrolledAt.UTC().Format("2006-01-02T15:04:05Z"))
+	if h.Health != nil {
+		out += "\nHealth:       " + healthText(h)
+	}
 	out += "\nHost key:     " + hostKeyText(h)
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
@@ -74,6 +77,26 @@ func hostText(h gen.Host) string {
 		}
 	}
 	return printable(out)
+}
+
+// healthWord is the state of the host's health in words.
+func healthWord(h gen.Host) string {
+	if h.Health == nil {
+		return ""
+	}
+	return strings.ReplaceAll(string(h.Health.State), "_", " ")
+}
+
+// healthText is the host's health, since when and why.
+func healthText(h gen.Host) string {
+	out := healthWord(h)
+	if at := h.Health.ChangedAt; at != nil {
+		out += " since " + at.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	if h.Health.Error != nil {
+		out += ": " + *h.Health.Error
+	}
+	return out
 }
 
 // certNamesText says what certificates for the host name.

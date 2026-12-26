@@ -111,6 +111,10 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 	names := gen.HostCertificateNames(h.CertNames)
 	out.CertificateNames = &names
 	if h.State == hosts.StateActive {
+		out.Health = &gen.HostHealth{State: gen.HostHealthState(h.Health), ChangedAt: optTime(h.HealthChangedAt)}
+		if admin {
+			out.Health.Error = optional(h.HealthError)
+		}
 		lines := hosts.PrincipalsLines(h.ID)
 		out.PrincipalsLines = &lines
 		if h.Mode == hosts.ModeAgent {

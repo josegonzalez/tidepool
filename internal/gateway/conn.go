@@ -877,6 +877,9 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 		nc, err = s.o.Dial(ctx, t)
 	}
 	if err != nil {
+		if t.registered() {
+			err = s.unreached(c, t, err, ctx.Err() != nil && !timedOut.Load())
+		}
 		return nil, nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
@@ -951,10 +954,18 @@ func (s *Server) hop(ctx context.Context, c *conn, u auth.User, t Target) (*ssh.
 				err = turnedAwayRefusal(t)
 			}
 		}
+		if h, ok := c.hostOf(); ok && (timedOut.Load() || (!closedByCtx && !greeted.began())) {
+			s.o.Hosts.HostUnreached(h.host)
+		}
 		return nil, nil, err
 	}
 	// A timeout that fires now closed nc, so the client ends at once.
 	stop()
+	if h, ok := c.hostOf(); ok {
+		if err := s.o.Hosts.HostReached(ctx, h.host); err != nil {
+			s.log.Warn("gateway: recording that a host was reached", slog.String("host", t.Agent.ID), slog.String("error", err.Error()))
+		}
+	}
 	// The client, with no handlers registered, refuses the channels the
 	// server opens and answers its global requests false.
 	return ssh.NewClient(cc, divertForwards(c, chans), reqs), cert, nil

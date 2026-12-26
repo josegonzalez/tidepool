@@ -105,6 +105,17 @@ func TestReconcileValidation(t *testing.T) {
 	checkProblems(t, problems(t, c), nil)
 }
 
+func TestHostCheckValidation(t *testing.T) {
+	t.Parallel()
+	c := validDefault()
+	c.Hosts.CheckInterval = Duration(3*time.Minute - time.Second)
+	checkProblems(t, problems(t, c), []string{"hosts.check_interval: must be at least 3m, or off"})
+	c.Hosts.CheckInterval = 0
+	checkProblems(t, problems(t, c), nil)
+	c.Hosts.CheckInterval = Duration(3 * time.Minute)
+	checkProblems(t, problems(t, c), nil)
+}
+
 func TestValidHost(t *testing.T) {
 	t.Parallel()
 	for _, h := range []string{"tidepool.example.com", "localhost", "a-1.b2", "192.0.2.1", "2001:db8::1"} {
