@@ -471,7 +471,7 @@ func (s *Service) RevokeHostTokensBy(ctx context.Context, userID, reason string)
 	var n int
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		n, err = s.revokeTokensTx(ctx, tx, pki.KindHost, nil, userID, reason)
+		n, err = s.revokeTokensTx(ctx, tx, pki.KindHost, nil, userID, "", reason)
 		return err
 	})
 	return n, err
@@ -496,18 +496,19 @@ func (s *Service) RevokeTokensFor(ctx context.Context, kind, targetID string) (i
 	var n int
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		n, err = s.revokeTokensTx(ctx, tx, kind, targetID, nil, "")
+		n, err = s.revokeTokensTx(ctx, tx, kind, targetID, nil, "", "")
 		return err
 	})
 	return n, err
 }
 
 // revokeTokensTx revokes the tokens of the kind for the target or by the
-// creator, nil for either to match none, that are still usable inside
-// tx, so one used meanwhile is neither revoked nor counted.
-func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind string, target, creator any, reason string) (int, error) {
+// creator, nil for either to match none, but the one with the id keep,
+// that are still usable inside tx, so one used meanwhile is neither
+// revoked nor counted.
+func (s *Service) revokeTokensTx(ctx context.Context, tx *sql.Tx, kind string, target, creator any, keep, reason string) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+joinColumns+` FROM join_tokens WHERE kind = ? AND (target_id = ? OR created_by = ?)
-		AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id`, kind, target, creator, s.clock.Now().UTC())
+		AND id != ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id`, kind, target, creator, keep, s.clock.Now().UTC())
 	if err != nil {
 		return 0, err
 	}
@@ -535,7 +536,7 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 	var serials []string
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id, nil, ""); err != nil {
+		if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindVM, id, nil, "", ""); err != nil {
 			return err
 		}
 		serials, err = s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindVM, ID: id}, ReasonTerminated)
@@ -553,7 +554,7 @@ func (s *Service) RevokeServer(ctx context.Context, id string) (tokens, certs in
 // deregistered, and returns how many of each. Call the returned func
 // once tx commits.
 func (s *Service) RevokeHostTx(ctx context.Context, tx *sql.Tx, id string) (tokens, certs int, notify func(), err error) {
-	if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindHost, id, nil, ""); err != nil {
+	if tokens, err = s.revokeTokensTx(ctx, tx, pki.KindHost, id, nil, "", ""); err != nil {
 		return 0, 0, nil, err
 	}
 	serials, err := s.revokeAgentTx(ctx, tx, pki.Identity{Kind: pki.KindHost, ID: id}, ReasonDeregistered)
@@ -563,17 +564,23 @@ func (s *Service) RevokeHostTx(ctx context.Context, tx *sql.Tx, id string) (toke
 	return tokens, len(serials), func() { s.notifyRevoked(serials) }, nil
 }
 
+// renewedCerts is the recursive table "certs" of the serials of the
+// certificates that come from a join token, directly or by renewal.
+const renewedCerts = `WITH RECURSIVE certs(serial) AS (
+	SELECT serial FROM agent_certs WHERE join_token_id = ?
+	UNION SELECT c.replaced_by FROM agent_certs c JOIN certs k ON c.serial = k.serial WHERE c.replaced_by IS NOT NULL) `
+
 // RevokeReplacedTx revokes, inside tx, the server's certificates that
-// don't come from the join token tokenID, directly or by renewal (reason
-// replaced), as when a create retry made a new instance with that token
-// and the earlier attempt's instance is no longer the server's. Call the
-// returned func once tx commits.
+// don't come from the join token tokenID, directly or by renewal, and its
+// other unused join tokens (reason replaced), as when a create retry made
+// or found the instance of that token and another attempt's is no longer
+// the server's. Call the returned func once tx commits.
 func (s *Service) RevokeReplacedTx(ctx context.Context, tx *sql.Tx, id, tokenID string) (func(), error) {
-	serials, err := queryStrings(ctx, tx, `WITH RECURSIVE keep(serial) AS (
-			SELECT serial FROM agent_certs WHERE join_token_id = ?
-			UNION SELECT c.replaced_by FROM agent_certs c JOIN keep k ON c.serial = k.serial WHERE c.replaced_by IS NOT NULL)
-		SELECT serial FROM agent_certs WHERE agent_kind = ? AND agent_id = ? AND revoked_at IS NULL
-			AND serial NOT IN (SELECT serial FROM keep)`, tokenID, pki.KindVM, id)
+	if _, err := s.revokeTokensTx(ctx, tx, pki.KindVM, id, nil, tokenID, ReasonReplaced); err != nil {
+		return nil, err
+	}
+	serials, err := queryStrings(ctx, tx, renewedCerts+`SELECT serial FROM agent_certs WHERE agent_kind = ? AND agent_id = ?
+		AND revoked_at IS NULL AND serial NOT IN (SELECT serial FROM certs)`, tokenID, pki.KindVM, id)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +621,34 @@ func (s *Service) JoinTokenOfTx(ctx context.Context, tx *sql.Tx, serial string) 
 		return "", err
 	}
 	return tokens[0], nil
+}
+
+// ReplacedTx returns ErrCertInvalid, inside tx, when the certificate with
+// serial was revoked, but for a renewal, which leaves the same agent: then
+// the one that replaced it last counts. What the agent asked for before
+// that, and only sent whole after, is no longer the server's.
+func (s *Service) ReplacedTx(ctx context.Context, tx *sql.Tx, serial string) error {
+	serials, err := queryStrings(ctx, tx, `WITH RECURSIVE chain(serial) AS (SELECT ?
+			UNION SELECT c.replaced_by FROM agent_certs c JOIN chain ch ON c.serial = ch.serial WHERE c.replaced_by IS NOT NULL)
+		SELECT serial FROM agent_certs WHERE serial IN (SELECT serial FROM chain) AND revoked_at IS NOT NULL AND revoke_reason != ?`,
+		serial, ReasonRenewed)
+	if err == nil && len(serials) > 0 {
+		return ErrCertInvalid
+	}
+	return err
+}
+
+// ServerToken reports whether tokenID is a join token made for the server
+// id, and whether an agent can still be the server's by it: it can join
+// with the token, or has a valid certificate that comes from it.
+func (s *Service) ServerToken(ctx context.Context, id, tokenID string) (made, works bool, err error) {
+	now := s.clock.Now().UTC()
+	err = s.st.ReadDB().QueryRowContext(ctx, renewedCerts+`SELECT
+		EXISTS (SELECT 1 FROM join_tokens WHERE id = ? AND kind = ? AND target_id = ?),
+		EXISTS (SELECT 1 FROM join_tokens WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?) OR
+		EXISTS (SELECT 1 FROM agent_certs WHERE serial IN (SELECT serial FROM certs) AND revoked_at IS NULL AND not_after > ?)`,
+		tokenID, tokenID, pki.KindVM, id, tokenID, now, now).Scan(&made, &works)
+	return made, made && works, err
 }
 
 // querier is a *sql.DB or a *sql.Tx.

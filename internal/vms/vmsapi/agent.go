@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/enroll"
 	"github.com/josegonzalez/tidepool/internal/enroll/enrollapi"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/secrets"
@@ -72,6 +73,10 @@ func MountAgent(o AgentOptions) func(chi.Router) {
 			p, err := o.Service.Plan(r.Context(), agent.Identity.ID, agent.Serial)
 			if errors.Is(err, vms.ErrUnknown) {
 				server.WriteError(w, http.StatusNotFound, "unknown_server", "No live server has this agent's id.")
+				return
+			}
+			if errors.Is(err, enroll.ErrCertInvalid) {
+				server.WriteError(w, http.StatusUnauthorized, "invalid_certificate", replacedAgent)
 				return
 			}
 			if err != nil {

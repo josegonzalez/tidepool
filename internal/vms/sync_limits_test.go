@@ -25,7 +25,7 @@ const syncLifeSpec = `{"provider": "fake", "image": "img", "regions": ["local"],
 // which counts as a write since the home's last measure.
 func (e *syncEnv) write(id string) {
 	e.t.Helper()
-	if _, err := e.svc.PresignSync(e.ctx, id, []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("d", 64))}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, id, "", []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("d", 64))}}); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -112,7 +112,7 @@ func TestSyncMeasurePastTheObjectCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Recorded at the cap: no more objects, but deletes go on.
-	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.BlobKey(strings.Repeat("e", 64)), Size: 0}})
+	_, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.BlobKey(strings.Repeat("e", 64)), Size: 0}})
 	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "objects") {
 		t.Errorf("put = %v", err)
 	}

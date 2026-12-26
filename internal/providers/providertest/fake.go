@@ -111,6 +111,13 @@ func (f *Fake) FailNext(mode providers.Mode, errs ...error) {
 	f.fail[mode] = append(f.fail[mode], errs...)
 }
 
+// SetLabels gives an instance other labels than its create did.
+func (f *Fake) SetLabels(id string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.instances[id].labels = maps.Clone(labels)
+}
+
 // Calls returns the requests the Fake has been given.
 func (f *Fake) Calls() []providers.Request {
 	f.mu.Lock()

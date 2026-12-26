@@ -61,7 +61,7 @@ func (e *syncEnv) server() vms.VM {
 // broker presigns for the server's agent through the Service.
 func (e *syncEnv) broker(id string) homesync.Broker {
 	return homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
-		return e.svc.PresignSync(ctx, id, ops)
+		return e.svc.PresignSync(ctx, id, "", ops)
 	})
 }
 
@@ -91,7 +91,7 @@ func (e *syncEnv) syncOpWith(b homesync.Broker, id, op, root string) (homesync.R
 // lease reads or takes the server's lease.
 func (e *syncEnv) lease(id string, take bool) vms.SyncLease {
 	e.t.Helper()
-	l, err := e.svc.SyncLeaseOf(e.ctx, id, take)
+	l, err := e.svc.SyncLeaseOf(e.ctx, id, "", take)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -174,10 +174,10 @@ func TestSyncPlanAndPushRestore(t *testing.T) {
 		t.Errorf("is new = %v, %v", isNew, err)
 	}
 	// Before the lease, writes are refused; reads aren't.
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
 		t.Errorf("put before the lease = %v", err)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "GET", Key: homesync.ManifestKey}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "GET", Key: homesync.ManifestKey}}); err != nil {
 		t.Errorf("get = %v", err)
 	}
 	l := e.lease(v.ID, true)
@@ -188,7 +188,7 @@ func TestSyncPlanAndPushRestore(t *testing.T) {
 		t.Errorf("audit = %v %s", d, actor)
 	}
 	// The restore isn't done: still no writes.
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); !errors.Is(err, vms.ErrNotLeaseHolder) {
 		t.Errorf("put before the restore = %v", err)
 	}
 	home := t.TempDir()
@@ -238,7 +238,7 @@ func TestSyncPlanAndPushRestore(t *testing.T) {
 		t.Errorf("restored = %q", b)
 	}
 	for _, op := range []homesync.Op{{Op: "PUT", Key: "blobs/" + strings.Repeat("a", 64), Size: 1}, {Op: "DELETE", Key: "blobs/" + strings.Repeat("a", 64)}} {
-		if _, err := e.svc.PresignSync(e.ctx, r.ID, []homesync.Op{op}); !errors.Is(err, vms.ErrNotLeaseHolder) {
+		if _, err := e.svc.PresignSync(e.ctx, r.ID, "", []homesync.Op{op}); !errors.Is(err, vms.ErrNotLeaseHolder) {
 			t.Errorf("reader %s = %v", op.Op, err)
 		}
 	}
@@ -259,13 +259,13 @@ func TestSyncPresignChecks(t *testing.T) {
 		"no size":  {{Op: "PUT", Key: blob, Size: -1}},
 	}
 	for name, ops := range cases {
-		if _, err := e.svc.PresignSync(e.ctx, v.ID, ops); !isInvalid(err) {
+		if _, err := e.svc.PresignSync(e.ctx, v.ID, "", ops); !isInvalid(err) {
 			t.Errorf("%s = %v", name, err)
 		}
 	}
 	// Over home.size, by a PUT or by the home it pushes, in rounded sizes.
 	for _, op := range []homesync.Op{{Op: "PUT", Key: blob, Size: 11 << 20}, {Op: "PUT", Key: blob, Size: 1, HomeBytes: 11<<20 + 7}} {
-		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{op})
+		_, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{op})
 		if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "11M, over its 10M size") ||
 			!strings.HasPrefix(le.Error(), "vms: ") {
 			t.Errorf("over size = %v", err)
@@ -276,7 +276,7 @@ func TestSyncPresignChecks(t *testing.T) {
 	// doesn't.
 	key := func(i int) string { return fmt.Sprintf("blobs/%064d", i) }
 	for i := range 6 {
-		_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(i), Size: 4 << 20, HomeBytes: 8 << 20}})
+		_, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(i), Size: 4 << 20, HomeBytes: 8 << 20}})
 		if le, ok := errors.AsType[*vms.SyncLimitError](err); (err == nil) != (i < 5) || (i == 5 && (!ok || !strings.Contains(le.Message, "twice"))) {
 			t.Errorf("put %d = %v", i, err)
 		}
@@ -285,7 +285,7 @@ func TestSyncPresignChecks(t *testing.T) {
 		}
 	}
 	// A key presigned again counts once, at its largest length.
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(0), Size: 4 << 20},
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(0), Size: 4 << 20},
 		{Op: "PUT", Key: key(0), Size: 1}}); err != nil {
 		t.Errorf("the same key again = %v", err)
 	}
@@ -295,11 +295,11 @@ func TestSyncPresignChecks(t *testing.T) {
 	// URLs that expired unmeasured hold off new PUTs, not deletes, until
 	// the sweep measures the home.
 	e.clock.Advance(vms.SyncURLTTL)
-	_, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(9), Size: 1}})
+	_, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(9), Size: 1}})
 	if ue, ok := errors.AsType[*vms.SyncUnmeasuredError](err); !ok || !strings.Contains(ue.Message(), "measure") {
 		t.Errorf("expired unmeasured = %v", err)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: key(9)}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "DELETE", Key: key(9)}}); err != nil {
 		t.Errorf("delete while unmeasured = %v", err)
 	}
 	if n, err := e.svc.SweepSync(e.ctx); n != 1 || err != nil {
@@ -310,17 +310,17 @@ func TestSyncPresignChecks(t *testing.T) {
 	}
 	// Objects: measured and presigned, the manifest aside; deletes go on.
 	e.exec(`UPDATE sync_homes SET measured_keys = ? WHERE user_id = ?`, vms.MaxSyncObjects-1, vmstest.Ada)
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
 		t.Errorf("the last object = %v", err)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: blob, Size: 1}}); err != nil {
 		t.Errorf("the last object again = %v", err)
 	}
-	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(7), Size: 1}})
+	_, err = e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(7), Size: 1}})
 	if le, ok := errors.AsType[*vms.SyncLimitError](err); !ok || !strings.Contains(le.Message, "objects") {
 		t.Errorf("over objects = %v", err)
 	}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 10},
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 10},
 		{Op: "DELETE", Key: blob}}); err != nil {
 		t.Errorf("manifest and delete over objects = %v", err)
 	}
@@ -328,20 +328,20 @@ func TestSyncPresignChecks(t *testing.T) {
 	// The storage quota counts the measured and presigned bytes, not what
 	// the agent says the home holds.
 	(*e.cfg).Quotas.Storage = config.SizeQuota{Limit: 1 << 20, Action: "block"}
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(8), Size: 1, HomeBytes: 2 << 20}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(8), Size: 1, HomeBytes: 2 << 20}}); err != nil {
 		t.Errorf("under quota = %v", err)
 	}
-	_, err = e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: key(10), Size: 1 << 20, HomeBytes: 1}})
+	_, err = e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: key(10), Size: 1 << 20, HomeBytes: 1}})
 	if _, ok := errors.AsType[*quotas.ExceededError](err); !ok {
 		t.Errorf("over quota = %v", err)
 	}
 	// A server that isn't live, or isn't a sync home's, can't presign.
 	plain, pjob := e.create(vms.CreateRequest{Template: e.tpl.ID})
 	e.runOK(pjob)
-	if _, err := e.svc.PresignSync(e.ctx, plain.ID, []homesync.Op{{Op: "GET", Key: homesync.ManifestKey}}); !errors.Is(err, vms.ErrNotSync) {
+	if _, err := e.svc.PresignSync(e.ctx, plain.ID, "", []homesync.Op{{Op: "GET", Key: homesync.ManifestKey}}); !errors.Is(err, vms.ErrNotSync) {
 		t.Errorf("plain = %v", err)
 	}
-	if _, err := e.svc.SyncLeaseOf(e.ctx, plain.ID, false); !errors.Is(err, vms.ErrNotSync) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, plain.ID, "", false); !errors.Is(err, vms.ErrNotSync) {
 		t.Errorf("plain lease = %v", err)
 	}
 	if _, err := e.svc.SyncStatusOf(e.ctx, plain); !errors.Is(err, vms.ErrNotSync) {
@@ -354,10 +354,10 @@ func TestSyncPresignChecks(t *testing.T) {
 		t.Errorf("bad kind = %v", err)
 	}
 	// Taking the lease is only for a server whose restore begins.
-	if _, err := e.svc.SyncLeaseOf(e.ctx, v.ID, true); !errors.Is(err, vms.ErrState) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, v.ID, "", true); !errors.Is(err, vms.ErrState) {
 		t.Errorf("take while running = %v", err)
 	}
-	if _, err := e.svc.SyncLeaseOf(e.ctx, "nope", false); !errors.Is(err, vms.ErrNotFound) {
+	if _, err := e.svc.SyncLeaseOf(e.ctx, "nope", "", false); !errors.Is(err, vms.ErrNotFound) {
 		t.Errorf("missing = %v", err)
 	}
 }
@@ -388,7 +388,7 @@ func TestSyncReportsErrors(t *testing.T) {
 		t.Errorf("status = %+v", st)
 	}
 	// A push that can't be measured keeps the last measurement.
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("c", 64))}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "DELETE", Key: homesync.BlobKey(strings.Repeat("c", 64))}}); err != nil {
 		t.Fatal(err)
 	}
 	e.store.Fail = func(r *http.Request) int { return http.StatusInternalServerError }
@@ -479,7 +479,7 @@ func TestSyncStopKeepsTheLeaseWhenAnUploadFails(t *testing.T) {
 	writeFile(t, filepath.Join(home, "notes.txt"), "unsaved work")
 	// Object storage can't be reached for the file's blob.
 	unreachable := homesync.BrokerFunc(func(ctx context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
-		out, err := e.svc.PresignSync(ctx, v.ID, ops)
+		out, err := e.svc.PresignSync(ctx, v.ID, "", ops)
 		for i, op := range ops {
 			if err == nil && op.Op == http.MethodPut && op.Key != homesync.ManifestKey {
 				out[i].URL = "http://127.0.0.1:1/blob"

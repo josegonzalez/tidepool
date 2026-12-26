@@ -46,7 +46,7 @@ func TestSyncHomeSnapshotPages(t *testing.T) {
 	// No home yet: no button.
 	lacks(t, s.send(http.MethodGet, "/volumes", nil), "data-home-snapshot")
 	first := s.syncServer("first")
-	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, true); err != nil {
+	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, "", true); err != nil {
 		t.Fatal(err)
 	}
 	lacks(t, s.send(http.MethodGet, "/vms/"+first.ID, nil), "data-home-snapshot")
@@ -128,10 +128,10 @@ func TestSyncCardCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.RunAll()
-	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, true); err != nil {
+	if _, err := s.Service.SyncLeaseOf(s.Ctx, first.ID, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Service.SyncLeaseOf(s.Ctx, second.ID, true); err != nil {
+	if _, err := s.Service.SyncLeaseOf(s.Ctx, second.ID, "", true); err != nil {
 		t.Fatal(err)
 	}
 	expectPage(t, s.send(http.MethodGet, "/vms/"+second.ID, nil), http.StatusOK, "data-sync-copy>", "no snapshot yet")

@@ -191,6 +191,8 @@ type SyncReport struct {
 	Error    string
 	Result   homesync.Result
 	Warnings []string
+	// Serial is the certificate the agent reported with, "" for none.
+	Serial string
 }
 
 // SyncStatus is a sync home server's sync state, for its page and the
@@ -364,8 +366,10 @@ func readSyncRow(ctx context.Context, q rowQuerier, userID string) (syncRow, err
 // SyncLeaseOf returns the server's role in its home's write lease. With
 // take, a server whose restore is beginning (it is provisioning or
 // bootstrapping) takes the lease when no live server holds it, audited
-// as home.lease_take.
-func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (SyncLease, error) {
+// as home.lease_take. An agent that another replaced since it asked, whose
+// certificate has the serial, is refused (enroll.ErrCertInvalid), as in
+// ReportSync.
+func (s *Service) SyncLeaseOf(ctx context.Context, vmID, serial string, take bool) (SyncLease, error) {
 	v, set, err := s.syncVM(ctx, vmID)
 	if err != nil {
 		return SyncLease{}, err
@@ -379,6 +383,9 @@ func (s *Service) SyncLeaseOf(ctx context.Context, vmID string, take bool) (Sync
 	}
 	var out SyncLease
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.enroll.ReplacedTx(ctx, tx, serial); err != nil {
+			return err
+		}
 		r, err := s.ensureSyncRowTx(ctx, tx, v.OwnerID)
 		if err != nil {
 			return err
@@ -491,8 +498,8 @@ func (s *Service) releaseLeaseTx(ctx context.Context, tx *sql.Tx, v VM, action, 
 // PresignSync presigns ops on the server owner's home for its agent
 // (§7.9.5). Writes need the lease and a finished restore, and PUTs must
 // keep the home within its limits (allowWritesTx); each is recorded
-// until its URL expires.
-func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.Op) ([]homesync.Signed, error) {
+// until its URL expires. serial is the certificate the agent asked with.
+func (s *Service) PresignSync(ctx context.Context, vmID, serial string, ops []homesync.Op) ([]homesync.Signed, error) {
 	if len(ops) == 0 || len(ops) > MaxSyncBatch {
 		return nil, &InvalidError{Field: "ops", Problem: fmt.Sprintf("must have 1 to %d operations", MaxSyncBatch)}
 	}
@@ -517,7 +524,14 @@ func (s *Service) PresignSync(ctx context.Context, vmID string, ops []homesync.O
 		}
 	}
 	if writes {
-		if err := s.st.Tx(ctx, func(tx *sql.Tx) error { return s.allowWritesTx(ctx, tx, v, set, ops) }); err != nil {
+		if err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+			// An earlier instance's agent writes nothing once the new one's
+			// joined.
+			if err := s.enroll.ReplacedTx(ctx, tx, serial); err != nil {
+				return err
+			}
+			return s.allowWritesTx(ctx, tx, v, set, ops)
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -676,6 +690,9 @@ func (s *Service) ReportSync(ctx context.Context, vmID string, r SyncReport) err
 		s.measureHome(ctx, v.OwnerID, false)
 	}
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.enroll.ReplacedTx(ctx, tx, r.Serial); err != nil {
+			return err
+		}
 		if _, err := s.ensureSyncRowTx(ctx, tx, v.OwnerID); err != nil {
 			return err
 		}

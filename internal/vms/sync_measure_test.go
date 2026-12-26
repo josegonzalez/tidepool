@@ -112,7 +112,7 @@ func TestSyncMeasureAccountsForPushedKeys(t *testing.T) {
 	// measurement until it expires, then the sweep drops it.
 	e.clock.Advance(2 * time.Minute)
 	unused := homesync.BlobKey(strings.Repeat("c", 64))
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: unused, Size: 1 << 20}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: unused, Size: 1 << 20}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.pushed(v.ID); err != nil {
@@ -157,7 +157,7 @@ func TestSyncSweepFailures(t *testing.T) {
 	t.Parallel()
 	e := newSyncEnv(t)
 	v := e.writer()
-	if _, err := e.svc.PresignSync(e.ctx, v.ID, []homesync.Op{{Op: "PUT", Key: homesync.BlobKey(strings.Repeat("a", 64)), Size: 1}}); err != nil {
+	if _, err := e.svc.PresignSync(e.ctx, v.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.BlobKey(strings.Repeat("a", 64)), Size: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Advance(vms.SyncURLTTL)

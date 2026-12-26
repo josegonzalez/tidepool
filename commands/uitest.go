@@ -131,7 +131,7 @@ func uiTestRoutes(feed *activity.Feed, clk clock.Clock, svc *vms.Service, sessio
 			var err error
 			switch r.FormValue("do") {
 			case "lease":
-				_, err = svc.SyncLeaseOf(r.Context(), id, true)
+				_, err = svc.SyncLeaseOf(r.Context(), id, "", true)
 			case "restore":
 				err = svc.ReportSync(r.Context(), id, vms.SyncReport{Kind: homesync.OpRestore, OK: true,
 					Result: homesync.Result{Files: 42, Bytes: 3 << 20}})

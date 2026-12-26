@@ -52,7 +52,7 @@ func TestSnapshotCopyRestoresTheLatestSnapshot(t *testing.T) {
 		t.Errorf("progress lines = %d", n)
 	}
 	// It never writes, and the snapshot it restores can't go meanwhile.
-	if _, err := e.svc.PresignSync(e.ctx, r.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 1}}); !errors.Is(err,
+	if _, err := e.svc.PresignSync(e.ctx, r.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 1}}); !errors.Is(err,
 		vms.ErrNotLeaseHolder) {
 		t.Errorf("a copy's write: %v", err)
 	}
@@ -96,11 +96,11 @@ func TestSnapshotCopyCheckedOps(t *testing.T) {
 	// A copy's reader may still name only a home's keys: never another
 	// snapshot's manifest or key outside its prefix.
 	for _, key := range []string{"manifests/x.json", "../home-snapshots/u1/blobs/" + strings.Repeat("a", 64), "blobs/x"} {
-		if _, err := e.svc.PresignSync(e.ctx, r.ID, []homesync.Op{{Op: "GET", Key: key}}); err == nil {
+		if _, err := e.svc.PresignSync(e.ctx, r.ID, "", []homesync.Op{{Op: "GET", Key: key}}); err == nil {
 			t.Errorf("presigned %q", key)
 		}
 	}
-	signed, err := e.svc.PresignSync(e.ctx, r.ID, []homesync.Op{{Op: "GET", Key: homesync.ManifestKey},
+	signed, err := e.svc.PresignSync(e.ctx, r.ID, "", []homesync.Op{{Op: "GET", Key: homesync.ManifestKey},
 		{Op: "LIST", Key: homesync.BlobsPrefix}})
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestSnapshotCopyCheckedOps(t *testing.T) {
 		t.Errorf("copy URLs = %v", signed)
 	}
 	// It never writes, to the snapshot least of all.
-	if _, err := e.svc.PresignSync(e.ctx, r.ID, []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); err == nil {
+	if _, err := e.svc.PresignSync(e.ctx, r.ID, "", []homesync.Op{{Op: "PUT", Key: homesync.ManifestKey, Size: 2}}); err == nil {
 		t.Error("a copy's reader presigned a write")
 	}
 	if _, err := e.svc.PresignCopyOp(vmstest.Ada, "x", homesync.Op{Op: "PUT", Key: homesync.ManifestKey, Size: 2}); !errors.Is(err,

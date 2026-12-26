@@ -35,6 +35,9 @@ const (
 	LabelVM              = "tidepool.vm"
 	LabelTemplate        = "tidepool.template"
 	LabelTemplateVersion = "tidepool.template_version"
+	// LabelAttempt, on instances only, is the id of the join token of the
+	// create attempt that made the instance.
+	LabelAttempt = "tidepool.attempt"
 )
 
 func (s *Service) register() {
@@ -234,7 +237,7 @@ func (s *Service) fail(ctx context.Context, v VM, job jobs.Job, in State, err er
 			msg = redact(msg, se.secret)
 		}
 	} else {
-		for _, known := range []error{errTemplateGone, errStartToken, errStartCert} {
+		for _, known := range []error{errTemplateGone, errStartToken, errStartCert, errOldAgent} {
 			if errors.Is(err, known) {
 				msg = known.Error()
 			}
@@ -302,18 +305,18 @@ func (s *Service) runCreate(ctx context.Context, v VM, job jobs.Job) error {
 	}
 	var res providers.CreateResult
 	var found bool
+	tokenID := ""
 	if retry {
-		if res, found, err = s.adopt(ctx, v); err != nil {
+		if res, tokenID, found, err = s.adopt(ctx, v); err != nil {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
-	tokenID := ""
 	if !found {
 		if res, tokenID, err = s.create(ctx, v, ver.Settings); err != nil {
 			return s.fail(ctx, v, job, StateProvisioning, err)
 		}
 	}
-	return s.provisioned(ctx, v, res, tokenID)
+	return s.provisioned(ctx, v, res, tokenID, found)
 }
 
 // create makes the server's instance with a new join token, which
@@ -344,10 +347,12 @@ func (s *Service) create(ctx context.Context, v VM, set config.TemplateSettings)
 	if err != nil {
 		return providers.CreateResult{}, "", err
 	}
+	labels := s.labels(v)
+	labels[LabelAttempt] = tok.ID
 	req := providers.Request{Mode: providers.ModeCreate, VM: &providers.VM{ID: v.ID, Name: v.Name, Owner: v.OwnerName},
 		Template: &providers.Template{ID: v.TemplateID, Version: v.TemplateVersion, Image: set.Image, Size: set.Size,
 			Arch: v.Arch, ProviderOptions: set.ProviderOptions},
-		Region: v.Region, Labels: s.labels(v), UserData: s.userData(v, set, token), Volumes: vols}
+		Region: v.Region, Labels: labels, UserData: s.userData(v, set, token), Volumes: vols}
 	resp, err := s.call(ctx, v, req, token)
 	if err != nil {
 		return providers.CreateResult{}, "", &secretError{err: err, secret: token}
@@ -407,62 +412,81 @@ func (e *secretError) Unwrap() error { return e.err }
 // server: which to keep is for terminate, which destroys them all.
 var errSeveral = jobs.Safe(errors.New("the provider lists several instances for the server; terminate it to destroy them"))
 
+// errOldAgent is a create retry that finds an instance whose agent can't
+// be the server's any more: a later attempt revoked its join token before
+// it joined, or the token or its certificate ran out. No retry changes
+// that.
+var errOldAgent = jobs.Permanent(jobs.Safe(errors.New("an earlier attempt's instance was found, but its agent can no longer join: " +
+	"its join token and certificate were revoked or ran out")))
+
 // adopt returns the instance an earlier attempt made for the server, with
 // the addresses status reports: the one the server records, else the one
 // list finds by its labels (§7.1.4). A provider without list has none to
-// find, and several fail the attempt.
-func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, bool, error) {
-	id := v.InstanceID
+// find, and several fail the attempt. It returns the id of the join token
+// of the attempt that made the instance too, "" when the instance doesn't
+// say or names none of the server's.
+func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, string, bool, error) {
+	id, tokenID := v.InstanceID, ""
 	if id == "" {
-		ids, err := s.findInstances(ctx, v)
+		ids, attempts, err := s.findInstances(ctx, v)
 		if err != nil || len(ids) == 0 {
-			return providers.CreateResult{}, false, err
+			return providers.CreateResult{}, "", false, err
 		}
 		if len(ids) > 1 {
 			s.event(ctx, v.ID, "error", "the provider lists instances "+strings.Join(ids, ", ")+" for the server")
-			return providers.CreateResult{}, false, errSeveral
+			return providers.CreateResult{}, "", false, errSeveral
 		}
 		id = ids[0]
+		made, works, err := s.enroll.ServerToken(ctx, v.ID, attempts[0])
+		switch {
+		case err != nil:
+			return providers.CreateResult{}, "", false, err
+		case made && !works:
+			return providers.CreateResult{}, "", false, errOldAgent
+		case made:
+			tokenID = attempts[0]
+		}
 	}
 	resp, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStatus, InstanceID: id, Region: v.Region}, "")
 	if err != nil {
-		return providers.CreateResult{}, false, err
+		return providers.CreateResult{}, "", false, err
 	}
 	var st providers.StatusResult
 	_ = resp.Decode(&st)
-	return providers.CreateResult{InstanceID: id, Addresses: st.Addresses}, true, nil
+	return providers.CreateResult{InstanceID: id, Addresses: st.Addresses}, tokenID, true, nil
 }
 
 // findInstances returns the ids of the server's live instances that list
-// finds by its labels; none with a provider without list.
-func (s *Service) findInstances(ctx context.Context, v VM) ([]string, error) {
+// finds by its labels, each with the attempt it says made it; none with a
+// provider without list.
+func (s *Service) findInstances(ctx context.Context, v VM) (ids, attempts []string, err error) {
 	labels := map[string]string{LabelInstallation: s.installation, LabelVM: v.ID}
 	resp, err := s.callOn(ctx, v, "", providers.Request{Mode: providers.ModeList, Region: v.Region, Labels: labels}, "")
 	if errors.Is(err, providers.ErrUnsupported) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var list providers.ListResult
 	_ = resp.Decode(&list)
-	var ids []string
 	for _, in := range list.Instances {
 		if in.State != providers.StateGone && in.Labels[LabelVM] == v.ID && in.Labels[LabelInstallation] == s.installation &&
 			!slices.Contains(ids, in.InstanceID) {
-			ids = append(ids, in.InstanceID)
+			ids, attempts = append(ids, in.InstanceID), append(attempts, in.Labels[LabelAttempt])
 		}
 	}
-	return ids, nil
+	return ids, attempts, nil
 }
 
 // provisioned records the server's instance and moves it on from
 // provisioning: to running when its agent bootstrapped it while the
-// create ran, else to bootstrapping.
-func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateResult, tokenID string) error {
+// create ran, else to bootstrapping. tokenID is the join token of the
+// attempt that made the instance, "" when it isn't known, and adopted is
+// set when that was an earlier one.
+func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateResult, tokenID string, adopted bool) error {
 	addrs, _ := json.Marshal(res.Addresses)
 	wctx := context.WithoutCancel(ctx)
-	adopted := tokenID == ""
 	notify := func() {}
 	err := s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		// The instance is recorded whatever the state, so a terminate
@@ -471,11 +495,11 @@ func (s *Service) provisioned(ctx context.Context, v VM, res providers.CreateRes
 			res.InstanceID, string(addrs), s.clock.Now().UTC(), v.ID); err != nil {
 			return err
 		}
-		// A new instance replaces any an earlier attempt made: that one's
-		// agent is no longer the server's, and a bootstrap it ran while
-		// this create did, after the create forgot the earlier one, isn't
-		// this instance's.
-		if !adopted {
+		// The instance replaces any another attempt made: that one's agent
+		// is no longer the server's, and a bootstrap it ran while the create
+		// did, after the create forgot the earlier one, isn't this
+		// instance's.
+		if tokenID != "" {
 			reset, err := tx.ExecContext(wctx, `UPDATE vms SET bootstrap_run = NULL, bootstrap_steps = NULL, bootstrap_token = NULL,
 				bootstrap_lines = 0, bootstrapped_at = NULL, home_seeded_at = NULL WHERE id = ? AND (bootstrap_token IS NULL OR bootstrap_token != ?)`,
 				v.ID, tokenID)
