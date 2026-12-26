@@ -86,7 +86,7 @@ func TestStuckRecorderHoldsNothingUp(t *testing.T) {
 		slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
 	k1, _ := authorizedKey(t)
 	k2, _ := authorizedKey(t)
-	d.apply(plan(fakeLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k1, k2), "vm-1")
+	_ = d.apply(plan(fakeLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k1, k2), "vm-1")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stopped := make(chan struct{})
@@ -102,7 +102,7 @@ func TestStuckRecorderHoldsNothingUp(t *testing.T) {
 		closed, user := stuckRecorder(t, d.socket), login()
 		applied := make(chan struct{})
 		go func() {
-			d.apply(plan(fakeLogin, uid, gen.AgentBootstrapRecordingOff, false, false, keys...), "vm-1")
+			_ = d.apply(plan(fakeLogin, uid, gen.AgentBootstrapRecordingOff, false, false, keys...), "vm-1")
 			close(applied)
 		}()
 		waitFor(t, applied)
@@ -172,7 +172,7 @@ func TestRevocationCutShort(t *testing.T) {
 		return os.IsNotExist(err)
 	}
 	k, _ := authorizedKey(t)
-	agent(sys).apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+	_ = agent(sys).apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
 	noNote()
 	user := f.logIn(f.accept("0B007BCB:C350"))
 	// The next agent has nothing to end.
@@ -185,7 +185,7 @@ func TestRevocationCutShort(t *testing.T) {
 	killed := make(chan struct{})
 	go func() {
 		defer close(killed)
-		agent(killedSystem{sys}).apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+		_ = agent(killedSystem{sys}).apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 		t.Error("the agent wasn't killed")
 	}()
 	waitFor(t, killed)
@@ -221,7 +221,7 @@ func TestRevocationCutShort(t *testing.T) {
 	}
 	// The plan it reads then finds nothing taken away.
 	user = f.logIn(f.accept("0B007BCB:C351"))
-	d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 	if d.ending.Wait(); gone(user) {
 		t.Error("ended a connection twice")
 	}
@@ -318,8 +318,83 @@ func TestNoteMoment(t *testing.T) {
 			t.Errorf("after %d: %d, want %d", c.up, got, c.want)
 		}
 	}
-	if got := (moment{At: f.clk.Now()}).heldBefore(); !got.IsZero() {
+	if got := (moment{At: f.clk.Now()}).until(); got != 0 {
 		t.Errorf("without an uptime: held sessions until %s", got)
+	}
+}
+
+// slowDisk is a machine that takes long to write the keys, and whose
+// agent is killed right before it ends the connections.
+type slowDisk struct {
+	HostSystem
+	up *time.Duration
+}
+
+func (s slowDisk) WriteFile(p string, data []byte, mode fs.FileMode) error {
+	if strings.HasPrefix(p, AuthorizedKeysDir+"/") {
+		*s.up += time.Minute
+	}
+	return s.HostSystem.WriteFile(p, data, mode)
+}
+
+// TestRevocationSlowDisk: the note covers the connections made until the
+// keys were written, however long that took.
+func TestRevocationSlowDisk(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	f.Write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n")
+	up := 70 * time.Second
+	d := newDirectSessions(slowDisk{HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}, &up}, t.TempDir(), "", "", f.clk,
+		slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
+	d.uptime = func() time.Duration { return up }
+	k, _ := authorizedKey(t)
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+	// The spool isn't open, so the account stays noted.
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	d.ending.Wait()
+	b, err := os.ReadFile(filepath.Join(d.stateDir, revokingName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n revokingNote
+	if err := json.Unmarshal(b, &n); err != nil || len(n.Accounts) != 1 || n.Accounts[0].Uptime != up {
+		t.Errorf("noted %s, %v, want an uptime of %d", b, err, up)
+	}
+}
+
+// TestHeldSessionsByUptime: an agent that finishes a revocation ends the
+// held sessions from before it, whatever the clock says, and those whose
+// uptime isn't known. Those that started after it stay.
+func TestHeldSessionsByUptime(t *testing.T) {
+	t.Parallel()
+	f := newFakeSSHD(t)
+	state := t.TempDir()
+	d := newDirectSessions(HostSystem{Root: f.Root}, state, "", "", f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
+	if err := os.MkdirAll(filepath.Join(state, spoolDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for id, up := range map[string]time.Duration{"before": 80 * time.Second, "after": 81 * time.Second, "unknown": 0} {
+		// The clock was set back after they started.
+		b, _ := json.Marshal(recording.SpoolEntry{ID: id, Kind: recording.KindExec, Login: fakeLogin, StartedAt: f.clk.Now().Add(time.Hour),
+			Uptime: up, Resume: &recording.SpoolResume{TokenHash: "x"}})
+		if err := os.WriteFile(filepath.Join(state, spoolDirName, id+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := moment{Uptime: 70 * time.Second, At: f.clk.Now()}
+	who := revokee{Login: fakeLogin, UID: fakeUID}
+	d.endHeld(who, at)
+	if err := d.openSpool(); err != nil {
+		t.Fatal(err)
+	}
+	list, err := d.spool.List()
+	if err != nil || len(list) != 3 {
+		t.Fatalf("spool = %+v, %v", list, err)
+	}
+	for _, e := range list {
+		if ended := e.End != nil; ended != (e.ID != "after") {
+			t.Errorf("%s: ended %v", e.ID, ended)
+		}
 	}
 }
 
@@ -360,9 +435,9 @@ func TestHeldSessionHoldsNothingUp(t *testing.T) {
 	d.spool = sp
 
 	k, _ := authorizedKey(t)
-	d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
 	user := f.logIn(f.accept("0B007BCB:C350"))
-	d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 	waitFor(t, ending)
 	f.waiting()
 	f.clk.Advance(killAfter)
@@ -396,19 +471,19 @@ func TestRevocationWithoutNote(t *testing.T) {
 	d := newDirectSessions(HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}, state, "", "", f.clk,
 		slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
 	k, _ := authorizedKey(t)
-	d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
 	user := f.logIn(f.accept("0B007BCB:C350"))
 	there := func() bool { _, err := os.Stat(f.Path(fmt.Sprintf("/proc/%d", user))); return err == nil }
 
 	d.sys = failingWrites{HostSystem: HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}}
-	d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 	d.ending.Wait()
 	if _, err := os.Stat(filepath.Join(state, revokingName)); !there() || !os.IsNotExist(err) {
 		t.Errorf("connection there: %v, note: %v", there(), err)
 	}
 	d.sys = HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}
 	d.stateDir = filepath.Join(state, "gone")
-	d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false), "vm-1")
 	d.ending.Wait()
 	if there() || !strings.Contains(f.logs.String(), "noting which direct sessions") {
 		t.Errorf("connection there: %v, logged %s", there(), f.logs)
@@ -616,7 +691,7 @@ func TestLoginShellHasALimit(t *testing.T) {
 	sys := deadlineSystem{HostSystem: HostSystem{Root: f.Root, Command: f.Run, Kill: f.Kill}, limits: map[string]time.Duration{}}
 	d := newDirectSessions(sys, t.TempDir(), "", "", f.clk, slog.New(slog.NewTextHandler(f.logs, nil)), Backoff{})
 	k, _ := authorizedKey(t)
-	d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
+	_ = d.apply(plan(fakeLogin, fakeUID, "", false, false, k), "vm-1")
 	if len(sys.limits) == 0 {
 		t.Fatal("ran nothing to set the shell")
 	}

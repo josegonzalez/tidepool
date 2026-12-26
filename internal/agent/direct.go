@@ -132,10 +132,14 @@ func newDirectSessions(sys System, stateDir, self, socket string, c clock.Clock,
 	return d
 }
 
+// heldBack starts the line of a key that the account keeps but that logs
+// nobody in for now (apply). sshd takes it for a comment.
+const heldBack = "#held back: "
+
 // written is each key's options in the keys an earlier agent wrote for
-// login, by fingerprint, so a key taken away while no agent ran ends the
-// sessions opened meanwhile once the plan is read. nil when there is no
-// file.
+// login, those held back included, by fingerprint, so a key taken away
+// while no agent ran ends the sessions opened meanwhile once the plan is
+// read. nil when there is no file.
 func (d *directSessions) written(login string) map[string]string {
 	if !loginRE.MatchString(login) {
 		return nil
@@ -146,7 +150,7 @@ func (d *directSessions) written(login string) map[string]string {
 	}
 	allowed := map[string]string{}
 	for line := range strings.Lines(string(b)) {
-		pub, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		pub, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimPrefix(line, heldBack)))
 		if err != nil {
 			continue
 		}
@@ -185,7 +189,16 @@ func (d *directSessions) changed() {
 // apply takes what a plan says for direct sessions: the recording policy
 // and the account, kept in the state directory, and the owner's keys,
 // written for sshd, none when the template doesn't allow direct access.
-func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
+//
+// What the plan takes away goes first, since setting the login shell can
+// take minutes. Until the shell is Tidepool's, access stays as the last
+// plan had it, less that: the keys and forwardings both have. A login
+// with another shell could skip the recorder, so meanwhile those keys are
+// held back, whatever the policy: they log nobody in, and end no session.
+//
+// It returns an error when the plan's keys aren't all in place and it
+// should be applied again.
+func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) error {
 	d.applying.Lock()
 	defer d.applying.Unlock()
 	policy := recording.PolicyOutput
@@ -205,20 +218,6 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if p.DirectKeys != nil {
 		keys = *p.DirectKeys
 	}
-	if len(keys) > 0 {
-		// A key logs in only to an account whose login shell runs the
-		// recorder first; an account the account step hasn't made yet
-		// gets its keys once it has (steps.accountReady).
-		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
-		err := loginShell{sys: d.sys, self: d.self}.ensure(ctx, cfg.Login)
-		cancel()
-		if err != nil {
-			if !errors.Is(err, errNoAccount) {
-				d.log.Error("agent: setting the login shell for direct access; no key logs in", slog.String("error", err.Error()))
-			}
-			keys = nil
-		}
-	}
 	opts := "restrict,pty"
 	if p.DirectPortForwarding != nil && *p.DirectPortForwarding {
 		opts += ",port-forwarding"
@@ -226,19 +225,60 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 	if p.DirectAgentForwarding != nil && *p.DirectAgentForwarding {
 		opts += ",agent-forwarding"
 	}
-	allowed, file, err := d.keysFile(cfg.Login, keys, opts)
-	if err != nil {
-		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
-		return
+	d.mu.Lock()
+	last := d.allowed
+	d.mu.Unlock()
+	// kept is what the last plan and this one share.
+	kept := func(fp string) (string, bool) {
+		had, ok := last[fp]
+		return common(opts, had), ok
 	}
+	if len(keys) > 0 {
+		shell := loginShell{sys: d.sys, self: d.self}
+		if len(last) > 0 {
+			if err := d.grant(cfg, keys, kept, !shell.set(cfg.Login)); err != nil {
+				return err
+			}
+		}
+		// A key logs in only to an account whose login shell runs the
+		// recorder first; an account the account step hasn't made yet
+		// gets its keys once it has (steps.accountReady).
+		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
+		err := shell.ensure(ctx, cfg.Login)
+		cancel()
+		switch {
+		case errors.Is(err, errNoAccount):
+			keys = nil
+		case err != nil:
+			hold := !shell.set(cfg.Login)
+			d.log.Error("agent: setting the login shell for direct access failed; no key is added until it is set",
+				slog.String("error", err.Error()), slog.Bool("logins_refused", hold))
+			return errors.Join(fmt.Errorf("setting the login shell for direct access: %w", err), d.grant(cfg, keys, kept, hold))
+		}
+	}
+	return d.grant(cfg, keys, func(string) (string, bool) { return opts, true }, false)
+}
+
+// grant writes the account's keys file, of the keys that granted gives
+// options, and ends the account's direct connections when that takes a key
+// or an option away. applying is held.
+func (d *directSessions) grant(cfg directConfig, keys []string, granted func(fp string) (string, bool), hold bool) error {
 	who := revokee{Login: cfg.Login, UID: cfg.UID}
+	allowed, file, err := d.keysFile(cfg.Login, keys, granted, hold)
+	if err != nil {
+		// The agent writes no keys for such an account at all.
+		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
+		return nil
+	}
 	d.mu.Lock()
 	revoke := d.allowed != nil && revoked(d.allowed, allowed)
 	d.mu.Unlock()
+	var at moment
 	if revoke {
 		// Once the keys are written nothing else tells an agent that takes
 		// this one's place that the connections have to end.
-		d.note(who, d.now())
+		at = d.now()
+		d.note(who, at)
 	}
 	if err := d.writeKeys(cfg.Login, file); err != nil {
 		d.log.Error("agent: writing the keys for direct access", slog.String("error", err.Error()))
@@ -246,14 +286,25 @@ func (d *directSessions) apply(p gen.AgentBootstrap, serverID string) {
 			// The next plan finds the key taken away again.
 			d.noted(who)
 		}
-		return
+		return fmt.Errorf("writing the keys for direct access: %w", err)
 	}
 	d.mu.Lock()
 	d.allowed = allowed
 	d.mu.Unlock()
 	if revoke {
+		// A disk that took long to write them has used up the margin.
+		if now := d.now(); now.Uptime > at.Uptime+noteMargin/2 {
+			d.noteAgain(who, now)
+		}
 		d.endAll(who, moment{})
 	}
+	return nil
+}
+
+// common are the options of a that b has too.
+func common(a, b string) string {
+	have := strings.Split(b, ",")
+	return strings.Join(slices.DeleteFunc(strings.Split(a, ","), func(o string) bool { return !slices.Contains(have, o) }), ",")
 }
 
 // settle has the plan being applied and the revocations under way end
@@ -332,7 +383,7 @@ func (d *directSessions) endHeld(who revokee, before moment) (finish func() int)
 	defer d.mu.Unlock()
 	select {
 	case <-d.ready:
-		return d.spool.EndHeld(who.Login, before.heldBefore())
+		return d.spool.EndHeld(who.Login, before.until())
 	default:
 		at := before
 		if at.At.IsZero() {
@@ -374,14 +425,13 @@ type moment struct {
 // now is the moment of a revocation that starts.
 func (d *directSessions) now() moment { return moment{Uptime: d.uptime(), At: d.clock.Now()} }
 
-// heldBefore is the time a held session of the moment may have started
-// by, zero for any. They are told apart by the clock, which may be wrong,
-// but one that is left has lost its connection all the same.
-func (m moment) heldBefore() time.Time {
+// until is the uptime by which a connection or session that ends for the
+// moment began, 0 for any.
+func (m moment) until() time.Duration {
 	if m.Uptime == 0 {
-		return time.Time{}
+		return 0
 	}
-	return m.At.Add(noteMargin)
+	return m.Uptime + noteMargin
 }
 
 // revokingNote is what the file holds.
@@ -415,11 +465,25 @@ func (d *directSessions) note(who revokee, at moment) {
 		d.revoking[who] = u
 	}
 	u.n++
-	// One whose uptime can't be told covers every connection.
+	u.cover(at)
+	d.saveRevoking()
+}
+
+// noteAgain has the note of a revocation under way cover the connections
+// up to a later moment.
+func (d *directSessions) noteAgain(who revokee, at moment) {
+	d.noteMu.Lock()
+	defer d.noteMu.Unlock()
+	d.revoking[who].cover(at)
+	d.saveRevoking()
+}
+
+// cover has u cover the connections up to at too. One whose uptime can't
+// be told covers every connection.
+func (u *underWay) cover(at moment) {
 	if at.Uptime == 0 || (u.last.Uptime != 0 && at.Uptime > u.last.Uptime) {
 		u.last = at
 	}
-	d.saveRevoking()
 }
 
 // noted says that a revocation of the account is over.
@@ -535,10 +599,11 @@ func revoked(prev, now map[string]string) bool {
 // revokedMsg is what a direct session ended for a revocation sees.
 const revokedMsg = "access to this server was changed or taken away, so the session ended"
 
-// keysFile is an account's keys file for direct access, each key forced
-// through the session recorder with opts, and each key's options by
-// fingerprint.
-func (d *directSessions) keysFile(login string, keys []string, opts string) (map[string]string, string, error) {
+// keysFile is an account's keys file for direct access, each key that is
+// granted options, by its fingerprint, forced through the session
+// recorder with them, and each such key's options by fingerprint. With
+// hold no key logs in (heldBack).
+func (d *directSessions) keysFile(login string, keys []string, granted func(fp string) (string, bool), hold bool) (map[string]string, string, error) {
 	if !loginRE.MatchString(login) {
 		return nil, "", fmt.Errorf("the login %q isn't one the agent writes", login)
 	}
@@ -555,8 +620,12 @@ func (d *directSessions) keysFile(login string, keys []string, opts string) (map
 			continue
 		}
 		fp := ssh.FingerprintSHA256(pub)
-		if _, dup := allowed[fp]; dup {
+		opts, ok := granted(fp)
+		if _, dup := allowed[fp]; dup || !ok {
 			continue
+		}
+		if hold {
+			b.WriteString(heldBack)
 		}
 		fmt.Fprintf(&b, "%s,command=\"%s\" %s", opts, directsession.RecorderCommand(d.self), ssh.MarshalAuthorizedKey(pub))
 		allowed[fp] = opts
@@ -581,7 +650,7 @@ func (d *directSessions) writeKeys(login, file string) error {
 func (d *directSessions) openSpool() error {
 	sp, err := recording.NewSpool(recording.SpoolOptions{Dir: filepath.Join(d.stateDir, spoolDirName),
 		Policy: func() string { return d.config().Policy }, Changed: d.changed, ResumeWindow: directsession.DefaultResumeWindow,
-		Clock: d.clock, Logger: d.log})
+		Uptime: d.uptime, Clock: d.clock, Logger: d.log})
 	if err != nil {
 		return err
 	}
@@ -594,7 +663,7 @@ func (d *directSessions) openSpool() error {
 	close(d.ready)
 	d.mu.Unlock()
 	for _, who := range unheld {
-		sp.EndHeld(who.Login, who.heldBefore())()
+		sp.EndHeld(who.Login, who.until())()
 		d.noted(who.revokee)
 	}
 	return nil

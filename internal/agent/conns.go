@@ -310,6 +310,10 @@ type revocation struct {
 	// before leaves alone the connections whose sshd process started later
 	// than that after the machine did, 0 for none.
 	before time.Duration
+	// spared are the account's processes it left alone for that. One that
+	// has no monitor is judged by its own start only at the first listing:
+	// one that shows later may be what a monitor left that began before.
+	spared map[procID]bool
 	// monitors are the connections to end, by their monitors, and served
 	// those that had a process of the account's: such a monitor ends by
 	// itself once that does.
@@ -331,7 +335,7 @@ func (g *gatewayConns) revokeBefore(login string, uid int, uptime time.Duration)
 	if uptime > 0 {
 		uptime += noteMargin
 	}
-	v := &revocation{g: g, login: login, uid: uid, before: uptime, monitors: map[procID]bool{}, served: map[procID]bool{}, told: map[procID]bool{}}
+	v := &revocation{g: g, login: login, uid: uid, before: uptime, monitors: map[procID]bool{}, served: map[procID]bool{}, told: map[procID]bool{}, spared: map[procID]bool{}}
 	v.look(true)
 	return v
 }
@@ -419,7 +423,11 @@ func (v *revocation) look(first bool) bool {
 		i := slices.IndexFunc(chain, func(p sshdProcess) bool { return p.uid == 0 })
 		// The connection began with its monitor, whose process can be much
 		// older than the account's.
-		if v.before > 0 && chain[max(i, 0)].startedAfter(v.before) {
+		if v.spared[p.procID] {
+			continue
+		}
+		if v.before > 0 && (first || i >= 0) && chain[max(i, 0)].startedAfter(v.before) {
+			v.spared[p.procID] = true
 			continue
 		}
 		if i >= 0 {

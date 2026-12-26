@@ -470,7 +470,7 @@ func endWithStuckRecorder(t *testing.T, g *gatewayConns, uid int, key ssh.Signer
 	go func() { d.run(ctx); close(stopped) }()
 	eventually(t, "the socket", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.srv != nil })
 	k := string(ssh.MarshalAuthorizedKey(key.PublicKey()))
-	d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
+	_ = d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
 	conn := hold(t, dialFunc((&net.Dialer{}).DialContext), key, true)
 
 	cmd := exec.Command(exe, "-test.run", "^TestStuckRecorderProcess$") // #nosec G204 -- this test.
@@ -492,7 +492,7 @@ func endWithStuckRecorder(t *testing.T, g *gatewayConns, uid int, key ssh.Signer
 	start := time.Now()
 	applied := make(chan struct{})
 	go func() {
-		d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
+		_ = d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
 		close(applied)
 	}()
 	waitFor(t, applied)
@@ -506,12 +506,12 @@ func endWithStuckRecorder(t *testing.T, g *gatewayConns, uid int, key ssh.Signer
 	cancel()
 	waitFor(t, stopped)
 
-	d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
+	_ = d.apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false, k), "vm-1")
 	conn = hold(t, dialFunc((&net.Dialer{}).DialContext), key, true)
 	killed := make(chan struct{})
 	go func() {
 		defer close(killed)
-		agent(killedSystem{}).apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
+		_ = agent(killedSystem{}).apply(plan(sshdLogin, uid, gen.AgentBootstrapRecordingOff, false, false), "vm-1")
 	}()
 	waitFor(t, killed)
 	if err := conn.ping(); err != nil {

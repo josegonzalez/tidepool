@@ -21,7 +21,7 @@ func TestDirectNotice(t *testing.T) {
 	t.Parallel()
 	e := newDirectEnv(t)
 	k1, _ := authorizedKey(t)
-	e.d.apply(plan("ada", os.Getuid(), gen.AgentBootstrapRecordingOutput, false, false, k1), "vm-1")
+	_ = e.d.apply(plan("ada", os.Getuid(), gen.AgentBootstrapRecordingOutput, false, false, k1), "vm-1")
 	// Before the recorders are served, a notice goes nowhere.
 	e.d.notice(notice)
 	ctx, cancel := context.WithCancel(context.Background())
