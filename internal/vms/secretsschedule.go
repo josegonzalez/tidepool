@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -37,6 +36,10 @@ const (
 	secretsJitter = 0.1
 	// maxSecretsAsks is how many agents are asked at once.
 	maxSecretsAsks = 8
+	// maxOwnerSecretsAsks is how many of one owner's are.
+	maxOwnerSecretsAsks = 2
+	// secretsAhead is how far ahead of the clock a refresh may have begun.
+	secretsAhead = time.Minute
 	// maxSecretsError bounds what is kept of the last failure's detail.
 	maxSecretsError = 1 << 10
 )
@@ -102,11 +105,21 @@ func (s *Service) RunSecretsRefreshes(ctx context.Context) {
 	}
 }
 
-// dueSecrets is what the schedule knows of a running server.
+// dueSecrets is a server's scheduled refresh: when it is due and was first
+// tried, and the refresh under way.
 type dueSecrets struct {
-	due, at   sql.NullTime
-	run       int64
-	scheduled bool
+	id, owner      string
+	interval       time.Duration
+	due, tried, at sql.NullTime
+	run            int64
+	scheduled      bool
+}
+
+// secretsStale reports whether the refresh that started at at is over
+// without a report: it ran longer than one may, or began in the future, as
+// after a clock that ran ahead was set back.
+func secretsStale(at, now time.Time) bool {
+	return now.Sub(at) >= secretsRefreshStale || at.Sub(now) > secretsAhead
 }
 
 // CheckSecretsRefreshes starts the scheduled refreshes that are due and
@@ -125,9 +138,7 @@ func (s *Service) CheckSecretsRefreshes(ctx context.Context, late bool) error {
 		return err
 	}
 	cache := versions{}
-	slots := make(chan struct{}, maxSecretsAsks)
-	var asked sync.WaitGroup
-	defer asked.Wait()
+	var queue []dueSecrets
 	for _, v := range list {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -137,8 +148,8 @@ func (s *Service) CheckSecretsRefreshes(ctx context.Context, late bool) error {
 			continue
 		}
 		now := s.clock.Now().UTC()
-		if d.scheduled && d.at.Valid && now.Sub(d.at.Time) >= secretsRefreshStale {
-			if err := s.endSecrets(ctx, v.ID, d.run, StatusFailed, "the server's agent didn't say how the refresh ended"); err != nil {
+		if d.scheduled && d.at.Valid && secretsStale(d.at.Time, now) {
+			if err := s.endSecrets(ctx, v.ID, d.run, StatusFailed, "the server's agent didn't say how the refresh ended", false); err != nil {
 				s.log.Error("vms: ending a secrets refresh", "vm", v.ID, "error", err.Error())
 			}
 			continue
@@ -148,136 +159,264 @@ func (s *Service) CheckSecretsRefreshes(ctx context.Context, late bool) error {
 			s.log.Error("vms: reading a server's template for its secrets", "vm", v.ID, "error", err.Error())
 			continue
 		}
-		interval := set.Secrets.RefreshInterval.Std()
-		if interval <= 0 {
+		d.interval = set.Secrets.RefreshInterval.Std()
+		if d.interval <= 0 {
 			continue
 		}
-		if !d.due.Valid || (late && now.Sub(d.due.Time) > secretsAskFor) {
-			next := s.secretsDue(now, interval)
-			if d.due.Valid {
-				next.Time = now.Add(s.secretsDelay(interval))
-			}
-			if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET secrets_refresh_due_at = ? WHERE id = ? AND state = ?`,
-				next, v.ID, string(StateRunning)); err != nil {
-				return err
-			}
+		next := s.secretsDue(now, d.interval)
+		// One due later than any can be was set by a clock that ran ahead.
+		most := now.Add(d.interval + time.Duration(secretsJitter*float64(d.interval)))
+		switch {
+		case !d.due.Valid || d.due.Time.After(most):
+		case late && now.Sub(d.due.Time) > secretsAskFor:
+			next.Time = now.Add(s.secretsDelay(d.interval))
+		case now.Before(d.due.Time):
+			continue
+		default:
+			queue = append(queue, d)
 			continue
 		}
-		if now.Before(d.due.Time) {
-			continue
+		if _, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET secrets_refresh_due_at = ?, secrets_refresh_tried_at = NULL
+			WHERE id = ? AND state = ?`, next, v.ID, string(StateRunning)); err != nil {
+			return err
 		}
-		slots <- struct{}{}
-		asked.Go(func() {
-			defer func() { <-slots }()
-			if err := s.scheduledRefresh(ctx, v.ID, interval, d.due.Time); err != nil && ctx.Err() == nil {
-				s.log.Error("vms: starting a scheduled secrets refresh", "vm", v.ID, "error", err.Error())
-			}
-		})
 	}
+	s.askSecrets(ctx, queue)
 	return nil
+}
+
+// askSecrets asks the agents of the queue: at most maxSecretsAsks at once,
+// and maxOwnerSecretsAsks of one owner, as an agent that doesn't answer holds
+// its place for a while. Those not tried before go first, and what is left
+// after SecretsCheckWait waits for the next check.
+func (s *Service) askSecrets(ctx context.Context, queue []dueSecrets) {
+	slices.SortStableFunc(queue, func(a, b dueSecrets) int {
+		if a.tried.Valid != b.tried.Valid {
+			if b.tried.Valid {
+				return -1
+			}
+			return 1
+		}
+		return a.due.Time.Compare(b.due.Time)
+	})
+	began := s.clock.Now()
+	asking, total := map[string]int{}, 0
+	done := make(chan string, maxSecretsAsks)
+	for len(queue) > 0 && ctx.Err() == nil && s.clock.Now().Sub(began) < SecretsCheckWait {
+		i := -1
+		if total < maxSecretsAsks {
+			i = slices.IndexFunc(queue, func(d dueSecrets) bool { return asking[d.owner] < maxOwnerSecretsAsks })
+		}
+		if i < 0 {
+			asking[<-done]--
+			total--
+			continue
+		}
+		d := queue[i]
+		queue = slices.Delete(queue, i, i+1)
+		asking[d.owner]++
+		total++
+		go func() {
+			defer func() { done <- d.owner }()
+			if err := s.scheduledRefresh(ctx, d); err != nil && ctx.Err() == nil {
+				s.log.Error("vms: starting a scheduled secrets refresh", "vm", d.id, "error", err.Error())
+			}
+		}()
+	}
+	for ; total > 0; total-- {
+		<-done
+	}
 }
 
 // dueSecrets reads the schedule of the running servers whose owner isn't
 // disabled, whose agents get no secrets.
 func (s *Service) dueSecrets(ctx context.Context) (map[string]dueSecrets, error) {
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.secrets_refresh_due_at, v.secrets_refresh_at, v.secrets_refresh_id,
-		v.secrets_refresh_scheduled FROM vms v JOIN users u ON u.id = v.owner_id WHERE v.state = ? AND u.disabled_at IS NULL`, string(StateRunning))
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.owner_id, v.secrets_refresh_due_at, v.secrets_refresh_tried_at,
+		v.secrets_refresh_at, v.secrets_refresh_id, v.secrets_refresh_scheduled
+		FROM vms v JOIN users u ON u.id = v.owner_id WHERE v.state = ? AND u.disabled_at IS NULL`, string(StateRunning))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := map[string]dueSecrets{}
 	for rows.Next() {
-		var id string
 		var d dueSecrets
-		if err := rows.Scan(&id, &d.due, &d.at, &d.run, &d.scheduled); err != nil {
+		if err := rows.Scan(&d.id, &d.owner, &d.due, &d.tried, &d.at, &d.run, &d.scheduled); err != nil {
 			return nil, err
 		}
-		out[id] = d
+		out[d.id] = d
 	}
 	return out, rows.Err()
 }
 
 // scheduledRefresh asks the server's agent for the refresh that was due. An
-// agent that is busy, or can't be asked, is asked again at the next look,
-// for secretsAskFor, and then the refresh failed.
-func (s *Service) scheduledRefresh(ctx context.Context, id string, interval time.Duration, due time.Time) error {
+// agent that is busy, or can't be asked, is asked again at the next look, for
+// secretsAskFor after the first, and then the refresh failed. So is one that
+// the owner's refreshes keep from starting: they put it off only when they
+// succeed, so ones that fail can't hold it back unseen.
+func (s *Service) scheduledRefresh(ctx context.Context, d dueSecrets) error {
 	now := s.clock.Now().UTC()
+	first := now
+	if d.tried.Valid && d.tried.Time.Before(now) {
+		first = d.tried.Time
+	}
+	over := now.Sub(first) >= secretsAskFor
+	next := s.secretsDue(now, d.interval)
 	// Its id is no progress line's, as it has none: those count up from 1.
 	run := now.UnixMilli()
-	res, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ?, secrets_refresh_scheduled = 1,
-		secrets_refresh_due_at = ? WHERE id = ? AND state = ? AND secrets_refresh_due_at = ?
-		AND (secrets_refresh_at IS NULL OR secrets_refresh_at <= ?)`,
-		now, run, s.secretsDue(now, interval), id, string(StateRunning), due, now.Add(-secretsRefreshStale))
-	if err != nil {
+	started := false
+	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
+		started = false
+		var at sql.NullTime
+		err := tx.QueryRowContext(ctx, `SELECT secrets_refresh_at FROM vms WHERE id = ? AND state = ? AND secrets_refresh_due_at = ?`,
+			d.id, string(StateRunning), d.due).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			// It stops, or the owner's refresh just succeeded.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !at.Valid || secretsStale(at.Time, now) {
+			started = true
+			_, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ?, secrets_refresh_scheduled = 1,
+				secrets_refresh_due_at = ?, secrets_refresh_tried_at = ? WHERE id = ?`, now, run, next, first, d.id)
+			return err
+		}
+		if !over {
+			_, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_tried_at = ? WHERE id = ?`, first, d.id)
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_due_at = ? WHERE id = ?`, next, d.id); err != nil {
+			return err
+		}
+		return s.scheduledEndTx(ctx, tx, d.id, StatusFailed, "other refreshes of the server's secrets kept it from starting", false)
+	})
+	if err != nil || !started {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		// The owner's own is under way, or the server is stopping.
-		return nil
-	}
-	ans, err := s.secRun(ctx, id, run)
+	ans, err := s.secRun(ctx, d.id, run)
 	if (err == nil && ans.State == DotfilesStarted) || errors.Is(err, ErrSecretsUnanswered) {
 		return nil
 	}
 	// The outcome is written also when the control server is stopping.
 	ctx = context.WithoutCancel(ctx)
-	if now.Sub(due) < secretsAskFor {
+	if !over {
 		_, err := s.st.DB().ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = NULL, secrets_refresh_due_at = ?
-			WHERE id = ? AND secrets_refresh_id = ? AND secrets_refresh_scheduled = 1 AND secrets_refresh_at IS NOT NULL`, due, id, run)
+			WHERE id = ? AND secrets_refresh_id = ? AND secrets_refresh_scheduled = 1 AND secrets_refresh_at IS NOT NULL`, d.due, d.id, run)
 		return err
 	}
 	why := "the server's agent was busy with another refresh or its bootstrap"
 	if err != nil {
 		why = "the server's agent couldn't be asked: " + agentReason(err)
 	}
-	return s.endSecrets(ctx, id, run, StatusFailed, why)
+	return s.endSecrets(ctx, d.id, run, StatusFailed, why, false)
 }
 
-// endSecretsTx ends the refresh with the id, if the server still has it
-// under way, and writes what is said of it: the owner's always, and a
-// scheduled one's as above.
-func (s *Service) endSecretsTx(ctx context.Context, tx *sql.Tx, id string, run int64, status, detail string) error {
-	var scheduled bool
+// endSecrets ends the refresh with the id, if the server still has it under
+// way, and writes what is said of it: the owner's always, and a scheduled
+// one's as above. The owner's puts the next scheduled one off when it
+// succeeded. full says that detail is the agent's report, which lists the refs
+// it skipped.
+func (s *Service) endSecrets(ctx context.Context, id string, run int64, status, detail string, full bool) error {
+	var next sql.NullTime
+	if status == StatusSucceeded {
+		v, err := s.Get(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		interval, err := s.SecretsInterval(ctx, v)
+		if err != nil {
+			// The refresh ended all the same; the next check sets when the
+			// next is due.
+			s.log.Error("vms: reading a server's template for its secrets", "vm", id, "error", err.Error())
+		}
+		next = s.secretsDue(s.clock.Now().UTC(), interval)
+	}
+	return s.st.Tx(ctx, func(tx *sql.Tx) error {
+		var scheduled bool
+		err := tx.QueryRowContext(ctx, `SELECT secrets_refresh_scheduled FROM vms
+			WHERE id = ? AND secrets_refresh_at IS NOT NULL AND secrets_refresh_id = ?`, id, run).Scan(&scheduled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if scheduled {
+			return s.scheduledEndTx(ctx, tx, id, status, detail, full)
+		}
+		if status == StatusSucceeded {
+			if _, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_due_at = ?, secrets_refresh_tried_at = NULL WHERE id = ?`, next, id); err != nil {
+				return err
+			}
+			names, _ := skippedSecrets(detail)
+			if err := s.secretsFetchedTx(ctx, tx, id, names, full); err != nil {
+				return err
+			}
+		}
+		return s.secretsLineTx(ctx, tx, id, status, detail)
+	})
+}
+
+// secretsFetchedTx records that the server fetched its secrets now, but for
+// those skipped, which stay as they were known when full is unset.
+func (s *Service) secretsFetchedTx(ctx context.Context, tx *sql.Tx, id, skipped string, full bool) error {
+	_, err := tx.ExecContext(ctx, `UPDATE vms SET secrets_refreshed_at = ?, secrets_failures = 0, secrets_failing_since = NULL,
+		secrets_error = '', secrets_skipped = CASE WHEN ? THEN ? ELSE secrets_skipped END WHERE id = ?`, s.clock.Now().UTC(), full, skipped, id)
+	return err
+}
+
+func (s *Service) secretsLineTx(ctx context.Context, tx *sql.Tx, id, status, detail string) error {
+	return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: status, Detail: Printable(detail, MaxDetail)})
+}
+
+// scheduledEndTx records how a scheduled refresh ended and writes what
+// changed (endSecrets).
+func (s *Service) scheduledEndTx(ctx context.Context, tx *sql.Tx, id, status, detail string, full bool) error {
 	var failures int
-	var skippedBefore string
-	err := tx.QueryRowContext(ctx, `SELECT secrets_refresh_scheduled, secrets_failures, secrets_skipped FROM vms
-		WHERE id = ? AND secrets_refresh_at IS NOT NULL AND secrets_refresh_id = ?`, id, run).Scan(&scheduled, &failures, &skippedBefore)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	var before string
+	if err := tx.QueryRowContext(ctx, `SELECT secrets_failures, secrets_skipped FROM vms WHERE id = ?`, id).Scan(&failures, &before); err != nil {
+		return err
+	}
+	names, lines := skippedSecrets(detail)
+	if !full {
+		names = before
+	}
+	var err error
+	if status == StatusSucceeded {
+		err = s.secretsFetchedTx(ctx, tx, id, names, full)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_failures = secrets_failures + 1,
+			secrets_failing_since = coalesce(secrets_failing_since, ?), secrets_error = ? WHERE id = ?`,
+			s.clock.Now().UTC(), Printable(detail, maxSecretsError), id)
+	}
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_tried_at = NULL WHERE id = ?`, id)
 	}
 	if err != nil {
 		return err
 	}
-	now := s.clock.Now().UTC()
-	names, lines := skippedSecrets(detail)
-	q, args := `UPDATE vms SET secrets_refresh_at = NULL`, []any{}
+	recorded := false
 	switch {
-	case status == StatusSucceeded:
-		q += `, secrets_refreshed_at = ?, secrets_failures = 0, secrets_failing_since = NULL, secrets_error = '', secrets_skipped = ?`
-		args = append(args, now, names)
-	case scheduled:
-		q += `, secrets_failures = secrets_failures + 1, secrets_failing_since = coalesce(secrets_failing_since, ?), secrets_error = ?`
-		args = append(args, now, Printable(detail, maxSecretsError))
-	}
-	if _, err := tx.ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...); err != nil {
-		return err
-	}
-	say, recorded := detail, false
-	switch {
-	case !scheduled:
 	case status == StatusFailed && failures > 0:
 		return nil
 	case status == StatusFailed:
-		say, recorded = "a scheduled refresh failed, and the next one tries again: "+detail, true
+		detail, recorded = "a scheduled refresh failed, and the next one tries again: "+detail, true
 	case failures > 0:
-		say, recorded = "the scheduled refresh of the server's secrets works again\n"+detail, true
-	case names == skippedBefore:
+		detail, recorded = "the scheduled refresh of the server's secrets works again\n"+detail, true
+	case names == before:
 		return nil
 	case names == "":
-		say = "a scheduled refresh fetched the secrets skipped before again"
+		detail = "a scheduled refresh fetched the secrets skipped before again"
 	default:
-		say = "a scheduled refresh kept the last value of secrets it couldn't fetch, or dropped those no longer allowed\n" + lines
+		detail = "a scheduled refresh kept the last value of secrets it couldn't fetch, or dropped those no longer allowed\n" + lines
 	}
 	if recorded {
 		v, err := get(ctx, tx, id)
@@ -289,7 +428,7 @@ func (s *Service) endSecretsTx(ctx context.Context, tx *sql.Tx, id string, run i
 			return err
 		}
 	}
-	return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: status, Detail: Printable(say, MaxDetail)})
+	return s.secretsLineTx(ctx, tx, id, status, detail)
 }
 
 // skippedSecrets are the owner's refs a refresh skipped, as its detail

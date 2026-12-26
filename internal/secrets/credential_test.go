@@ -104,6 +104,7 @@ func TestCheckStoreStoredCredential(t *testing.T) {
 		{Store{Name: "v", Type: TypeVault, Address: "https://v", StoredCredential: true}, ""},
 		{Store{Name: "v", Type: TypeVault, Address: "https://v", Role: "r", StoredCredential: true}, ""},
 		{Store{Name: "v", Type: TypeVault, Address: "https://v", Role: "a/b", StoredCredential: true}, "role"},
+		{Store{Name: "v", Type: TypeVault, Address: "https://v", StoredCredential: true, UserRefs: true}, "user_refs"},
 		{Store{Name: "a", Type: TypeAWS, Region: "us-east-1", StoredCredential: true}, ""},
 		{Store{Name: "a", Type: TypeAWS, Region: "us-east-1", StoredCredential: true, UserRefs: true}, "user_refs"},
 		{Store{Name: "a", Type: TypeAWS, Region: "us-east-1", Role: "arn:aws:iam::123456789012:role/r", StoredCredential: true, UserRefs: true}, ""},

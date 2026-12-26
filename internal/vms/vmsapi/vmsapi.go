@@ -343,7 +343,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
-	v, _, err := a.allowed(r, "")
+	v, reach, err := a.allowed(r, "")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -355,7 +355,7 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	}
 	out := gen.VMEventList{Items: make([]gen.VMEvent, len(evs))}
 	for i, e := range evs {
-		out.Items[i] = EventJSON(e)
+		out.Items[i] = EventJSON(e.For(reach.Owner))
 	}
 	server.WriteJSON(w, http.StatusOK, out)
 }

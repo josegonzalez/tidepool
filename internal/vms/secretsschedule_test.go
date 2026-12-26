@@ -362,8 +362,14 @@ func TestScheduledSecretsFaults(t *testing.T) {
 	if _, err := s.svc.SecretsInterval(s.ctx, v); err == nil {
 		t.Error("the interval of an unknown version was read")
 	}
-	if _, err := s.svc.RefreshSecrets(s.ctx, s.id); err == nil {
-		t.Error("a refresh without its template succeeded")
+	// A refresh of the owner's still ends.
+	run2, err := s.svc.RefreshSecrets(s.ctx, s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.report(run2.EventID, vms.StatusSucceeded, "")
+	if s.count(`SELECT count(*) FROM vms WHERE id = ? AND secrets_refresh_at IS NOT NULL`, s.id) != 0 {
+		t.Error("the refresh of a server without its template goes on")
 	}
 	s.exec(`ALTER TABLE vms RENAME COLUMN secrets_refresh_scheduled TO gone`)
 	if err := s.svc.CheckSecretsRefreshes(s.ctx, false); err == nil {
@@ -402,5 +408,186 @@ func TestRunSecretsRefreshes(t *testing.T) {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the loop didn't end")
+	}
+}
+
+// TestOwnersRefreshesDontHoldTheScheduleBack: refreshes of the owner's that
+// fail leave the scheduled one due, and one that is always under way counts
+// as a failure after five minutes.
+func TestOwnersRefreshesDontHoldTheScheduleBack(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	owners := func() int64 {
+		t.Helper()
+		run, err := s.svc.RefreshSecrets(s.ctx, s.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.EventID
+	}
+	s.clock.Advance(50 * time.Minute)
+	s.report(owners(), vms.StatusFailed, "no")
+	s.clock.Advance(10 * time.Minute)
+	n := len(s.agent.asked)
+	s.check()
+	if len(s.agent.asked) != n+1 {
+		t.Fatal("a failed refresh of the owner's put the scheduled one off")
+	}
+	s.report(s.agent.asked[n], vms.StatusSucceeded, "")
+	s.lines()
+
+	s.clock.Advance(time.Hour)
+	for range 5 {
+		run := owners()
+		s.check()
+		if s.health().Failures != 0 {
+			t.Fatal("it failed within five minutes")
+		}
+		s.clock.Advance(time.Minute)
+		s.report(run, vms.StatusFailed, "no")
+	}
+	s.lines()
+	run := owners()
+	s.check()
+	if h := s.health(); h.Failures != 1 || h.Error != "other refreshes of the server's secrets kept it from starting" {
+		t.Errorf("after five minutes = %+v", h)
+	}
+	// The owner's goes on, and its success is the recovery.
+	s.report(run, vms.StatusSucceeded, fetchedOne)
+	if h := s.health(); h.Failures != 0 || !h.At.Equal(s.clock.Now()) {
+		t.Errorf("after the owner's = %+v", h)
+	}
+	// The next scheduled one counts from it.
+	if s.due() == 0 {
+		t.Error("not asked an hour later")
+	}
+}
+
+// TestOverdueSecretsAreTriedForFiveMinutes: the five minutes count from the
+// first try, however long the refresh is due.
+func TestOverdueSecretsAreTriedForFiveMinutes(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	s.agent.err = errors.New("no tunnel")
+	s.clock.Advance(48 * time.Hour)
+	s.check()
+	s.clock.Advance(5*time.Minute - time.Second)
+	s.check()
+	if h := s.health(); h.Failures != 0 || len(s.agent.asked) != 2 {
+		t.Fatalf("within five minutes: %+v, asked %v", h, s.agent.asked)
+	}
+	s.clock.Advance(time.Second)
+	s.check()
+	if h := s.health(); h.Failures != 1 {
+		t.Errorf("after five minutes: %+v", h)
+	}
+	// The next one has its own five.
+	s.due()
+	if h := s.health(); h.Failures != 1 {
+		t.Errorf("at the next one's first try: %+v", h)
+	}
+}
+
+// TestScheduledSecretsAfterAClockSetBack: times a clock that ran ahead left
+// don't stop the schedule.
+func TestScheduledSecretsAfterAClockSetBack(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	ahead := s.clock.Now().UTC().Add(100 * time.Hour)
+	s.exec(`UPDATE vms SET secrets_refresh_due_at = ? WHERE id = ?`, ahead, s.id)
+	s.check()
+	run := s.due()
+	if run == 0 {
+		t.Fatal("a refresh due far ahead wasn't set again")
+	}
+	s.exec(`UPDATE vms SET secrets_refresh_at = ? WHERE id = ?`, ahead, s.id)
+	s.check()
+	if h := s.health(); h.Failures != 1 {
+		t.Errorf("a refresh that began in the future = %+v", h)
+	}
+	// Nor does one keep the owner's from starting.
+	s.exec(`UPDATE vms SET secrets_refresh_at = ? WHERE id = ?`, ahead, s.id)
+	if _, err := s.svc.RefreshSecrets(s.ctx, s.id); err != nil {
+		t.Errorf("the owner's = %v", err)
+	}
+}
+
+// TestLostSecretsReportKeepsTheSkipped: an end the agent only confirms says
+// nothing of what was skipped.
+func TestLostSecretsReportKeepsTheSkipped(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	s.report(s.due(), vms.StatusSucceeded, fetchedOne+"\nskipped npm (store vault): HTTP 403")
+	s.lines()
+	run := s.due()
+	s.agent.ended, s.agent.status = run, vms.StatusSucceeded
+	if _, err := s.svc.RefreshSecrets(s.ctx, s.id); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.lines(); len(got) != 1 || !strings.HasPrefix(got[0], "started: ") {
+		t.Errorf("lines = %q", got)
+	}
+	if n := s.count(`SELECT count(*) FROM vms WHERE id = ? AND secrets_skipped = 'npm (store vault'`, s.id); n != 1 {
+		t.Error("the skipped secret was forgotten")
+	}
+}
+
+// TestScheduledSecretsPerOwner: two agents of an owner that don't answer
+// leave the places of others, and take no third of the owner's.
+func TestScheduledSecretsPerOwner(t *testing.T) {
+	t.Parallel()
+	s := newScheduled(t)
+	tpl, err := s.svc.Get(t.Context(), s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{s.id}
+	for range 3 {
+		v, job := s.create(vms.CreateRequest{Template: tpl.TemplateID})
+		s.runOK(job)
+		if err := s.Bootstrap(v.ID); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, v.ID)
+	}
+	other := ids[3]
+	s.exec(`INSERT INTO users (id, username, role, source, uid, gid, created_at) SELECT 'other', 'other', role, source, 54321, 54321, created_at
+		FROM users WHERE id = ?`, vmstest.Ada)
+	s.exec(`UPDATE vms SET owner_id = 'other' WHERE id = ?`, other)
+	s.check()
+	s.clock.Advance(time.Hour)
+	asked, answer := make(chan string, 4), make(chan struct{})
+	s.SecretsRefresh = func(_ context.Context, id string, _ int64) (vms.AgentAnswer, error) {
+		asked <- id
+		<-answer
+		return vms.AgentAnswer{State: vms.DotfilesStarted}, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.svc.CheckSecretsRefreshes(t.Context(), false) }()
+	next := func() string {
+		t.Helper()
+		select {
+		case id := <-asked:
+			return id
+		case <-time.After(30 * time.Second):
+			t.Fatal("no agent was asked")
+			return ""
+		}
+	}
+	first := []string{next(), next(), next()}
+	if !slices.Contains(first, other) || len(asked) != 0 {
+		t.Errorf("asked %v and %d more, with the other owner's %s", first, len(asked), other)
+	}
+	close(answer)
+	if last := next(); slices.Contains(first, last) {
+		t.Errorf("asked %s twice", last)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the check didn't end")
 	}
 }

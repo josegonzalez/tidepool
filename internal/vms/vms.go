@@ -224,6 +224,16 @@ type VM struct {
 	Branch string
 }
 
+// For is the line as someone sees it who is, or isn't, the server's owner or
+// an admin: which secrets and stores a server uses is theirs alone, so anyone
+// else gets a secrets step's status without its detail.
+func (e Event) For(owner bool) Event {
+	if !owner && e.Step == StepSecrets {
+		e.Detail = ""
+	}
+	return e
+}
+
 // Warm pool states of a server (§7.5).
 const (
 	PoolUnclaimed = "unclaimed"

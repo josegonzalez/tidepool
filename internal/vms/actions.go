@@ -518,7 +518,7 @@ func (s *Service) endedRunsTx(ctx context.Context, tx *sql.Tx, id string, to Sta
 		}
 	}
 	// Nothing was written of a scheduled refresh.
-	if !secrets.Valid || scheduled || now.Sub(secrets.Time) >= secretsRefreshStale {
+	if !secrets.Valid || scheduled || secretsStale(secrets.Time, now) {
 		return nil
 	}
 	return s.lineTx(ctx, tx, id, Event{Kind: EventStep, Step: StepSecrets, Status: StatusFailed,
@@ -537,7 +537,7 @@ func (s *Service) setStateTx(ctx context.Context, tx *sql.Tx, v VM, to State, er
 	// of the server's secrets (§7.19.2): one asked for before a stop or a
 	// start isn't under way after it.
 	q := `UPDATE vms SET state = ?, updated_at = ?, error = ?, state_since = ?, agent_missing_at = NULL, dotfiles_run_at = NULL,
-		secrets_refresh_at = NULL, secrets_refresh_due_at = NULL, secrets_failures = 0, secrets_failing_since = NULL, secrets_error = ''`
+		secrets_refresh_at = NULL, secrets_refresh_due_at = NULL, secrets_refresh_tried_at = NULL, secrets_failures = 0, secrets_failing_since = NULL, secrets_error = ''`
 	args := []any{string(to), now, nullStr(errMsg), now}
 	switch to {
 	case StateRunning:

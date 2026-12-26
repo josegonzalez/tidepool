@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -455,4 +456,46 @@ func TestSharingLimitedTokensAndFailures(t *testing.T) {
 	h.expect("bob", http.MethodGet, base+"/grants", "", http.StatusInternalServerError)
 	h.expect("bob", http.MethodPut, base+"/grants/user/cat", `{"permission_set":"pairing"}`, http.StatusInternalServerError)
 	h.expect("bob", http.MethodDelete, base+"/grants/user/cat", "", http.StatusInternalServerError)
+}
+
+// TestSharedServerHidesSecretNames: the names of a server's secrets and
+// stores in its progress log, read or followed, and in why it failed, are its
+// owner's and admins' alone.
+func TestSharedServerHidesSecretNames(t *testing.T) {
+	t.Parallel()
+	h := newSharingHarness(t)
+	id := h.create("bob", `{"name":"brave-otter"}`).Vm.Id
+	h.RunAll()
+	h.grant("bob", id, "user", "cat", "pairing")
+	next, end := h.openStream("cat", "/api/vms/"+id+"/stream", "")
+	p, err := h.Service.Plan(t.Context(), id, h.AgentSerial(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const why = "the secret deploy (store vault): HTTP 403"
+	if _, err := h.Store.DB().Exec(`UPDATE vms SET bootstrap_steps = bootstrap_steps || ',secrets' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Service.ReportStep(t.Context(), id, vms.StepReport{Run: p.Run, Step: vms.StepSecrets, Status: vms.StatusFailed, Detail: why}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Service.Bootstrapped(t.Context(), id, vms.Result{Run: p.Run, Step: vms.StepSecrets, Error: why}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range next(func(ev sseEvent) bool { return ev.typ == vms.StreamState }) {
+		if strings.Contains(ev.data, "deploy") {
+			t.Errorf("the stream = %s", ev.data)
+		}
+	}
+	end()
+	for user, sees := range map[string]bool{"bob": true, "ada": true, "cat": false} {
+		log := string(h.expect(user, http.MethodGet, "/api/vms/"+id+"/events", "", http.StatusOK).Body)
+		if strings.Contains(log, why) != sees || !strings.Contains(log, `"step":"secrets"`) {
+			t.Errorf("%s's log = %s", user, log)
+		}
+		detail := string(h.expect(user, http.MethodGet, "/api/vms/"+id, "", http.StatusOK).Body)
+		if strings.Contains(detail, "deploy") || !strings.Contains(detail, "the bootstrap step secrets failed; its line in the progress log says why") {
+			t.Errorf("%s's server = %s", user, detail)
+		}
+	}
 }

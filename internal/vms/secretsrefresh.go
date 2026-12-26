@@ -87,11 +87,6 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 	if err := s.endLostSecrets(ctx, id, now); err != nil {
 		return SecretsRefresh{}, err
 	}
-	// The next scheduled one counts from this one.
-	interval, err := s.SecretsInterval(ctx, v)
-	if err != nil {
-		return SecretsRefresh{}, err
-	}
 	var run SecretsRefresh
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		run = SecretsRefresh{}
@@ -103,7 +98,7 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 		if state != StateRunning {
 			return ErrNoSecretsRefresh
 		}
-		if at.Valid && now.Sub(at.Time) < secretsRefreshStale {
+		if at.Valid && !secretsStale(at.Time, now) {
 			return ErrSecretsRefreshing
 		}
 		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "secrets.refresh", Target: target(v),
@@ -116,8 +111,8 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 			return err
 		}
 		run.EventID = e.ID
-		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ?, secrets_refresh_scheduled = 0,
-			secrets_refresh_due_at = ? WHERE id = ?`, now, e.ID, s.secretsDue(now, interval), id)
+		_, err = tx.ExecContext(ctx, `UPDATE vms SET secrets_refresh_at = ?, secrets_refresh_id = ?, secrets_refresh_scheduled = 0
+			WHERE id = ?`, now, e.ID, id)
 		return err
 	})
 	if err != nil {
@@ -140,7 +135,7 @@ func (s *Service) RefreshSecrets(ctx context.Context, id string) (SecretsRefresh
 		s.log.Warn("vms: starting a secrets refresh failed", "vm", id, "error", reason)
 		why, out = "the server's agent couldn't be asked: "+reason, fmt.Errorf("%w: %s", ErrNoSecretsRefresh, reason)
 	}
-	if err := s.endSecrets(context.WithoutCancel(ctx), id, run.EventID, StatusFailed, why); err != nil {
+	if err := s.endSecrets(context.WithoutCancel(ctx), id, run.EventID, StatusFailed, why, false); err != nil {
 		return SecretsRefresh{}, err
 	}
 	return SecretsRefresh{}, out
@@ -154,7 +149,7 @@ func (s *Service) endLostSecrets(ctx context.Context, id string, now time.Time) 
 	var at sql.NullTime
 	var run int64
 	err := s.st.ReadDB().QueryRowContext(ctx, `SELECT secrets_refresh_at, secrets_refresh_id FROM vms WHERE id = ?`, id).Scan(&at, &run)
-	if err != nil || !at.Valid || now.Sub(at.Time) >= secretsRefreshStale {
+	if err != nil || !at.Valid || secretsStale(at.Time, now) {
 		return err
 	}
 	ans, err := s.secRun(ctx, id, 0)
@@ -162,13 +157,7 @@ func (s *Service) endLostSecrets(ctx context.Context, id string, now time.Time) 
 		return nil
 	}
 	status, detail := ans.lostEnd(run, "the refresh ended without a report, as when the server's agent started again")
-	return s.endSecrets(ctx, id, run, status, detail)
-}
-
-// endSecrets ends the refresh with the id, if the server has it under way
-// (endSecretsTx).
-func (s *Service) endSecrets(ctx context.Context, id string, run int64, status, why string) error {
-	return s.st.Tx(ctx, func(tx *sql.Tx) error { return s.endSecretsTx(ctx, tx, id, run, status, why) })
+	return s.endSecrets(ctx, id, run, status, detail, false)
 }
 
 // SecretsReport is the agent's report of the end of a refresh of the
@@ -184,12 +173,12 @@ type SecretsReport struct {
 // ReportSecrets adds the report to the server's progress log as a
 // secrets step line, its detail made printable and cut to MaxDetail
 // bytes, and ends the refresh. Of a scheduled one only what changed is
-// written (endSecretsTx). A report for a server without a refresh
+// written (endSecrets). A report for a server without a refresh
 // under way, or of another refresh than the one it has, is dropped.
 // Another status than succeeded or failed is ErrBadReport.
 func (s *Service) ReportSecrets(ctx context.Context, id string, r SecretsReport) error {
 	if r.Status != StatusSucceeded && r.Status != StatusFailed {
 		return ErrBadReport
 	}
-	return s.endSecrets(ctx, id, r.Run, r.Status, Printable(r.Detail, MaxDetail))
+	return s.endSecrets(ctx, id, r.Run, r.Status, r.Detail, true)
 }

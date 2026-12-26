@@ -636,6 +636,9 @@ func (u *UI) serverDetailWith(w http.ResponseWriter, r *http.Request, v vms.VM, 
 		u.serversFailed(w, r, err)
 		return
 	}
+	for i, e := range evs {
+		evs[i] = e.For(reach.Owner)
+	}
 	// The page follows the server's own stream from where its log was
 	// read, appending the lines that come after.
 	d := &serverDetailView{VM: viewServer(v, u.clock.Now(), actsAsAdmin(r)), Error: refusedMessage("The server", refused),

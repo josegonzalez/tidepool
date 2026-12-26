@@ -132,7 +132,7 @@ var editorRows = []rowDef{
 	}},
 	{Label: "Secrets", Fields: []fieldDef{{Key: "secret_refs", Label: "Secret refs", Input: inputSecretRefs},
 		text("secrets.refresh_interval", "refresh every", widthShort)},
-		Note: "fetched by each server from a secret store, and given to the owner's sessions as variables or files"},
+		Note: "fetched by each server from a secret store, and given to the owner's sessions as variables or files; each server keeps the interval of the version it was made with, also when a later version turns it off"},
 	{Label: "Network", Fields: []fieldDef{
 		choice("network.mode", "Mode", "private", "public"), check("network.direct_access", "direct access"),
 		choice("network.reachability", "reachability", "tunnel", "private_network"),
