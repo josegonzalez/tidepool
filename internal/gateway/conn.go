@@ -63,8 +63,8 @@ type conn struct {
 	// came through a channel of another connection of its user's.
 	jump bool
 	// outer is the connection a ProxyJump came through, and cutTimer
-	// closes it when the client holds up the close of this one, once cut
-	// off (cutOff). cutTimer is guarded by mu.
+	// closes it when the client holds up the close of this one (release).
+	// cutTimer is guarded by mu.
 	outer    *conn
 	cutTimer clock.Timer
 	// hopped is set once the connection's hop opened.
@@ -275,33 +275,44 @@ func (c *conn) closeBy(who int32) {
 // cutOff cuts the connection off, as the gateway's doing, and reports
 // whether this was the first time: from now on nothing passes on it, and
 // what closes it may take its time.
-//
-// Closing a ProxyJump's writes to the connection it came through, which a
-// client that doesn't read holds up for good: that one is closed when the
-// ProxyJump isn't gone after RefusalTimeout.
 func (c *conn) cutOff() bool {
 	c.setClosedBy(byGateway)
 	if !c.cut.CompareAndSwap(false, true) {
 		return false
 	}
-	if c.outer != nil {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.cutTimer = c.srv.clock.AfterFunc(c.srv.lim.RefusalTimeout, func() {
-			c.srv.mu.Lock()
-			gone := c.gone
-			c.srv.mu.Unlock()
-			if !gone {
-				c.srv.log.Warn("gateway: a ProxyJump's client held up its close; closing its connection",
-					slog.String("user_id", c.userID), slog.String("client_ip", c.ip))
-				c.srv.closeSoon(c.outer)
-			}
-		})
-	}
+	c.release()
 	return true
 }
 
-// stopCutTimer stops what cutOff started, as the connection is gone.
+// release starts, once, the time a ProxyJump's client has to let go of a
+// connection that closes: when its channel isn't fully closed after
+// RefusalTimeout, as the client reads nothing or doesn't answer the close,
+// the connection it came through is closed. Only the client is waited
+// for: a machine that takes long to close its side is no reason to end the
+// client's other ProxyJumps. That connection may be a ProxyJump itself,
+// whose client gets the same time.
+func (c *conn) release() {
+	ch, ok := c.raw.(*chanConn)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cutTimer != nil {
+		return
+	}
+	c.cutTimer = c.srv.clock.AfterFunc(c.srv.lim.RefusalTimeout, func() {
+		select {
+		case <-ch.released:
+		default:
+			c.srv.log.Warn("gateway: a ProxyJump's client didn't close its channel; closing its connection",
+				slog.String("user_id", c.userID), slog.String("client_ip", c.ip))
+			c.srv.closeSoon(c.outer)
+		}
+	})
+}
+
+// stopCutTimer stops what release started, as the connection is gone.
 func (c *conn) stopCutTimer() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -387,6 +398,7 @@ func (c *conn) close() {
 		closers := c.closers
 		c.closers = nil
 		c.mu.Unlock()
+		c.release()
 		_ = c.raw.Close()
 		for _, fn := range closers {
 			fn()

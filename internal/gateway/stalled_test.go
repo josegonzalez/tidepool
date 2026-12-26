@@ -3,11 +3,13 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -434,6 +436,173 @@ func TestCutOffJumpOfAClientThatDoesNotRead(t *testing.T) {
 			})
 		})
 	}
+}
+
+// deafChannel is a ProxyJump's channel whose client reads, and never
+// answers the gateway's close: only leave, as the connection it is on
+// closing, ends it.
+type deafChannel struct {
+	net.Conn
+	reqs  chan *ssh.Request
+	leave func()
+}
+
+func (d deafChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) { return d, d.reqs, nil }
+func (d deafChannel) Reject(ssh.RejectionReason, string) error          { return nil }
+func (d deafChannel) ChannelType() string                               { return chanDirectTCPIP }
+func (d deafChannel) ExtraData() []byte                                 { return nil }
+func (d deafChannel) Close() error                                      { return nil }
+func (d deafChannel) CloseWrite() error                                 { return nil }
+func (d deafChannel) Stderr() io.ReadWriter                             { return nil }
+func (d deafChannel) SendRequest(string, bool, []byte) (bool, error)    { return false, nil }
+
+// deafJump opens a ProxyJump to host through outer whose client never
+// answers its close, and returns its client and connection.
+func (h *hostEnv) deafJump(outer *conn, host string) (*ssh.Client, *conn, deafChannel) {
+	h.t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	cc, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	sc, err := ln.Accept()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	had := h.gw.userConns(h.ivy.ID, "")
+	d := deafChannel{Conn: sc, reqs: make(chan *ssh.Request)}
+	d.leave = sync.OnceFunc(func() {
+		_ = sc.Close()
+		close(d.reqs)
+	})
+	h.t.Cleanup(d.leave)
+	h.gw.startJump(h.ctx, &session{srv: h.gw, c: outer, user: h.ivy, fp: ssh.FingerprintSHA256(h.key.PublicKey())}, d, host)
+	c, chans, reqs, err := ssh.NewClientConn(cc, host, &ssh.ClientConfig{User: "anyone",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(h.key)},
+		HostKeyCallback: ssh.FixedHostKey(h.keyring.GatewayHostKey().PublicKey())})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	if _, _, status := run(h.t, client, "whoami"); status != 0 {
+		h.t.Fatalf("whoami through %s = %d", host, status)
+	}
+	for _, x := range h.gw.userConns(h.ivy.ID, "") {
+		if !slices.Contains(had, x) {
+			return client, x, d
+		}
+	}
+	h.t.Fatal("the ProxyJump has no connection")
+	return nil, nil, d
+}
+
+// A ProxyJump whose client reads but never answers its close, cut off or
+// left by its machine, ends the connection it came through after
+// RefusalTimeout, and with it its slot; one inside another ends that one,
+// and then the one that came through.
+func TestJumpOfAClientThatNeverAnswersTheClose(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(h *hostEnv, hop ssh.Conn){
+		"cut off":           func(h *hostEnv, _ ssh.Conn) { h.allow(prodLogins("deploy")) },
+		"the machine's end": func(_ *hostEnv, hop ssh.Conn) { _ = hop.Close() },
+	} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, nested %v", name, nested), func(t *testing.T) {
+				t.Parallel()
+				h := newHostEnv(t)
+				h.register("db-2", map[string]string{"env": "dev"})
+				both := prodLogins("deploy")
+				both.HostLogins = append(both.HostLogins, permissions.HostLogin{Labels: permissions.Labels{"env": "dev"}, Logins: []string{"deploy"}})
+				h.allow(both)
+				c := h.mustDial("ivy", h.key)
+				first := h.mustJump(c, "deploy+db-1:22", h.key)
+				if _, _, status := run(t, first, "whoami"); status != 0 {
+					t.Fatalf("whoami = %d", status)
+				}
+				var on *conn
+				for _, x := range h.gw.userConns(h.ivy.ID, "") {
+					if x.outer != nil {
+						on = x.outer
+					}
+				}
+				outermost, deaf := on, []deafChannel{}
+				if nested {
+					_, x, d := h.deafJump(on, "deploy+db-1")
+					on, deaf = x, append(deaf, d)
+				}
+				_, last, d := h.deafJump(on, "deploy+db-2")
+				deaf = append(deaf, d)
+				h.sshd.mu.Lock()
+				hop := h.sshd.conns[len(h.sshd.conns)-1]
+				h.sshd.mu.Unlock()
+				end(h, hop)
+				eventually(t, "the ProxyJump to close", func() bool { return last.closedBy.Load() != 0 })
+				eventually(t, "the connection it came through to close", func() bool {
+					h.clock.Advance(DefaultRefusalTimeout)
+					return outermost.cut.Load()
+				})
+				_ = c.Wait()
+				for _, d := range deaf {
+					d.leave()
+				}
+				eventually(t, "the slots to be given back", func() bool { return h.gw.Conns() == 0 })
+			})
+		}
+	}
+}
+
+// A ProxyJump to a machine whose close hangs, cut off, leaves the others on
+// its connection alone when their client reads.
+func TestCutOffJumpToAStalledMachineKeepsTheOthers(t *testing.T) {
+	t.Parallel()
+	h, machine := stalledEnv(t)
+	var hops atomic.Int32
+	h.hop = func(nc net.Conn) net.Conn {
+		if hops.Add(1) == 1 {
+			return machine.hop(nc)
+		}
+		return nc
+	}
+	h.register("db-2", map[string]string{"env": "dev"})
+	dev := permissions.HostLogin{Labels: permissions.Labels{"env": "dev"}, Logins: []string{"deploy"}}
+	both := prodLogins("deploy")
+	both.HostLogins = append(both.HostLogins, dev)
+	h.allow(both)
+	c := h.mustDial("ivy", h.key)
+	first := h.mustJump(c, "deploy+db-1:22", h.key)
+	if _, _, status := run(t, first, "whoami"); status != 0 {
+		t.Fatalf("whoami on db-1 = %d", status)
+	}
+	second := h.mustJump(c, "deploy+db-2:22", h.key)
+	var outer, cut *conn
+	for _, c := range h.gw.userConns(h.ivy.ID, "") {
+		if r, ok := c.hostOf(); ok && r.target.Name == "db-1" {
+			outer, cut = c.outer, c
+		}
+	}
+	h.allow(permissions.Permissions{HostLogins: []permissions.HostLogin{dev}})
+	waitClosed(t, first)
+	// The client's answer to the close is on its way.
+	<-cut.raw.(*chanConn).released
+	h.clock.Advance(DefaultRefusalTimeout)
+	h.gw.mu.Lock()
+	gone := cut.gone
+	h.gw.mu.Unlock()
+	if gone {
+		t.Error("the first ProxyJump is gone though its machine's close hangs")
+	}
+	if outer.cut.Load() {
+		t.Error("the connection the ProxyJumps came through is cut off")
+	}
+	if out, _, status := run(t, second, "whoami"); out != "deploy\n" || status != 0 {
+		t.Errorf("whoami on db-2 = %q, %d", out, status)
+	}
+	machine.resume()
+	eventually(t, "the first ProxyJump's slot", func() bool { return h.gw.Conns() == 2 })
 }
 
 // A hop that opens as its connection is cut off closes, though closing the

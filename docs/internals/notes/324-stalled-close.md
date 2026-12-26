@@ -12,7 +12,7 @@ What a session on a host is told, and the second its client has to read it, coun
 
 A session that the cut dropped output or input of gets no exit status, and none is recorded: the command itself may have ended well, but what its client has of it isn't whole. One that passed in full keeps its status. What the machine asks for or opens after the cut doesn't reach the user.
 
-The way to the machine closes apart from the user's side. A ProxyJump's side is a channel of another connection, and closing that writes to a client that may read nothing, for as long as it likes. When the ProxyJump isn't gone 10 seconds (`RefusalTimeout`) after the cut, the connection it came through closes too, with any other ProxyJump on it.
+The way to the machine closes apart from the user's side. A ProxyJump's side is a channel of another connection, which is closed only once the client answered: one that reads nothing, or reads and never answers, holds it for as long as it likes. When the channel isn't fully closed 10 seconds (`RefusalTimeout`) after its close began, the connection it came through closes too, with any other ProxyJump on it. When that is a ProxyJump itself, its own client gets the same 10 seconds. A machine that stalled can take as long to close its side, which is not the client's doing, so that is not a reason to (#354).
 
 §7.11.1 of the PRD was updated.
 
