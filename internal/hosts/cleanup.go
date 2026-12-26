@@ -2,10 +2,14 @@ package hosts
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,8 +61,30 @@ type SharedError struct {
 	// says that there are others.
 	Names []string
 	More  bool
+	// host is the id of the host that was to be deregistered.
+	host string
 	// all are the ids and names of every one, for the audit log.
 	all []map[string]string
+}
+
+// Code stands for these hosts, also those the caller can't see, and the
+// host that was to go, so that a confirmation is for them alone
+// (DeregisterOptions.OtherHostsSeen). It is made with the server's key, as
+// whoever knows a host's id could otherwise tell that it is a hidden one.
+func (e *SharedError) Code(key []byte) string {
+	ids := make([]string, len(e.all))
+	for i, h := range e.all {
+		ids[i] = h["id"]
+	}
+	slices.Sort(ids)
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(e.host + "\n" + strings.Join(ids, "\n")))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// seen reports whether o confirms these hosts by their code.
+func (e *SharedError) seen(o DeregisterOptions) bool {
+	return len(o.CodeKey) > 0 && hmac.Equal([]byte(o.OtherHostsSeen), []byte(e.Code(o.CodeKey)))
 }
 
 func (e *SharedError) Error() string {
@@ -96,7 +122,7 @@ func (s *Service) sharedTx(ctx context.Context, tx *sql.Tx, c Caller, h Host) (*
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	out := &SharedError{}
+	out := &SharedError{host: h.ID}
 	for _, id := range ids {
 		o, err := getHost(ctx, tx, id)
 		if err != nil {

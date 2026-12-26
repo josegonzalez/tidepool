@@ -158,6 +158,26 @@ func TestDeregisterShared(t *testing.T) {
 	if _, err := e.svc.Deregister(ctx, enroller, "h1", DeregisterOptions{}); !errors.As(err, &shared) || !strings.Contains(err.Error(), "registered as another host,") {
 		t.Errorf("one the enroller can't see = %v", err)
 	}
+	// To be told that a host is closed isn't to be told of the others.
+	if _, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{Closed: true}); !errors.As(err, &shared) {
+		t.Errorf("told that it is closed = %v", err)
+	}
+	// The code is the server's to make, for these hosts and this one alone.
+	secret := []byte("key")
+	code := shared.Code(secret)
+	other := *shared
+	other.host = "h2"
+	if code == shared.Code(nil) || code == shared.Code([]byte("another")) || code == other.Code(secret) {
+		t.Error("the code goes without the key or the host")
+	}
+	for _, o := range []DeregisterOptions{{OtherHostsSeen: shared.Code(nil)}, {OtherHostsSeen: "", CodeKey: secret}, {OtherHostsSeen: shared.Code(nil), CodeKey: secret}, {OtherHostsSeen: other.Code(secret), CodeKey: secret}} {
+		if _, err := e.svc.Deregister(ctx, admin, "h1", o); !errors.As(err, &shared) {
+			t.Errorf("with the code %q = %v", o.OtherHostsSeen, err)
+		}
+	}
+	if !shared.seen(DeregisterOptions{OtherHostsSeen: code, CodeKey: secret}) {
+		t.Error("its own code doesn't confirm it")
+	}
 	if d, err := e.svc.Deregister(ctx, admin, "h1", DeregisterOptions{OtherHosts: true}); err != nil || d.Shared == nil || !slices.Equal(d.Shared.Names, []string{"name-h2"}) {
 		t.Errorf("told of it = %+v, %v", d.Shared, err)
 	}

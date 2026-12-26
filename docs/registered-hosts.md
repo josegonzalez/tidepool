@@ -267,7 +267,7 @@ After you upgrade to a version with host key checks, no host has reported its ke
 
 ### Deregistered hosts
 
-`tidepool hosts deregister <host>` ends the host's connections and frees its name. Its agent then undoes what it set up there: it opens the host's own ways in again, takes Tidepool's settings and SSH CA out of sshd, and removes the accounts it made. The command waits up to a minute for that and lists what was removed and what was left. For a machine that is away, the agent does it when it is back; `tidepool hosts show <host id>` shows admins how far it is. The host must be able to reach the control server, with a clock that is at most 5 minutes off.
+"Deregister" on the host's page, or `tidepool hosts deregister <host>`, ends the host's connections and frees its name. Its agent then undoes what it set up there: it opens the host's own ways in again, takes Tidepool's settings and SSH CA out of sshd, and removes the accounts it made. The command waits up to a minute for that and lists what was removed and what was left. For a machine that is away, the agent does it when it is back; the host's page and `tidepool hosts show <host id>` show admins how far it is. The host must be able to reach the control server, with a clock that is at most 5 minutes off.
 
 The homes of the accounts are kept, for root only. An admin can have them removed with `--remove-homes`. A home that has something mounted in it is kept. One that you moved, or that another account has, as after you renamed the account, is left as it is. So is one whose login or uid a directory such as LDAP has, and one whose account was gone from `/etc/passwd` before the clean-up, as when you moved it to a directory or deleted it yourself, since the home may be that of a user of the directory. In both cases, and when another account has the uid, the account's mailbox is left too. Otherwise it is removed when it is empty or with `--remove-homes`, and given to root if not. What was left is in the clean-up's report, and yours to remove. Tidepool looks only in `/etc/passwd` for other accounts whose home is in one that it removes, so don't use `--remove-homes` where a user of a directory has their home inside an account's home, or while a directory that has the same accounts is down. A home that was kept also keeps Tidepool from making an account with that name if you enroll the machine again, so move or delete it first.
 
@@ -358,7 +358,7 @@ An sshd before 9.8 doesn't start with this setting. The agent takes it out withi
 
 To get back in, fix the cause, or move the host to a profile with `enforcement: direct_allowed`: the agent takes its settings out again, for which it needs no SSH. If the agent doesn't run, delete the lines after `TrustedUserCAKeys` in `/etc/ssh/sshd_config.d/10-tidepool.conf` on the console, or in Tidepool's block at the top of `/etc/ssh/sshd_config`, and reload sshd.
 
-Open a closed host the same way before you deregister it. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`; while its agent is connected, only an admin can. If the agent is still there, it opens the host, but if it can't, nobody can log in any more.
+Open a closed host the same way before you deregister it. Tidepool refuses to deregister it otherwise. For a machine that is gone, use `tidepool hosts deregister <host> --force`, or confirm it on the host's page; while its agent is connected, only an admin can. If the agent is still there, it opens the host, but if it can't, nobody can log in any more.
 
 With `direct_allowed`, the host's own ways in stay as you set them. Tidepool doesn't record logins with the host's own keys and passwords. Users can also log in to the host directly with certificates from Tidepool, see [Logging in past the gateway](#logging-in-past-the-gateway).
 
@@ -366,13 +366,13 @@ The sshd of an agentless host is yours to set up: Tidepool can't enforce anythin
 
 ### Logging in past the gateway
 
-On a host whose profile has `enforcement: direct_allowed`, users can connect to the host's own address with a certificate from Tidepool, for the logins they have there. This helps where the gateway is far away, or while it is down. An admin sets the address, and `--direct-port` for another port than 22:
+On a host whose profile has `enforcement: direct_allowed`, users can connect to the host's own address with a certificate from Tidepool, for the logins they have there. This helps where the gateway is far away, or while it is down. An admin sets the address under "Edit" on the host's page or in the CLI, with `--direct-port` for another port than 22:
 
 ```bash
 tidepool hosts edit web1 --direct-address web1.example.com
 ```
 
-Tidepool never connects to that address, and it doesn't use the name the host's agent reports. `tidepool hosts show web1` says whether the host takes direct logins, and if not, why. It needs an agent, an accepted host key and certificates for that host only (see [Certificates for one host only](#certificates-for-one-host-only)). It also must not have a `ForceCommand` in sshd's settings, since that would run instead of the recorder.
+Tidepool never connects to that address, and it doesn't use the name the host's agent reports. The host's page and `tidepool hosts show web1` say whether the host takes direct logins, and if not, why. It needs an agent, an accepted host key and certificates for that host only (see [Certificates for one host only](#certificates-for-one-host-only)). It also must not have a `ForceCommand` in sshd's settings, since that would run instead of the recorder.
 
 Users write the entries for their SSH client with `tidepool ssh-config --write`, and include that file from `~/.ssh/config`. Then:
 

@@ -296,7 +296,9 @@ func (u *UI) takenAddresses(r *http.Request, name string) ([]string, error) {
 
 // hostsView is the hosts list.
 type hostsView struct {
-	Hosts []hostView
+	// Notice confirms what was done before this page.
+	Notice string
+	Hosts  []hostView
 	// Count is how many hosts match, and None says the viewer sees none
 	// at all.
 	Count int
@@ -422,7 +424,7 @@ func (u *UI) listHosts(r *http.Request) (*hostsView, error) {
 		return nil, err
 	}
 	f := readHostFilter(r.URL.Query())
-	d := &hostsView{None: len(vs) == 0, Query: f.query, CanEnroll: canEnroll(c), Admin: c.Admin,
+	d := &hostsView{Notice: map[string]string{"deregistered": hostNotices["deregistered"]}[r.URL.Query().Get("done")], None: len(vs) == 0, Query: f.query, CanEnroll: canEnroll(c), Admin: c.Admin,
 		AttentionHref: hostFilter{health: healthAttention}.href()}
 	for _, o := range healthFilters {
 		o.Selected = o.Value == f.health
@@ -489,7 +491,11 @@ type hostPageView struct {
 	// Gone is when the host was deregistered, "" for a live one.
 	Gone     string
 	EditHref string
-	Warnings []hostWarning
+	// DeregisterHref is the page that deregisters the host, and Cleanup what
+	// its agent undid after, nil when there is nothing to say.
+	DeregisterHref string
+	Cleanup        *hostCleanup
+	Warnings       []hostWarning
 	// Key is what waits for a decision on the host's keys, and Confirm the
 	// gateway-only confirmation, for admins.
 	Key     *needsKey
@@ -505,6 +511,9 @@ type hostPageView struct {
 	Mode         string
 	Address      string
 	WaysIn       string
+	// Direct says whether users can log in past the gateway with
+	// certificates from Tidepool, "" where that isn't meant to be.
+	Direct       string
 	Recording    string
 	Certificates string
 	// SSHD are the lines an agentless host's sshd needs.
@@ -515,12 +524,13 @@ type hostPageView struct {
 // hostNotices are the notices of the actions that redirect to a host's
 // page.
 var hostNotices = map[string]string{
-	"registered": "The host is registered.",
-	"labels":     "The labels are saved.",
-	"settings":   "The settings are saved.",
-	"confirmed":  "It is confirmed. The host's agent closes its other ways in once nothing else is in the way.",
-	"accepted":   "The host key is pinned. The gateway connects to the host when it presents that key.",
-	"dismissed":  "The host key is dismissed. The gateway keeps refusing the host while it presents that key.",
+	"registered":   "The host is registered.",
+	"labels":       "The labels are saved.",
+	"settings":     "The settings are saved.",
+	"confirmed":    "It is confirmed. The host's agent closes its other ways in once nothing else is in the way.",
+	"accepted":     "The host key is pinned. The gateway connects to the host when it presents that key.",
+	"deregistered": "The host is deregistered, and its name can be used again.",
+	"dismissed":    "The host key is dismissed. The gateway keeps refusing the host while it presents that key.",
 }
 
 func (u *UI) hostPage(w http.ResponseWriter, r *http.Request) {
@@ -566,11 +576,12 @@ func (u *UI) loadHost(r *http.Request, c hosts.Caller, id string) (*hostPageView
 	}
 	if h.State != hosts.StateActive {
 		d.Gone, d.TerminalHref = dateOf(h.DeregisteredAt).Text, ""
-		return d, nil
+		return d, u.loadCleanup(r, h, d)
 	}
 	if canEditHost(c, h) {
-		d.EditHref = d.Href + "/edit"
+		d.EditHref, d.DeregisterHref = d.Href+"/edit", d.Href+"/deregister"
 	}
+	d.Direct = directText(h, e.Direct)
 	if d.WaysIn = waysIn(h, e); e.Problem != hosts.ProblemProfile {
 		s, err := u.hosts.Settings(ctx, h.ID)
 		if err != nil {
@@ -705,6 +716,9 @@ func hostWarnings(h hosts.Host, e hosts.Enforcement, v hostView, admin bool) []h
 	if h.NamesError != "" {
 		add("Its sshd takes certificates for other hosts too, so root on another host may get in.", h.NamesError)
 	}
+	if e.Direct.Reason == hosts.DirectFailed {
+		add("Its sshd doesn't take direct logins with Tidepool's certificates.", e.Direct.Error)
+	}
 	if e.Problem == hosts.ProblemFailed {
 		add("Its agent couldn't set how users log in, or found something that undoes it.", e.Error)
 	}
@@ -746,6 +760,33 @@ func waysIn(h hosts.Host, e hosts.Enforcement) string {
 		out += " (as its agent last said)"
 	}
 	return out
+}
+
+// noDirect says why users can't log in to a host directly yet (§7.35.4).
+var noDirect = map[string]string{
+	hosts.DirectProfile:   "its profile allows logins only through the gateway",
+	hosts.DirectOff:       "this Tidepool issues no certificates for them",
+	hosts.DirectNoAddress: "no admin has set an address for them",
+	hosts.DirectNoHostKey: "it has no pinned SSH host key",
+	hosts.DirectWaiting:   "its agent hasn't said that its sshd takes them; it may not be connected, or be too old",
+	hosts.DirectFailed:    "its agent couldn't have its sshd take them",
+}
+
+// directText says whether users can log in to the host directly with
+// certificates from Tidepool, or "" for one that isn't meant to take them
+// and has no address for them.
+func directText(h hosts.Host, d hosts.Direct) string {
+	at := net.JoinHostPort(h.DirectAddress, strconv.Itoa(h.DirectPort))
+	switch {
+	case d.Reason == "":
+		return "at " + at + ", with the entry tidepool ssh-config writes. " +
+			"The host itself records them, and whoever logs in with a shell can avoid that."
+	case h.DirectAddress != "":
+		return "none at " + at + ": " + noDirect[d.Reason]
+	case d.Reason == hosts.DirectNoAddress:
+		return "none: " + noDirect[d.Reason]
+	}
+	return ""
 }
 
 // hostAction runs an action from a form on the host's page, then goes back
@@ -794,6 +835,8 @@ func (u *UI) mountHosts(r chi.Router) {
 	r.Post(registerPage, u.registerHost)
 	r.Get(hostsPage+"/{id}", u.hostPage)
 	r.Get(hostsPage+"/{id}/edit", u.editHostPage)
+	r.Get(hostsPage+"/{id}/deregister", u.deregisterPage)
+	r.Post(hostsPage+"/{id}/deregister", u.deregisterHost)
 	r.Post(hostsPage+"/{id}/labels", u.saveHostLabels)
 	r.Post(hostsPage+"/{id}/settings", u.saveHostSettings)
 	r.Post(hostsPage+"/{id}/confirm-gateway-only", u.hostAction("confirmed", func(r *http.Request, c hosts.Caller, h hosts.Host) error {
@@ -836,8 +879,14 @@ func hostError(err error) (int, string) {
 	switch {
 	case errors.Is(err, hosts.ErrForbidden), errors.Is(err, hosts.ErrConfirmAdmin):
 		return http.StatusForbidden, "You may not do that. An admin sets which hosts, profiles and labels you may enroll and edit."
+	case errors.Is(err, hosts.ErrForceConnected):
+		return http.StatusForbidden, "The gateway is the only way in to this host, and its agent is connected, or was within the last 90 seconds, so only an admin can deregister it now."
+	case errors.Is(err, hosts.ErrRemoveHomes):
+		return http.StatusForbidden, "Only admins can have the homes of a host's accounts removed."
 	case errors.Is(err, hosts.ErrDeregistered):
 		return http.StatusConflict, "The host is deregistered."
+	case errors.Is(err, errDirectCleared):
+		return http.StatusConflict, "Nothing was saved: another admin took the direct address away since this page was loaded. Save again to set it to the one below, or empty it."
 	case errors.Is(err, hosts.ErrNameTaken):
 		return http.StatusConflict, "Another host has that name."
 	case errors.Is(err, hosts.ErrNamesApplied):

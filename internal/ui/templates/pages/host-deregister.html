@@ -1,0 +1,46 @@
+{{/* Deregistering a host (hostgone.go, PRD §14.7): what it ends and what
+     its agent undoes. A host that is closed, and a machine that is
+     registered twice, are asked about once the server says so. */}}
+{{define "head" -}}
+  <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
+  <link rel="stylesheet" href="{{asset "pages/hosts.css"}}">
+{{end}}
+
+{{define "content" -}}
+{{with .Page -}}
+<div class="account-panel">
+  <div><nav class="crumbs" aria-label="Breadcrumb"><a href="/hosts">Hosts</a><span aria-hidden="true">/</span><a href="{{.Href}}">{{.Name}}</a><span aria-hidden="true">/</span></nav>
+  <h1 class="host-name">Deregister {{.Name}}?</h1></div>
+  {{- with .Error}}
+  <p class="form-error" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Closed}}
+  <p class="notice notice-warn" role="alert">Nothing was changed. The gateway is the only way in to this host, or is about to be. If the machine is still there, give it a profile with <code>direct_allowed</code> first and wait until its page says that its own ways in are open. If you go on now and its agent can't open them, nobody can log in to it any more.</p>
+  {{- end}}
+  {{- with .Shared}}
+  <p class="notice notice-warn" role="alert">Nothing was changed: {{.}}.</p>
+  {{- end}}
+  <section class="card card-danger" aria-label="Deregister">
+    <div class="card-body">
+      <p>Nobody can connect to it through Tidepool any more{{if not .Agentless}}, or log in to it directly with Tidepool's certificates{{end}}. Open sessions and access granted on it end, and another host can have its name. Its recordings and audit entries stay.</p>
+      {{- if .Agentless}}
+      <p>Its sshd goes on trusting Tidepool's SSH CA until you take these lines out of its settings and reload it:</p>
+      <pre class="host-lines">{{range .SSHD}}{{.}}
+{{end}}</pre>
+      {{- else}}
+      <p>Its agent opens the host's own ways in, takes Tidepool's settings and SSH CA out of its sshd, and removes the accounts it made, with their sudo. {{if not .Admin}}The homes of these accounts stay, for root only. {{end}}If the machine is away, it does so when it is back.</p>
+      {{- end}}
+      <form method="post" action="{{.Href}}/deregister">
+        {{- if .ClosedSeen}}<input type="hidden" name="closed" value="1">{{end}}
+        {{- with .SharedSeen}}<input type="hidden" name="other_hosts" value="{{.}}">{{end}}
+        {{- if and .Admin (not .Agentless)}}
+        <label class="choice"><input type="checkbox" name="remove_homes" value="1"{{if .RemoveHomes}} checked{{end}}><span>Also remove the homes of the accounts it made. Otherwise they stay, for root only.</span></label>
+        {{- end}}
+        <div class="form-actions host-gone-actions"><a class="btn" href="{{.Href}}">Cancel</a><button class="btn btn-danger" type="submit">Deregister{{if or .Closed .Shared}} it all the same{{end}}</button></div>
+      </form>
+    </div>
+  </section>
+</div>
+{{- end}}
+{{- end}}

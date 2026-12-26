@@ -594,7 +594,7 @@ func needsError(err error) (int, string) {
 			". Nothing was accepted. Look at the keys again, then decide."
 	}
 	if se, ok := errors.AsType[*hosts.SharedError](err); ok {
-		return http.StatusConflict, "Nothing was changed: " + se.Error() + ". Use `tidepool hosts deregister --force` to do it all the same."
+		return http.StatusConflict, "Nothing was changed: " + se.Error() + ". To do it all the same, deregister it on its own page."
 	}
 	switch {
 	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound),
@@ -602,7 +602,7 @@ func needsError(err error) (int, string) {
 		return http.StatusNotFound, "That item is no longer on the list: a check or another admin resolved it. Reload the page."
 	case errors.Is(err, hosts.ErrEnforced):
 		return http.StatusConflict, "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. " +
-			"Give it a profile with direct_allowed first, or, when it is gone, use `tidepool hosts deregister --force`."
+			"Give it a profile with direct_allowed first, or, when the machine is gone, deregister it on its own page."
 	case errors.Is(err, hostkeys.ErrKeysChanged):
 		return http.StatusConflict, "The host's keys changed since the page was loaded. Nothing was accepted. Look at the keys again, then decide."
 	case errors.Is(err, hostkeys.ErrState):

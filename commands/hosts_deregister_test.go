@@ -134,6 +134,7 @@ func TestCleanupText(t *testing.T) {
 	for want, c := range map[string]gen.HostCleanup{
 		"hasn't said yet that it removed what it set up on the host": {State: gen.HostCleanupStatePending},
 		"\n  Accounts it made there: ivy, bob":                       {State: gen.HostCleanupStatePending, Accounts: &accounts},
+		"removed nothing on the host":                                {State: gen.HostCleanupStatePartial, Left: []string{"x"}},
 		"found nothing to remove":                                    {State: gen.HostCleanupStateDone},
 		"on the host:\n    a\n    b":                                 {State: gen.HostCleanupStateDone, Removed: []string{"a", "b"}},
 		"\n  It left, for you to look at:\n    c":                    {State: gen.HostCleanupStatePartial, Left: []string{"c"}},

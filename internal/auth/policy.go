@@ -374,6 +374,8 @@ var DefaultRules = map[string]Rule{
 	"POST /hosts/register":                     ruleAdminBrowser,
 	"GET /hosts/{id}":                          ruleRead,
 	"GET /hosts/{id}/edit":                     ruleRead,
+	"GET /hosts/{id}/deregister":               ruleRead,
+	"POST /hosts/{id}/deregister":              ruleBrowser,
 	"POST /hosts/{id}/labels":                  ruleBrowser,
 	"POST /hosts/{id}/settings":                ruleAdminBrowser,
 	"POST /hosts/{id}/confirm-gateway-only":    ruleAdminBrowser,

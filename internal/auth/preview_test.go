@@ -111,6 +111,9 @@ func TestPreviewGrant(t *testing.T) {
 	if len(key) != 32 || bytes.Equal(key, e.svc.sessionSecret()) || !bytes.Equal(key, e.svc.PreviewKey()) {
 		t.Error("the preview key isn't a stable key of its own")
 	}
+	if form := e.svc.FormKey(); len(form) != 32 || bytes.Equal(form, key) {
+		t.Error("the form key isn't a key of its own")
+	}
 	if e.svc.SecureCookies(httptest.NewRequest(http.MethodGet, "http://x/", nil)) {
 		t.Error("a plain request's cookies are Secure")
 	}

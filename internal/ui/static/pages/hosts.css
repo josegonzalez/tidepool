@@ -22,6 +22,8 @@
 .host-ssh { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .host-ssh code { font-size: var(--text-xs); overflow-wrap: anywhere; user-select: all; }
 .host-confirm-keys { display: flex; flex-direction: column; gap: var(--space-2); }
+.host-gone-actions { flex-wrap: wrap; }
+.host-cleanup { margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .host-lines {
   margin: 0;
   min-width: 0;

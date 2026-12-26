@@ -808,8 +808,15 @@ type DeregisterOptions struct {
 	// Force deregisters a host that the gateway is the only way in to, and
 	// one whose machine is also registered without an agent.
 	Force bool
+	// Closed only the former, for whoever was told that it is closed, and
 	// OtherHosts only the latter, for whoever was told of those hosts.
+	Closed     bool
 	OtherHosts bool
+	// OtherHostsSeen is the SharedError.Code of those hosts, for whoever was
+	// told of them earlier: others meanwhile are refused again. CodeKey is
+	// the key it was made with; without one it confirms nothing.
+	OtherHostsSeen string
+	CodeKey        []byte
 	// RemoveHomes has the agent remove the homes of the accounts it made.
 	RemoveHomes bool
 }
@@ -820,8 +827,8 @@ type DeregisterOptions struct {
 // it end, its name is free for another host, and it is audited as
 // host.deregister. Its agent then undoes what it set up there and says so
 // (CleanedUp), once it is told. A host that the gateway is the only way in
-// to, or is about to be, is ErrEnforced without Force, which takes an admin
-// while its agent is connected.
+// to, or is about to be, is ErrEnforced without Force or Closed, which take an
+// admin while its agent is connected (ErrForceConnected).
 func (s *Service) Deregister(ctx context.Context, c Caller, id string, o DeregisterOptions) (Deregistered, error) {
 	var out Deregistered
 	var notify func()
@@ -837,7 +844,11 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string, o Deregis
 		if err != nil {
 			return err
 		}
-		if closed && !o.Force {
+		if closed && !o.Force && !o.Closed {
+			if !c.Admin && !stale(h, s.clock.Now()) {
+				// Asking the caller to confirm it would be for nothing.
+				return fmt.Errorf("%w: %w", ErrEnforced, ErrForceConnected)
+			}
 			return ErrEnforced
 		}
 		if closed && !c.Admin && !stale(h, s.clock.Now()) {
@@ -855,7 +866,7 @@ func (s *Service) Deregister(ctx context.Context, c Caller, id string, o Deregis
 			if out.Shared, err = s.sharedTx(ctx, tx, c, h); err != nil {
 				return err
 			}
-			if out.Shared != nil && !o.Force && !o.OtherHosts {
+			if out.Shared != nil && !o.Force && !o.OtherHosts && !out.Shared.seen(o) {
 				return out.Shared
 			}
 			h.Cleanup = Cleanup{State: CleanupPending, RemoveHomes: o.RemoveHomes}
