@@ -1,12 +1,14 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,6 +33,9 @@ type RecordingsPlayCommand struct {
 	// terminal it is, false when it isn't one.
 	stdout io.Writer
 	size   func() (width, height int, ok bool)
+	// quiet stops the terminal from showing what is typed until restore.
+	quiet  func() (restore func())
+	getenv func(string) string
 }
 
 // Name returns the command's name.
@@ -78,11 +83,7 @@ func (c *RecordingsPlayCommand) Run(args []string) int {
 			return command.NewUsageError("--max-pause can't be negative")
 		}
 		c.defaults()
-		// Ctrl-C ends the context. The other keys that end or stop a command
-		// would leave the terminal as the recording set it, so they end the
-		// playing too.
-		ctx, stop := signal.NotifyContext(c.commandContext(), syscall.SIGTSTP, syscall.SIGQUIT, syscall.SIGHUP)
-		defer stop()
+		ctx := c.commandContext()
 		id := arguments["recording"].StringValue()
 		f, err := c.fetch(ctx, id)
 		if err != nil {
@@ -100,8 +101,14 @@ func (c *RecordingsPlayCommand) defaults() {
 	if c.stdout == nil {
 		c.stdout = os.Stdout
 	}
+	if c.getenv == nil {
+		c.getenv = os.Getenv
+	}
+	fd := int(os.Stdout.Fd())
+	if c.quiet == nil {
+		c.quiet = func() func() { return play.Quiet(fd) }
+	}
 	if c.size == nil {
-		fd := int(os.Stdout.Fd())
 		c.size = func() (int, int, bool) {
 			w, h, err := term.GetSize(fd)
 			return w, h, err == nil && term.IsTerminal(fd)
@@ -119,39 +126,71 @@ func (c *RecordingsPlayCommand) fetch(ctx context.Context, id string) (*os.File,
 	defer func() { _ = resp.Body.Close() }()
 	f, err := os.CreateTemp("", "tidepool-play-*")
 	if err != nil {
-		return nil, command.NewUserError("can't keep the recording while it plays: "+err.Error(), "Set TMPDIR to a folder that can be written.")
+		return nil, unkept(err)
 	}
 	_ = os.Remove(f.Name())
-	if _, err = io.Copy(f, resp.Body); err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
-	if err != nil {
+	if _, err := save(f, resp.Body, unkept); err != nil {
 		_ = f.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, unreadable(err)
+		return nil, err
 	}
 	return f, nil
 }
 
+// unkept is the error for a file that can't hold the recording.
+func unkept(err error) error {
+	return command.NewUserError("can't keep the recording while it plays: "+err.Error(), "Set TMPDIR to a folder that can be written and has room for it.")
+}
+
 // play plays the recording on a terminal, or writes its text elsewhere.
-func (c *RecordingsPlayCommand) play(ctx context.Context, f io.Reader, id string) error {
-	r := castfile.NewReader(f)
+func (c *RecordingsPlayCommand) play(ctx context.Context, f io.ReadSeeker, id string) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return unkept(err)
+	}
 	width, height, terminal := c.size()
 	if !terminal {
-		return play.Plain(ctx, r, c.stdout)
+		return play.Plain(ctx, castfile.NewReader(f), c.stdout)
 	}
-	h, _ := r.Header()
-	if (h.Width > width || h.Height > height) && !c.IsQuiet() {
-		c.Ui.Warn(fmt.Sprintf("The recording's terminal was %dx%d and yours is %dx%d, so it may look wrong. Make yours larger to see all of it.",
-			h.Width, h.Height, width, height))
+	if !c.IsQuiet() {
+		w, h, err := play.Size(ctx, castfile.NewReader(f))
+		if err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return unkept(err)
+		}
+		if w > width || h > height {
+			c.Ui.Warn(fmt.Sprintf("The recording's terminal was up to %dx%d and yours is %dx%d, so it may look wrong. Make yours larger to see all of it.",
+				w, h, width, height))
+		}
+		c.Ui.Info("Playing recording " + id + ". Press Ctrl-C to stop.")
 	}
-	if err := play.Terminal(ctx, r, c.stdout, play.Options{Speed: c.speed, MaxPause: c.maxPause, Clock: c.clock}); err != nil {
+	if err := c.terminal(ctx, castfile.NewReader(f), width); err != nil {
 		return err
 	}
 	if !c.IsQuiet() {
 		c.Ui.Info("End of recording " + id)
 	}
 	return nil
+}
+
+// terminal plays the recording on the terminal. Every signal that would end
+// or stop the command there ends the playing instead, however often it
+// comes, so the terminal is always put back.
+func (c *RecordingsPlayCommand) terminal(ctx context.Context, r *castfile.Reader, width int) error {
+	// The command's own handler exits at once on a second Ctrl-C.
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGTSTP, syscall.SIGQUIT, syscall.SIGHUP)
+	defer stop()
+	defer c.quiet()()
+	return play.Terminal(ctx, r, c.stdout, play.Options{Speed: c.speed, MaxPause: c.maxPause, Clock: c.clock, ASCII: !utf8Locale(c.getenv), Width: width})
+}
+
+// utf8Locale reports whether the environment says that the terminal reads
+// UTF-8.
+func utf8Locale(getenv func(string) string) bool {
+	locale := strings.ToLower(cmp.Or(getenv("LC_ALL"), getenv("LC_CTYPE"), getenv("LANG")))
+	return strings.Contains(locale, "utf-8") || strings.Contains(locale, "utf8")
 }

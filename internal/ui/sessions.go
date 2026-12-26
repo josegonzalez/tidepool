@@ -93,6 +93,8 @@ type sessionView struct {
 	// "not recorded".
 	Recording string
 	CastURL   string
+	// RecordingID is set with CastURL.
+	RecordingID string
 	// ExportURL downloads the recording's signed export bundle
 	// (§7.30.3), once it is closed and until it is deleted.
 	ExportURL  string
@@ -183,7 +185,7 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		v.Recording = policyNames[r.Policy]
 		v.Waiting = "The session is still running; its recording plays once it ends."
 	case r.OnDisk():
-		v.Recording, v.CastURL, v.Size, v.Incomplete = policyNames[r.Policy], recordingapi.CastURL(r.ID), size(r.Size), r.Incomplete
+		v.Recording, v.RecordingID, v.CastURL, v.Size, v.Incomplete = policyNames[r.Policy], r.ID, recordingapi.CastURL(r.ID), size(r.Size), r.Incomplete
 	case r.State == recording.StateDeleted:
 		v.Recording, v.Incomplete = policyNames[r.Policy], r.Incomplete
 		v.Waiting = "The recording was deleted under its retention."

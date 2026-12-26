@@ -25,6 +25,8 @@ type RecordingsDownloadCommand struct {
 	output string
 	retry  bool
 	clock  clock.Clock
+	// terminal reports whether a file is one.
+	terminal func(*os.File) bool
 }
 
 // Name returns the command's name.
@@ -65,6 +67,12 @@ func (c *RecordingsDownloadCommand) FlagSet() *flag.FlagSet {
 func (c *RecordingsDownloadCommand) Run(args []string) int {
 	return command.Execute(c, args, func(arguments map[string]command.Argument) error {
 		id := arguments["recording"].StringValue()
+		if c.terminal == nil {
+			c.terminal = command.IsTerminal
+		}
+		if c.output == "-" && c.terminal(os.Stdout) {
+			return onTerminal(id)
+		}
 		resp, err := openCast(c.commandContext(), &c.apiCommand, c.clock, id, c.retry, c.output != "-" && !c.IsQuiet())
 		if err != nil {
 			return err
@@ -82,18 +90,60 @@ func (c *RecordingsDownloadCommand) Run(args []string) int {
 		}
 		f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 		if err != nil {
-			return command.NewUserError("can't write the recording: "+err.Error(), "")
+			return unwritten(err)
 		}
-		n, err := io.Copy(f, resp.Body)
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		if c.terminal(f) {
+			_ = f.Close()
+			return onTerminal(id)
+		}
+		n, err := save(f, resp.Body, unwritten)
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = unwritten(cerr)
 		}
 		if err != nil {
-			return unreadable(err)
+			return err
 		}
 		c.Success(fmt.Sprintf("Wrote recording %s to %s (%d bytes)", id, path, n))
 		return nil
 	})
+}
+
+// onTerminal is the error for writing a recording to a terminal, which would
+// act on whatever it holds.
+func onTerminal(id string) error {
+	return command.NewUserError("a recording can hold sequences that act on your terminal, so it isn't written to one",
+		"Play it safely with `tidepool recordings play "+id+"`, or write it to a file.")
+}
+
+// unwritten is the error for a file the recording can't be written to.
+func unwritten(err error) error {
+	return command.NewUserError("can't write the recording: "+err.Error(), "")
+}
+
+// save copies a recording from the server to a file. An error of the file,
+// such as a full disk, is what failed makes of it.
+func save(file io.Writer, body io.Reader, failed func(error) error) (int64, error) {
+	w := &fileWriter{w: file}
+	n, err := io.Copy(w, body)
+	switch {
+	case w.err != nil:
+		return n, failed(w.err)
+	case err != nil:
+		return n, unreadable(err)
+	}
+	return n, nil
+}
+
+// fileWriter keeps the error of a write.
+type fileWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (f *fileWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	f.err = err
+	return n, err
 }
 
 // castType is the media type of a recording's file.

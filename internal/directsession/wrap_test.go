@@ -148,7 +148,7 @@ func TestWrapShellAndSignal(t *testing.T) {
 func TestWrapPTY(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 1000)
-	ptm, pts, err := openPTY()
+	ptm, pts, err := OpenPTY()
 	if err != nil {
 		t.Skip("no pty:", err)
 	}

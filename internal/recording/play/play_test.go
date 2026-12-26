@@ -13,7 +13,10 @@ import (
 	"testing/iotest"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/directsession"
 	"github.com/josegonzalez/tidepool/internal/recording/castfile"
 )
 
@@ -120,7 +123,8 @@ func TestScreenWrites(t *testing.T) {
 		"\x1b[?1049h\x1b[?47h\x1b[?1047l\x1b[?1049l": "\x1b[?1049h\x1b[?1049l",
 		// A link's text stays.
 		"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\": "link",
-		"\x1b[1\x1b[2A": "\x1b[2A",
+		"\x1b[1\x1b[2A":            "\x1b[2A",
+		"x\x1b[b\x1b[3b\x1b[9999b": "x\x1b[b\x1b[3b\x1b[80b",
 	} {
 		if got := NewScreen(true).Write(in); got != want {
 			t.Errorf("%q wrote %q, want %q", in, got, want)
@@ -137,23 +141,35 @@ const undo = "\x0f\x1b(B\x1b)B\x1b[0m\x1b[?7h\x1b[?25h\x1b[4l"
 // new one.
 func TestScreenEnd(t *testing.T) {
 	t.Parallel()
+	const low = undo + "\x1b[?6l\x1b[r\x1b[9999;1H\r\n\x1b[J"
 	for in, want := range map[string]string{
-		"":                             undo,
-		"done\r\n":                     undo,
-		"done\r\n\x1b[0m":              undo,
-		"$ ":                           undo + "\r\n",
-		"\x1b[1;1Hx":                   undo + "\x1b[?6l\x1b[r\x1b[9999;1H\r\n",
-		"\x1b[?1049h\x1b[1;1Hx":        "\x1b[?1049l" + undo + "\r\n",
-		"\x1b[?1049h\x1b[2;3r":         "\x1b[?1049l" + undo + "\x1b[?6l\x1b[r\x1b[9999;1H\r\n",
-		"a\r\n\x1b]0;never ended":      undo,
-		"\x1b[?25l\x1b[?7l\x1b[4h\r\n": undo,
+		"":                             undo + "\x1b[J",
+		"done\r\n":                     undo + "\x1b[J",
+		"done\r\n\x1b[0m":              undo + "\x1b[J",
+		"$ ":                           undo + "\r\n\x1b[J",
+		"\x1b[1;1Hx":                   low,
+		"\x1b[?1049h\x1b[1;1Hx":        "\x1b[?1049l" + undo + "\r\n\x1b[J",
+		"\x1b[?1049h\x1b[2;3r":         "\x1b[?1049l" + low,
+		"a\r\n\x1b]0;never ended":      undo + "\x1b[J",
+		"\x1b[?25l\x1b[?7l\x1b[4h\r\n": undo + "\x1b[J",
+		// The cursor went up, or lines down, and lines are left below it.
+		"a\r\nb\r\n\x1b[2Ax\r\n":      low,
+		"a\r\nb\r\n\x1b[Fx\r\n":       low,
+		"a\r\nb\r\n\x1bMx\r\n":        low,
+		"\x1b7a\r\nb\r\n\x1b8x\r\n":   low,
+		"\x1b[sa\r\nb\r\n\x1b[ux\r\n": low,
+		"\x1b[?1048ha\r\n\x1b[?1048l": low,
+		"a\r\n\x1b[T":                 low,
+		"a\r\n\x1b[L":                 low,
+		// On the alternate screen that changes nothing on the main one.
+		"\x1b[?1049ha\r\n\x1b[A\x1bM\x1b8\x1b[u": "\x1b[?1049l" + undo + "\r\n\x1b[J",
 	} {
 		s := NewScreen(true)
 		s.Write(in)
 		if got := s.End(); got != want {
 			t.Errorf("%q ended with %q, want %q", in, got, want)
 		}
-		if got := s.End(); got != undo {
+		if got := s.End(); got != undo+"\x1b[J" {
 			t.Errorf("%q ended again with %q", in, got)
 		}
 	}
@@ -269,7 +285,7 @@ func TestTerminalTiming(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if w.out.String() != "abcd"+undo+"\r\n" {
+			if w.out.String() != "abcd"+undo+"\r\n\x1b[J" {
 				t.Errorf("wrote %q", w.out.String())
 			}
 			for i, want := range c.want {
@@ -293,7 +309,7 @@ func TestTerminalStops(t *testing.T) {
 	var out bytes.Buffer
 	err := Terminal(ctx, cast(`[0, "o", "\u001b[?1049h\u001b[?25l"]
 [1e300, "o", "never"]`), io.MultiWriter(&out, w), Options{Speed: 0.01, Clock: clock.New()})
-	if !errors.Is(err, context.Canceled) || out.String() != "\x1b[?1049h\x1b[?25l\x1b[?1049l"+undo+"\r\n" {
+	if !errors.Is(err, context.Canceled) || out.String() != "\x1b[?1049h\x1b[?25l\x1b[?1049l"+undo+"\r\n\x1b[J" {
 		t.Errorf("stopped = %v, %q", err, out.String())
 	}
 }
@@ -301,6 +317,110 @@ func TestTerminalStops(t *testing.T) {
 type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// TestTerminalStopsInAnEvent: a stop ends a large event too, between two
+// sequences.
+func TestTerminalStopsInAnEvent(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	var out bytes.Buffer
+	n := 0
+	w := writerFunc(func(p []byte) (int, error) {
+		if n++; n == 3 {
+			cancel()
+		}
+		return out.Write(p)
+	})
+	const one = "\x1b[31m日\x1b[999b"
+	err := Terminal(ctx, cast(`[0, "o", "`+strings.ReplaceAll(strings.Repeat(one, 10000), "\x1b", `\u001b`)+`"]`), w,
+		Options{Speed: 1, Clock: clock.New(), Width: 100})
+	played, ok := strings.CutSuffix(out.String(), undo+"\r\n\x1b[J")
+	if !errors.Is(err, context.Canceled) || !ok || n != 4 {
+		t.Fatalf("stopped = %v after %d writes, ending %q", err, n, out.String()[max(0, out.Len()-80):])
+	}
+	want := strings.Repeat("\x1b[31m日\x1b[100b", 10000)
+	if len(played) < 2*maxPiece || len(played) > 4*maxPiece || !strings.HasPrefix(want, played) || !harmless.MatchString(played) {
+		t.Errorf("wrote %d bytes: %q", len(played), played)
+	}
+}
+
+// TestTerminalASCII: a terminal that doesn't read UTF-8 gets no byte it
+// could take for a control character.
+func TestTerminalASCII(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	// U+071B ends in 0x9b, which is CSI there.
+	if err := Terminal(t.Context(), cast(`[0, "o", "a\u071b6n e\u0301\u200d\u00e9\ue0b0\ud83d\udc69\r\n"]`), &out,
+		Options{Speed: 1, Clock: clock.New(), ASCII: true}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "a?6n e???\r\n" + undo + "\x1b[J"; out.String() != want {
+		t.Errorf("wrote %q, want %q", out.String(), want)
+	}
+}
+
+func TestSize(t *testing.T) {
+	t.Parallel()
+	w, h, err := Size(t.Context(), cast(`[0, "r", "200x10"]
+[1, "o", "999x999"]
+[2, "r", "100x50"]
+[3, "r", "nonsense"]
+[4, "r", "300x"]`))
+	if w != 200 || h != 50 || err != nil {
+		t.Errorf("Size = %d, %d, %v", w, h, err)
+	}
+	if w, h, err := Size(t.Context(), castfile.NewReader(strings.NewReader(""))); w != 0 || h != 0 || err != nil {
+		t.Errorf("Size of nothing = %d, %d, %v", w, h, err)
+	}
+	broken := errors.New("broken")
+	if _, _, err := Size(t.Context(), castfile.NewReader(iotest.ErrReader(broken))); !errors.Is(err, broken) {
+		t.Errorf("Size of a broken file = %v", err)
+	}
+}
+
+// TestQuiet: typed keys aren't shown while the terminal is quiet, signal
+// keys are kept, and what was typed is gone afterwards.
+func TestQuiet(t *testing.T) {
+	t.Parallel()
+	Quiet(-1)()
+	ptm, pts, err := directsession.OpenPTY()
+	if err != nil {
+		t.Skip("no pty:", err)
+	}
+	defer func() { _ = ptm.Close(); _ = pts.Close() }()
+	fd := int(pts.Fd())
+	before, err := unix.IoctlGetTermios(fd, getSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := Quiet(fd)
+	during, err := unix.IoctlGetTermios(fd, getSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if during.Lflag&(unix.ECHO|unix.ICANON) != 0 || during.Lflag&unix.ISIG == 0 || during.Oflag != before.Oflag {
+		t.Errorf("quiet = %+v, was %+v", during, before)
+	}
+	if _, err := ptm.WriteString("typed\n"); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	after, err := unix.IoctlGetTermios(fd, getSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Lflag != before.Lflag {
+		t.Errorf("restored %x, want %x", after.Lflag, before.Lflag)
+	}
+	// Only what is typed from now on is read.
+	if _, err := ptm.WriteString("next\n"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	if n, err := pts.Read(buf); err != nil || string(buf[:n]) != "next\n" {
+		t.Errorf("read %q, %v", buf[:n], err)
+	}
+}
 
 func TestPlayErrors(t *testing.T) {
 	t.Parallel()
