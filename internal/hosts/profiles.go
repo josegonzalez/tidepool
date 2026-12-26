@@ -170,6 +170,8 @@ type Service struct {
 	onAccess []func(hostID string)
 	// onRequest are the OnRequest functions.
 	onRequest []func(id string)
+	// onBreakGlass are the OnBreakGlass functions.
+	onBreakGlass []func(grantID string)
 }
 
 // New returns a Service.

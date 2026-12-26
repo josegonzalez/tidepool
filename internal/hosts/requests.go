@@ -74,12 +74,16 @@ var (
 	ErrRequestChanged = errors.New("hosts: none of the hosts can be approved any more")
 )
 
-// TooOftenError means the user made MaxRequestsAnHour in the last hour,
-// and may make another after Wait.
-type TooOftenError struct{ Wait time.Duration }
+// TooOftenError means the user did What, such as "asked for access", Most
+// times in the last hour, and may again after Wait.
+type TooOftenError struct {
+	What string
+	Most int
+	Wait time.Duration
+}
 
 func (e *TooOftenError) Error() string {
-	return "hosts: too many access requests in the last hour"
+	return fmt.Sprintf("hosts: the user %s %d times in the last hour", e.What, e.Most)
 }
 
 // NewRequest is an access request to make: for the login on the host
@@ -210,8 +214,8 @@ func (s *Service) whole(ctx context.Context, c Caller) (Caller, error) {
 }
 
 // lapsed is why the user can't have the login on the host any more, "" when
-// they can.
-func lapsed(c Caller, h hostRead, r Request) string {
+// they can, by a grant from the source.
+func lapsed(c Caller, h hostRead, r Request, source string) string {
 	p := h.profile
 	switch {
 	case h.State != StateActive:
@@ -223,7 +227,7 @@ func lapsed(c Caller, h hostRead, r Request) string {
 	case c.UserID == "":
 		return "the user is gone or disabled"
 	}
-	may, sudo := c.mayRequest(h.Host, p.Settings, r.Login)
+	may, sudo := c.mayHave(source, h.Host, p.Settings, r.Login)
 	if !may || r.Sudo && !sudo {
 		return "the user may not ask for it"
 	}
@@ -231,7 +235,7 @@ func lapsed(c Caller, h hostRead, r Request) string {
 		return "the host's profile allows no sudo"
 	}
 	now := time.Unix(0, 0)
-	a := accessOf(c, h.Host, p, h.made, []Grant{{ID: "x", Login: r.Login, Sudo: r.Sudo, Source: SourceJIT, StartsAt: now, ExpiresAt: now.Add(time.Hour)}}, now)
+	a := accessOf(c, h.Host, p, h.made, []Grant{{ID: "x", Login: r.Login, Sudo: r.Sudo, Source: source, StartsAt: now, ExpiresAt: now.Add(time.Hour)}}, now)
 	login := r.Login
 	if login == permissions.Self {
 		login = c.Login
@@ -297,7 +301,7 @@ func (s *Service) RequestAccess(ctx context.Context, by Caller, n NewRequest) (R
 		selector = string(b)
 	}
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
-		hs, err := s.requestable(ctx, tx, c, n, r)
+		hs, err := s.requestable(ctx, tx, c, n, r, SourceJIT)
 		if err != nil {
 			return err
 		}
@@ -326,10 +330,11 @@ func (s *Service) RequestAccess(ctx context.Context, by Caller, n NewRequest) (R
 	return s.AccessRequest(ctx, by, r.ID)
 }
 
-// requestable are the hosts of a new request: the one it names, or those
-// that match its labels and where the caller may ask for the login. A
-// host the caller can't see answers as one there isn't.
-func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRequest, r Request) ([]Host, error) {
+// requestable are the hosts of a new request, or of a grant from the
+// source: the one it names, or those that match its labels and where the
+// caller may have the login. A host the caller can't see answers as one
+// there isn't.
+func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRequest, r Request, source string) ([]Host, error) {
 	q := hostQuery + ` WHERE h.deregistered_at IS NULL AND (? = '' OR h.id = ? OR lower(h.name) = lower(?)) ORDER BY h.name`
 	rows, err := tx.QueryContext(ctx, q, n.Host, n.Host, n.Host)
 	if err != nil {
@@ -367,7 +372,7 @@ func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRe
 		if err != nil {
 			return nil, err
 		}
-		if lapsed(c, hostRead{h, p, made}, r) != "" {
+		if lapsed(c, hostRead{h, p, made}, r, source) != "" {
 			continue
 		}
 		if most := p.Settings.JITMaxDuration.Std(); r.Duration > most {
@@ -376,10 +381,12 @@ func (s *Service) requestable(ctx context.Context, tx *sql.Tx, c Caller, n NewRe
 		out = append(out, h)
 	}
 	switch {
+	case len(out) == 0 && source == SourceBreakglass:
+		return nil, ErrCantBreakGlass
 	case len(out) == 0:
 		return nil, ErrCantRequest
 	case len(out) > MaxRequestHosts:
-		return nil, invalid(fmt.Sprintf("labels: match %d hosts, and a request is for at most %d", len(out), MaxRequestHosts))
+		return nil, invalid(fmt.Sprintf("labels: match %d hosts, and at most %d can be asked for at once", len(out), MaxRequestHosts))
 	}
 	return out, nil
 }
@@ -392,7 +399,7 @@ func (s *Service) roomForRequest(ctx context.Context, tx *sql.Tx, r Request, ids
 		r.UserID, r.CreatedAt.Add(-time.Hour), MaxRequestsAnHour-1).Scan(&nth)
 	switch {
 	case err == nil:
-		return &TooOftenError{Wait: min(max(nth.Add(time.Hour).Sub(r.CreatedAt), time.Second), time.Hour)}
+		return tooOften("asked for access", MaxRequestsAnHour, nth, r.CreatedAt)
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -414,6 +421,12 @@ func (s *Service) roomForRequest(ctx context.Context, tx *sql.Tx, r Request, ids
 		}
 	}
 	return nil
+}
+
+// tooOften is the refusal at now of what the user did most times since
+// first.
+func tooOften(what string, most int, first, now time.Time) error {
+	return &TooOftenError{What: what, Most: most, Wait: min(max(first.Add(time.Hour).Sub(now), time.Second), time.Hour)}
 }
 
 func readRequests(ctx context.Context, q querier, where string, args ...any) ([]Request, error) {
@@ -518,7 +531,7 @@ func (s *Service) weigh(ctx context.Context, q querier, r *Request, rd reads) er
 		if err != nil {
 			return err
 		}
-		rh := RequestHost{Host: h.Host, Lapsed: lapsed(rd.users[r.UserID], h, *r), Needs: max(h.profile.Settings.ApprovalsRequired, 1)}
+		rh := RequestHost{Host: h.Host, Lapsed: lapsed(rd.users[r.UserID], h, *r, SourceJIT), Needs: max(h.profile.Settings.ApprovalsRequired, 1)}
 		for i, d := range r.Decisions {
 			by := rd.users[d.UserID]
 			asAdmin, was := d.on[id]

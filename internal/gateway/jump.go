@@ -208,7 +208,7 @@ func (s *Server) startJump(ctx context.Context, outer *session, nc ssh.NewChanne
 	}()
 	// A connection the gateway closed meanwhile closes the channel.
 	raw.set(ch)
-	done := outer.c.use()
+	done := outer.c.forwarding()
 	go func() {
 		defer s.wg.Done()
 		defer done()

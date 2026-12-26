@@ -16,6 +16,8 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hostkeys/hostkeysapi"
+	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/hosts/hostsapi"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/server"
@@ -33,18 +35,22 @@ type Options struct {
 	// HostKeys lists the SSH host keys that wait for a decision
 	// (§7.11.7). Required.
 	HostKeys *hostkeys.Service
+	// Hosts lists the break-glass grants that wait for a review
+	// (§7.35.7). Required.
+	Hosts *hosts.Service
 }
 
 type api struct {
-	svc  *reconcile.Service
-	keys *hostkeys.Service
+	svc   *reconcile.Service
+	keys  *hostkeys.Service
+	hosts *hosts.Service
 }
 
 // Mount returns the function that adds the routes to a router, for
 // server.Options.Mount. The routes rely on auth.Service.Middleware for
 // sign-in.
 func Mount(o Options) func(chi.Router) {
-	a := &api{svc: o.Service, keys: o.HostKeys}
+	a := &api{svc: o.Service, keys: o.HostKeys, hosts: o.Hosts}
 	return func(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAdmin)
@@ -146,6 +152,12 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	for _, w := range waiting {
 		out.HostKeys = append(out.HostKeys, hostkeysapi.WaitingJSON(w)...)
 	}
+	reviews, reviewsTotal, err := a.hosts.Reviews(r.Context(), true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out.BreakglassReviews, out.BreakglassReviewsTotal = hostsapi.ReviewsJSON(reviews), reviewsTotal
 	stuck, err := a.svc.StuckJobs(r.Context())
 	if err != nil {
 		writeErr(w, err)

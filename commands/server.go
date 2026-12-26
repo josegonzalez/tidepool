@@ -740,7 +740,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			secretstoresapi.Mount(secretstoresapi.Options{Service: secretSvc, Logger: logger})(r)
 			quotasapi.Mount(quotasapi.Options{Service: quotaSvc})(r)
 			recordingapi.Mount(recordingapi.Options{Service: sessions, Index: searchIndex, Permissions: authSvc.Permissions})(r)
-			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys})(r)
+			reconcileapi.Mount(reconcileapi.Options{Service: reconciler, HostKeys: hostKeys, Hosts: hostSvc})(r)
 			hostkeysapi.Mount(hostkeysapi.Options{Service: hostKeys, VMs: vmSvc})(r)
 			gatewayapi.Mount(gatewayapi.Options{Config: mgr.Current, Port: func() int { return listenPort(sshLn) }})(r)
 			auditapi.Mount(auditOpts)(r)

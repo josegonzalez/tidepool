@@ -287,7 +287,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	t.Cleanup(feedHub.Close)
 	sessions, err := recording.New(recording.Options{Store: st, Recorder: rec,
 		Feed: activity.New(activity.Options{Store: st, Hub: feedHub, Logger: log}),
-		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+		Lookup: func(context.Context, gateway.TapInfo) (recording.TargetInfo, error) {
 			return recording.TargetInfo{OwnerID: u.ID, Policy: recording.PolicyOutput}, nil
 		},
 		DataDir: func() string { return dir }, Logger: log})

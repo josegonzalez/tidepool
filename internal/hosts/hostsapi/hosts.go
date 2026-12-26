@@ -43,6 +43,11 @@ func (a *api) mountHosts(r chi.Router) {
 	r.Post("/api/access-requests/{id}/cancel", a.cancel)
 	r.Get("/api/access-grants", a.listGrants)
 	r.Delete("/api/access-grants/{id}", a.revokeGrant)
+	r.Get("/api/breakglass", a.listGlass)
+	r.With(refuseOthersToken).Post("/api/breakglass", a.breakGlass)
+	r.With(auth.RequireAdmin).Get("/api/admin/breakglass-reviews", a.listReviews)
+	r.With(auth.RequireAdmin).Get("/api/admin/breakglass-reviews/{id}", a.getReview)
+	r.With(auth.RequireAdmin, refuseOthersToken).Post("/api/admin/breakglass-reviews/{id}", a.completeReview)
 }
 
 // refuseLimited refuses changes with a token limited to certain servers
@@ -169,7 +174,8 @@ func (a *api) hostsJSON(ctx context.Context, c hosts.Caller, hs ...hosts.Host) (
 			continue
 		}
 		out[i].Access = &gen.HostAccess{Logins: loginsJSON(ls[i].Logins), AnyLogin: ls[i].Any,
-			CanRequest: loginsJSON(ls[i].Requests), CanRequestAny: ls[i].AnyRequest}
+			CanRequest: loginsJSON(ls[i].Requests), CanRequestAny: ls[i].AnyRequest,
+			CanBreakGlass: ls[i].BreakGlass}
 	}
 	return out, nil
 }
@@ -420,6 +426,11 @@ var hostErrors = []struct {
 	{hosts.ErrSameRequest, http.StatusConflict, "same_request", "You have the same access request waiting already."},
 	{hosts.ErrRequestOver, http.StatusConflict, "request_over", "The access request was already decided or cancelled, or it expired."},
 	{hosts.ErrRequestChanged, http.StatusConflict, "request_changed", "You may approve for none of the hosts you named any more; read the request again."},
+	{hosts.ErrCantBreakGlass, http.StatusForbidden, "cant_break_glass", "You may not break glass for that login there: the host's profile has to allow it, and you need the break_glass permission and a login that you could request on a host you can see."},
+	{hosts.ErrHaveAccess, http.StatusConflict, "already_have_access", "You have that access already, without breaking glass; connect as usual."},
+	{hosts.ErrReviewDone, http.StatusConflict, "review_completed", "The review was completed already."},
+	{hosts.ErrGrantRuns, http.StatusConflict, "grant_runs", "The grant still runs; end it first, or review it once it is over."},
+	{hosts.ErrOwnReview, http.StatusForbidden, "own_review", "Another admin has to review this, since it was you who broke the glass."},
 	{hosts.ErrGrantOver, http.StatusConflict, "grant_over", "The grant has already ended."},
 	{hosts.ErrNamesApplied, http.StatusConflict, "names_applied", "The host's agent has its sshd take only certificates that name the host already. " +
 		"With `host` it would refuse every login if the agent ever has to take that setting out."},

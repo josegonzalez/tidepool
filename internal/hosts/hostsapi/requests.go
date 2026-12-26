@@ -14,12 +14,12 @@ import (
 )
 
 // refuseOthersToken refuses an API token that someone else made for the
-// user: an admin who made one could otherwise ask, or approve, in the
-// user's name (§7.35.6).
+// user: an admin who made one could otherwise ask, approve, break glass or
+// review in the user's name (§7.35.6, §7.35.7).
 func refuseOthersToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if auth.FromContext(r.Context()).ByOthersToken() {
-			server.WriteError(w, http.StatusForbidden, "forbidden", "An API token that someone else made for you can't request access or decide on it; use one you made yourself.")
+			server.WriteError(w, http.StatusForbidden, "forbidden", "An API token that someone else made for you can't request access, decide on it, break glass or review it; use one you made yourself.")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -86,10 +86,12 @@ func (a *api) answerRequest(w http.ResponseWriter, r *http.Request, status int, 
 	})
 }
 
-func (a *api) request(w http.ResponseWriter, r *http.Request) {
+// newRequest reads what the body asks for, answering one that can't be
+// read.
+func newRequest(w http.ResponseWriter, r *http.Request) (hosts.NewRequest, bool) {
 	var body gen.AccessRequestCreate
 	if !server.DecodeJSON(w, r, MaxBody, &body) {
-		return
+		return hosts.NewRequest{}, false
 	}
 	// Capped far above any profile's maximum, so that it can't overflow.
 	secs := min(max(body.DurationSeconds, 0), 1<<32)
@@ -102,6 +104,14 @@ func (a *api) request(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Sudo != nil {
 		n.Sudo = *body.Sudo
+	}
+	return n, true
+}
+
+func (a *api) request(w http.ResponseWriter, r *http.Request) {
+	n, ok := newRequest(w, r)
+	if !ok {
+		return
 	}
 	a.answerRequest(w, r, http.StatusCreated, func(c hosts.Caller) (hosts.Request, error) {
 		return a.svc.RequestAccess(r.Context(), c, n)

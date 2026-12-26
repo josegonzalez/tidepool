@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -55,8 +56,11 @@ type tap struct {
 	// retention when the session started (§7.16).
 	retention Retention
 	cast      *Cast
-	input     bool
-	failed    bool
+	// input is set when the user's input is recorded, and allInput when
+	// it is without a terminal too (TargetInfo.AllInput).
+	input    bool
+	allInput bool
+	failed   bool
 	// diskFull is set once the disk reserve ended the session (disk.go).
 	diskFull bool
 	exit     *int
@@ -65,14 +69,15 @@ type tap struct {
 	bytesOut int64
 
 	// A file transfer whose template records sessions is checked to
-	// speak its protocol (sniff), with the output it sent held until it
-	// is decided; one that doesn't is recorded under policy, from the
+	// speak its protocol (sniff), with the output it sent, and with
+	// allInput the input, held until it is decided; one that doesn't is recorded under policy, from the
 	// start (§7.11.4).
 	sniff  *sniffer
 	policy string
 	// targetPolicy is the policy of the session's target when it started.
 	targetPolicy string
-	held         []heldOutput
+	held         []heldData
+	heldInput    int
 	timer        clock.Timer
 
 	// files reads an scp or sftp session's files from its stdout and
@@ -80,7 +85,7 @@ type tap struct {
 	files fileParser
 	lost  bool
 	// fromStart is set when a transfer is recorded from its start, with
-	// the output it held.
+	// what it held.
 	fromStart bool
 	// early is the user's input that came before the session started:
 	// a client sends its first bytes without waiting for its request's
@@ -89,6 +94,16 @@ type tap struct {
 	// earlyLost is set when there was more than maxEarly of it.
 	early     []byte
 	earlyLost bool
+	// env are the environment variables the user set before the session
+	// started, at most maxEnv of them in maxEnvBytes, and envLost why one
+	// isn't among them. preface is what a recording with allInput has
+	// before its input (writePreface).
+	env      []envReq
+	envBytes int
+	envLost  error
+	preface  []string
+	// text is the input's, with allInput (writeInput).
+	text inputText
 
 	// token resumes a direct session after its agent restarts, and
 	// resume is what was last saved for that (resume.go).
@@ -99,13 +114,27 @@ type tap struct {
 	suspended bool
 }
 
+// maxEnv and maxEnvBytes are the most environment variables, and bytes of
+// their names and values, that a session with allInput may set: one that
+// sets more is refused, as they are all recorded.
+const (
+	maxEnv      = 100
+	maxEnvBytes = 32 << 10
+)
+
 // maxEarly is the most input before a session starts that is kept for
 // its transfer checks.
 const maxEarly = 64 << 10
 
-// heldOutput is output a file transfer sent before its sniffer decided.
-type heldOutput struct {
+// maxHeldInput is the most input of a file transfer that is held for its
+// sniffer: one that sends more while it is undecided is recorded.
+const maxHeldInput = 1 << 20
+
+// heldData is what a file transfer sent, as an event with the code,
+// before its sniffer decided.
+type heldData struct {
 	at   time.Time
+	code string
 	data []byte
 }
 
@@ -121,6 +150,7 @@ type (
 		Columns, Rows uint32
 		Width, Height uint32
 	}
+	envReq  struct{ Name, Value string }
 	execReq struct {
 		Command string
 	}
@@ -173,6 +203,8 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 			t.pty, t.term = true, cut(m.Term, 64)
 			t.width, t.height = size(m.Columns, defaultWidth), size(m.Rows, defaultHeight)
 		}
+	case "env":
+		return t.setEnv(payload)
 	case "window-change":
 		var m windowChange
 		if ssh.Unmarshal(payload, &m) == nil {
@@ -214,11 +246,64 @@ func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 	return nil
 }
 
+// setEnv notes an environment variable that the user sets, and records one
+// that comes once the session started. t.mu is held.
+func (t *tap) setEnv(payload []byte) error {
+	var m envReq
+	err := ssh.Unmarshal(payload, &m)
+	if t.started {
+		if t.cast == nil || !t.allInput {
+			return nil
+		}
+		if err != nil {
+			return refuseEnv
+		}
+		return t.check(t.cast.Event(EventInput, []byte(m.line())))
+	}
+	n := len(m.Name) + len(m.Value)
+	switch {
+	case err != nil:
+		t.envLost = fmt.Errorf("an environment variable that can't be read: %w", err)
+	case len(t.env) == maxEnv || t.envBytes+n > maxEnvBytes:
+		t.envLost = fmt.Errorf("more than %d environment variables or %d bytes of them", maxEnv, maxEnvBytes)
+	default:
+		t.env, t.envBytes = append(t.env, m), t.envBytes+n
+	}
+	return nil
+}
+
+// line is the variable as a recording's input has it. Its value is
+// quoted, so it stays on one line and can't pass for more than it is.
+func (e envReq) line() string { return fmt.Sprintf("env %q=%q\n", e.Name, e.Value) }
+
+// writeInput records input that came at at. t.mu is held.
+func (t *tap) writeInput(at time.Time, p []byte) error {
+	if t.allInput {
+		p = t.text.add(p)
+	}
+	return t.check(t.cast.eventAt(at, EventInput, p))
+}
+
+// writePreface writes to c, as input at the session's start, what a
+// session with allInput was given beside its input. t.mu is held.
+func (t *tap) writePreface(c *Cast) error {
+	for _, l := range t.preface {
+		if err := t.check(c.eventAt(t.sess.StartedAt, EventInput, []byte(l))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Policy is the recording policy of the session's target when the session
-// started, for gateway.PolicyTap.
+// started, for gateway.PolicyTap, and gateway.PolicyEverything for one
+// with allInput.
 func (t *tap) Policy() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.allInput {
+		return gateway.PolicyEverything
+	}
 	return t.targetPolicy
 }
 
@@ -272,7 +357,7 @@ func (t *tap) output(p []byte, stderr bool) error {
 	// transfer speaks its protocol.
 	held := t.sniff != nil
 	if held {
-		t.held = append(t.held, heldOutput{at: t.s.clk.Now(), data: bytes.Clone(p)})
+		t.held = append(t.held, heldData{at: t.s.clk.Now(), code: EventOutput, data: bytes.Clone(p)})
 		v := undecided
 		if stderr {
 			t.sniff.stderr = true
@@ -310,21 +395,35 @@ func (t *tap) Input(p []byte) error {
 		}
 		return nil
 	}
+	return t.sent(p)
+}
+
+// sent acts on input of the session, which has started. t.mu is held.
+func (t *tap) sent(p []byte) error {
 	if t.files != nil {
 		t.files.input(p)
 	}
-	if t.sniff != nil {
-		if err := t.sniffed(t.sniff.input(p)); err != nil {
+	held := t.sniff != nil
+	if held {
+		if t.allInput {
+			t.held = append(t.held, heldData{at: t.s.clk.Now(), code: EventInput, data: bytes.Clone(p)})
+			t.heldInput += len(p)
+		}
+		v := t.sniff.input(p)
+		if v == undecided && t.heldInput > maxHeldInput {
+			v = doesnt
+		}
+		if err := t.sniffed(v); err != nil {
 			return err
 		}
 	}
 	if err := t.parsed(); err != nil {
 		return err
 	}
-	if t.cast == nil || !t.input {
+	if t.cast == nil || !t.input || held && t.fromStart {
 		return nil
 	}
-	return t.check(t.cast.Event(EventInput, p))
+	return t.writeInput(t.s.clk.Now(), p)
 }
 
 // diskCheck ends a recorded session once the disk is almost full
@@ -367,7 +466,7 @@ func (t *tap) start(kind, command string) error {
 	}
 	s, ctx := t.s, t.ctx
 	target := t.info.Target
-	ti, err := s.sink.lookup(ctx, target)
+	ti, err := s.sink.lookup(ctx, t.info)
 	if err != nil {
 		s.log.Error("recording: looking up a session's target", slog.String("target", target.Agent.String()),
 			slog.String("error", err.Error()))
@@ -378,6 +477,16 @@ func (t *tap) start(kind, command string) error {
 	}
 	now := s.clk.Now()
 	t.owner, t.retention = ti.OwnerID, ti.Retention
+	t.allInput = ti.AllInput && ti.Policy == PolicyOutputInput
+	if t.allInput && t.earlyLost {
+		s.log.Error("recording: refusing a session that sent too much before it started to record it all", slog.String("user", t.info.User.Username),
+			slog.String("target", target.Agent.String()))
+		return refuseRecording
+	}
+	if t.allInput && t.envLost != nil {
+		s.sink.refused(ctx, t.info, kind, t.envLost)
+		return refuseEnv
+	}
 	t.sess = Session{ID: newID(), TargetKind: target.Agent.Kind, TargetID: target.Agent.ID, TargetName: target.Name,
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
 		Path: s.sink.path(), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
@@ -404,7 +513,7 @@ func (t *tap) start(kind, command string) error {
 			s.sink.refused(ctx, t.info, kind, err)
 			return refuseRecording
 		}
-		t.input = policy == PolicyOutputInput && t.pty
+		t.input = policy == PolicyOutputInput && (t.pty || t.allInput)
 		t.sess.Recording = rec
 	}
 	err = s.sink.started(ctx, t, rec)
@@ -423,14 +532,37 @@ func (t *tap) start(kind, command string) error {
 	if t.sniff != nil {
 		t.timer = s.clk.AfterFunc(sniffTimeout, t.sniffExpired)
 	}
+	if t.allInput {
+		for _, e := range t.env {
+			t.preface = append(t.preface, e.line())
+		}
+		if len(command) > len(t.sess.Command) || !utf8.ValidString(command) {
+			// What the session's command lacks is as good a place to hide
+			// as the input.
+			t.preface = append(t.preface, string(keepBytes([]byte(command)))+"\n")
+		}
+	}
+	t.env = nil
+	if t.cast != nil {
+		if err := t.writePreface(t.cast); err != nil {
+			return err
+		}
+	}
 	return t.replayEarly()
 }
 
 // replayEarly gives the input that came before the session started to
-// its sniffer and file parser. t.mu is held.
+// its sniffer and file parser, and to its recording with allInput. t.mu is
+// held.
 func (t *tap) replayEarly() error {
 	early := t.early
 	t.early = nil
+	if t.allInput {
+		if len(early) == 0 {
+			return nil
+		}
+		return t.sent(early)
+	}
 	if t.files != nil {
 		if t.earlyLost {
 			t.files.stop()
@@ -473,11 +605,11 @@ func (t *tap) stopSniffing() {
 		t.timer.Stop()
 		t.timer = nil
 	}
-	t.sniff, t.held = nil, nil
+	t.sniff, t.held, t.heldInput = nil, nil, 0
 }
 
 // record records a file transfer that didn't speak its protocol, under
-// its template's policy and from its start, with the output it held.
+// its template's policy and from its start, with what it held.
 // When the recording can't be made, the session ends. t.mu is held.
 func (t *tap) record() error {
 	proto, held := t.sniff.proto, t.held
@@ -497,10 +629,10 @@ func (t *tap) recordFromHere() error {
 }
 
 // recordLate starts the recording of a file transfer that turned out not
-// to speak its protocol (proto), as of the session's start, with the
-// output it held and a marker saying why, and logs logMsg. When the
+// to speak its protocol (proto), as of the session's start, with what it
+// held and a marker saying why, and logs logMsg. When the
 // recording can't be made, the session ends. t.mu is held.
-func (t *tap) recordLate(proto string, held []heldOutput, marker, logMsg string) error {
+func (t *tap) recordLate(proto string, held []heldData, marker, logMsg string) error {
 	s, ctx := t.s, t.ctx
 	start := t.sess.StartedAt
 	rec := &Recording{ID: newID(), SessionID: t.sess.ID, Policy: t.policy, State: StateRecording}
@@ -520,8 +652,16 @@ func (t *tap) recordLate(proto string, held []heldOutput, marker, logMsg string)
 	s.log.Warn(logMsg, slog.String("session", t.sess.ID), slog.String("protocol", proto), slog.String("user", t.sess.Username),
 		slog.String("target", t.sess.TargetName))
 	t.cast, t.sess.Recording = c, rec
+	t.input = t.allInput
+	if err := t.writePreface(c); err != nil {
+		return err
+	}
 	for _, h := range held {
-		if err := t.check(c.eventAt(h.at, EventOutput, h.data)); err != nil {
+		write := func() error { return t.check(c.eventAt(h.at, h.code, h.data)) }
+		if h.code == EventInput {
+			write = func() error { return t.writeInput(h.at, h.data) }
+		}
+		if err := write(); err != nil {
 			return err
 		}
 	}
@@ -581,7 +721,7 @@ func (t *tap) Close(reason string) {
 	}
 	t.ended = true
 	if t.sniff != nil {
-		if t.sniff.quiet() {
+		if t.sniff.quiet() && t.heldInput == 0 {
 			t.stopSniffing()
 		} else {
 			_ = t.record()
@@ -624,6 +764,9 @@ func (t *tap) Close(reason string) {
 	state := ""
 	if t.cast != nil {
 		if !t.failed {
+			if rest := t.text.rest(); len(rest) > 0 {
+				_ = t.cast.eventAt(now, EventInput, rest)
+			}
 			_ = t.cast.Marker(label)
 		}
 		out, err := t.cast.Close()

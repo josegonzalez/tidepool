@@ -616,6 +616,63 @@ func (e BootstrapStep) Valid() bool {
 	}
 }
 
+// Defines values for BreakGlassAdminLostHow.
+const (
+	Demoted  BreakGlassAdminLostHow = "demoted"
+	Disabled BreakGlassAdminLostHow = "disabled"
+	Unlinked BreakGlassAdminLostHow = "unlinked"
+)
+
+// Valid indicates whether the value is a known member of the BreakGlassAdminLostHow enum.
+func (e BreakGlassAdminLostHow) Valid() bool {
+	switch e {
+	case Demoted:
+		return true
+	case Disabled:
+		return true
+	case Unlinked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BreakGlassOutcome.
+const (
+	BreakGlassOutcomeJustified    BreakGlassOutcome = "justified"
+	BreakGlassOutcomeNotJustified BreakGlassOutcome = "not_justified"
+)
+
+// Valid indicates whether the value is a known member of the BreakGlassOutcome enum.
+func (e BreakGlassOutcome) Valid() bool {
+	switch e {
+	case BreakGlassOutcomeJustified:
+		return true
+	case BreakGlassOutcomeNotJustified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BreakGlassReviewCompleteOutcome.
+const (
+	BreakGlassReviewCompleteOutcomeJustified    BreakGlassReviewCompleteOutcome = "justified"
+	BreakGlassReviewCompleteOutcomeNotJustified BreakGlassReviewCompleteOutcome = "not_justified"
+)
+
+// Valid indicates whether the value is a known member of the BreakGlassReviewCompleteOutcome enum.
+func (e BreakGlassReviewCompleteOutcome) Valid() bool {
+	switch e {
+	case BreakGlassReviewCompleteOutcomeJustified:
+		return true
+	case BreakGlassReviewCompleteOutcomeNotJustified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CLILoginPendingStatus.
 const (
 	CLILoginPendingStatusPending CLILoginPendingStatus = "pending"
@@ -3301,6 +3358,24 @@ func (e AgentDownloadParamsArch) Valid() bool {
 	}
 }
 
+// Defines values for ListBreakGlassReviewsParamsState.
+const (
+	Completed ListBreakGlassReviewsParamsState = "completed"
+	Open      ListBreakGlassReviewsParamsState = "open"
+)
+
+// Valid indicates whether the value is a known member of the ListBreakGlassReviewsParamsState enum.
+func (e ListBreakGlassReviewsParamsState) Valid() bool {
+	switch e {
+	case Completed:
+		return true
+	case Open:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActivateKeyParamsName.
 const (
 	ActivateKeyParamsNameOidc  ActivateKeyParamsName = "oidc"
@@ -4545,6 +4620,168 @@ type BootstrapStatus string
 // BootstrapStep A bootstrap step (PRD §7.4.1), in the order the agent runs them. `network_mount` mounts a network home (PRD §7.9.6), `sync_restore` restores a sync home (PRD §7.9.5), and `secrets` fetches the server's secrets (PRD §7.19) and `home_seed` seeds a new home (PRD §7.9.2.1). `dotfiles` runs the owner's dotfiles in a new home, `repo` clones the repository the server was created with, and `devcontainer` builds and starts its devcontainer (PRD §7.20).
 type BootstrapStep string
 
+// BreakGlassAdminLost A user who was made no admin any more, and by whom.
+type BreakGlassAdminLost struct {
+	At     time.Time `json:"at"`
+	ById   *string   `json:"by_id,omitempty"`
+	ByName string    `json:"by_name"`
+
+	// How Whether they were disabled, given another role, or unlinked from the proxy identity that made them an admin.
+	How      BreakGlassAdminLostHow `json:"how"`
+	UserId   string                 `json:"user_id"`
+	Username string                 `json:"username"`
+}
+
+// BreakGlassAdminLostHow Whether they were disabled, given another role, or unlinked from the proxy identity that made them an admin.
+type BreakGlassAdminLostHow string
+
+// BreakGlassHost defines model for BreakGlassHost.
+type BreakGlassHost struct {
+	Id   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// BreakGlassOutcome What the review of a break-glass grant found; absent while it is open.
+type BreakGlassOutcome string
+
+// BreakGlassReview The review of a break-glass grant, for admins (PRD §7.35.7).
+type BreakGlassReview struct {
+	// AdminsLost The other users who were made no admin any more in the 30 days before the grant and since, until the review was completed. Only when a single review is read.
+	AdminsLost *[]BreakGlassAdminLost `json:"admins_lost,omitempty"`
+
+	// CompletedAt When an admin completed the review; absent while it is open.
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+
+	// EndedAt When it was over, earlier than `expires_at` when it was ended early; absent while it runs.
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
+
+	// Hosts The hosts it is for, by name.
+	Hosts []BreakGlassHost `json:"hosts"`
+
+	// Id The grant's id.
+	Id string `json:"id"`
+
+	// Labels Host labels to match; `*` matches any value of the key, and no labels
+	// match every host. `os`, `arch` and `hostname` are what the machine says
+	// about itself: a compromised or malicious host can report anything, so
+	// don't grant access on them alone.
+	Labels *Labels `json:"labels,omitempty"`
+
+	// Login An account the hosts have, or `@self` for the user's own.
+	Login string `json:"login"`
+
+	// Notes The reviewer's.
+	Notes *string `json:"notes,omitempty"`
+
+	// OpenSessions How many of them still run, as they can with the profile's `grant_expiry` `continue`. Only when a single review is read.
+	OpenSessions *int `json:"open_sessions,omitempty"`
+
+	// Outcome What the review of a break-glass grant found; absent while it is open.
+	Outcome *BreakGlassOutcome `json:"outcome,omitempty"`
+
+	// OwnReview Set when the user completed the review of their own grant, as the only enabled admin.
+	OwnReview    *bool   `json:"own_review,omitempty"`
+	Reason       string  `json:"reason"`
+	ReviewerId   *string `json:"reviewer_id,omitempty"`
+	ReviewerName *string `json:"reviewer_name,omitempty"`
+
+	// SessionCount How many sessions the user had on the hosts while the grant ran, also those that didn't depend on it, as sudo reaches those that were open before. Only when a single review is read.
+	SessionCount *int `json:"session_count,omitempty"`
+
+	// Sessions The first 100 of them, when a single review is read.
+	Sessions *[]BreakGlassSession `json:"sessions,omitempty"`
+	StartsAt time.Time            `json:"starts_at"`
+	Sudo     bool                 `json:"sudo"`
+
+	// TokenName The API token the glass was broken with; absent for a browser session.
+	TokenName *string `json:"token_name,omitempty"`
+	UserId    string  `json:"user_id"`
+	Username  string  `json:"username"`
+}
+
+// BreakGlassReviewComplete defines model for BreakGlassReviewComplete.
+type BreakGlassReviewComplete struct {
+	// Notes For the other admins and the audit log, at most 2000 characters; needed with `not_justified`.
+	Notes   *string                         `json:"notes,omitempty"`
+	Outcome BreakGlassReviewCompleteOutcome `json:"outcome"`
+}
+
+// BreakGlassReviewCompleteOutcome defines model for BreakGlassReviewComplete.Outcome.
+type BreakGlassReviewCompleteOutcome string
+
+// BreakGlassReviewList defines model for BreakGlassReviewList.
+type BreakGlassReviewList struct {
+	Items []BreakGlassReview `json:"items"`
+
+	// Total How many there are; more than items holds when the list is cut at 200.
+	Total int `json:"total"`
+}
+
+// BreakGlassSession defines model for BreakGlassSession.
+type BreakGlassSession struct {
+	// BytesIn What the user sent, once the session ended.
+	BytesIn *int64 `json:"bytes_in,omitempty"`
+
+	// BytesOut What the host sent, once the session ended.
+	BytesOut *int64  `json:"bytes_out,omitempty"`
+	Command  *string `json:"command,omitempty"`
+
+	// CommandBytes The command line's length when `command` holds only its first 4KiB. The recording of a session that depends on break-glass has it whole. Absent otherwise.
+	CommandBytes *int64     `json:"command_bytes,omitempty"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
+	HostId       string     `json:"host_id"`
+	Id           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	Login        string     `json:"login"`
+
+	// RecordingId Absent for a session without a recording, such as a file transfer.
+	RecordingId *string   `json:"recording_id,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
+
+	// Transfer The protocol of a file transfer, `scp`, `sftp` or `rsync`, of which nothing else is recorded. Absent for any other session.
+	Transfer *string `json:"transfer,omitempty"`
+}
+
+// BreakGlassUse A break-glass grant as its user sees it (PRD §7.35.7).
+type BreakGlassUse struct {
+	// CompletedAt When an admin completed the review; absent while it is open.
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+
+	// EndedAt When it was over, earlier than `expires_at` when it was ended early; absent while it runs.
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
+
+	// HiddenHosts How many more there are.
+	HiddenHosts int `json:"hidden_hosts"`
+
+	// Hosts The hosts it is for that the user can see, by name.
+	Hosts []BreakGlassHost `json:"hosts"`
+
+	// Id The grant's id.
+	Id string `json:"id"`
+
+	// Labels Host labels to match; `*` matches any value of the key, and no labels
+	// match every host. `os`, `arch` and `hostname` are what the machine says
+	// about itself: a compromised or malicious host can report anything, so
+	// don't grant access on them alone.
+	Labels *Labels `json:"labels,omitempty"`
+
+	// Login An account the hosts have, or `@self` for the user's own.
+	Login string `json:"login"`
+
+	// Outcome What the review of a break-glass grant found; absent while it is open.
+	Outcome  *BreakGlassOutcome `json:"outcome,omitempty"`
+	Reason   string             `json:"reason"`
+	StartsAt time.Time          `json:"starts_at"`
+	Sudo     bool               `json:"sudo"`
+}
+
+// BreakGlassUseList defines model for BreakGlassUseList.
+type BreakGlassUseList struct {
+	Items []BreakGlassUse `json:"items"`
+}
+
 // CLILogin defines model for CLILogin.
 type CLILogin struct {
 	// CheckCode For a loopback request, a code the CLI shows and `/cli/{id}`
@@ -4981,6 +5218,9 @@ type HostState string
 type HostAccess struct {
 	// AnyLogin Whether they may use any account of the host, as an admin.
 	AnyLogin bool `json:"any_login"`
+
+	// CanBreakGlass Whether they may give themselves what they may ask for at once and without approval (PRD §7.35.7).
+	CanBreakGlass bool `json:"can_break_glass"`
 
 	// CanRequest Logins they may ask for and don't have without a grant, their own account as `@self`.
 	CanRequest []HostAccessLogin `json:"can_request"`
@@ -5835,7 +6075,14 @@ type NeedsAttentionKind string
 
 // NeedsAttentionList defines model for NeedsAttentionList.
 type NeedsAttentionList struct {
-	Checks []NeedsAttentionCheck `json:"checks"`
+	// BreakglassReviews The open reviews of break-glass grants (PRD §7.35.7), also of
+	// those that still run, the oldest first; at most 200, without
+	// their sessions.
+	BreakglassReviews []BreakGlassReview `json:"breakglass_reviews"`
+
+	// BreakglassReviewsTotal How many there are; more than breakglass_reviews holds when the list is cut at 200.
+	BreakglassReviewsTotal int                   `json:"breakglass_reviews_total"`
+	Checks                 []NeedsAttentionCheck `json:"checks"`
 
 	// DegradedProviders The names of the providers that are degraded (PRD §7.3.4), whose jobs wait for them to recover.
 	DegradedProviders []string `json:"degraded_providers"`
@@ -8963,6 +9210,15 @@ type ExportAuditEventsParams struct {
 	To *AuditToParam `form:"to,omitempty" json:"to,omitempty"`
 }
 
+// ListBreakGlassReviewsParams defines parameters for ListBreakGlassReviews.
+type ListBreakGlassReviewsParams struct {
+	// State Which ones, `open` unless given.
+	State *ListBreakGlassReviewsParamsState `form:"state,omitempty" json:"state,omitempty"`
+}
+
+// ListBreakGlassReviewsParamsState defines parameters for ListBreakGlassReviews.
+type ListBreakGlassReviewsParamsState string
+
 // ActivateKeyParamsName defines parameters for ActivateKey.
 type ActivateKeyParamsName string
 
@@ -9188,6 +9444,9 @@ type DenyAccessRequestJSONRequestBody = AccessDecision
 // PurgeAuditEventsJSONRequestBody defines body for PurgeAuditEvents for application/json ContentType.
 type PurgeAuditEventsJSONRequestBody = AuditPurgeRequest
 
+// CompleteBreakGlassReviewJSONRequestBody defines body for CompleteBreakGlassReview for application/json ContentType.
+type CompleteBreakGlassReviewJSONRequestBody = BreakGlassReviewComplete
+
 // CreateGroupJSONRequestBody defines body for CreateGroup for application/json ContentType.
 type CreateGroupJSONRequestBody = GroupCreate
 
@@ -9253,6 +9512,9 @@ type PutTemplateHomeFilesJSONRequestBody = TemplateHomeFilesUpdate
 
 // PublishTemplateJSONRequestBody defines body for PublishTemplate for application/json ContentType.
 type PublishTemplateJSONRequestBody = TemplatePublish
+
+// BreakGlassJSONRequestBody defines body for BreakGlass for application/json ContentType.
+type BreakGlassJSONRequestBody = AccessRequestCreate
 
 // StartCLILoginJSONRequestBody defines body for StartCLILogin for application/json ContentType.
 type StartCLILoginJSONRequestBody = CLILoginStart

@@ -66,7 +66,7 @@ func newAgentEnv(t *testing.T) *agentEnv {
 	}
 	dir := t.TempDir()
 	e.svc, err = recording.New(recording.Options{Store: e.Store, Recorder: e.Recorder, Feed: e.Feed,
-		Lookup: func(context.Context, gateway.Target) (recording.TargetInfo, error) {
+		Lookup: func(context.Context, gateway.TapInfo) (recording.TargetInfo, error) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			return recording.TargetInfo{Policy: e.policy}, nil

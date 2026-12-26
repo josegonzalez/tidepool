@@ -128,7 +128,8 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-func (e *env) lookup(_ context.Context, t gateway.Target) (TargetInfo, error) {
+func (e *env) lookup(_ context.Context, info gateway.TapInfo) (TargetInfo, error) {
+	t := info.Target
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.lookupFn != nil {

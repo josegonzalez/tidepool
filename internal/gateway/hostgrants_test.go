@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
@@ -250,6 +251,79 @@ func TestSudoReachesOpenConnections(t *testing.T) {
 			waitClosed(t, second)
 		})
 	}
+}
+
+// TestBreakGlassIsRecorded checks that whatever depends on a break-glass
+// grant is recorded in full: a login it gives, and the sessions of the
+// user's own account once it gives that sudo, also those open before. Under
+// the policy output_input those have to go too: the input of one without a
+// terminal isn't recorded.
+func TestBreakGlassIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"off", "output", "output_input"} {
+		t.Run(policy, func(t *testing.T) {
+			t.Parallel()
+			breakGlassUnder(t, policy)
+		})
+	}
+}
+
+func breakGlassUnder(t *testing.T, policy string) {
+	h := newAccountEnv(t, false)
+	h.publish(`{"login_mode": "both", "sudo": true, "breakglass": true, "recording": "` + policy + `"}`)
+	p := ownLogins(false, "@self", "deploy")
+	p.BreakGlass, p.PortForwarding = true, true
+	p.RequestAccess = []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"@self", "root"}, Sudo: true}}
+	h.allow(p)
+	h.accounts.Wait()
+	own, other := h.mustDial("ivy+db-1", h.key), h.mustDial("deploy+db-1", h.key)
+	tm := command(t, own, "hang")
+	_ = command(t, other, "hang")
+	h.noted(policy, policy)
+	glass := func(login string, sudo bool) {
+		t.Helper()
+		if _, err := h.svc.BreakGlass(h.ctx, hosts.Caller{UserID: h.ivy.ID}, hosts.NewRequest{Host: "db-1", Login: login, Sudo: sudo,
+			Duration: time.Hour, Reason: "the disk is full"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	glass("root", false)
+	root := h.mustDial("root+db-1", h.key)
+	_ = command(t, root, "hang")
+	h.noted(policy, policy, PolicyEverything)
+	// One with only a forward open can't go on either.
+	fwd := h.mustDial("ivy+db-1", h.key)
+	h.forwardOpen(fwd)
+	glass("@self", true)
+	waitClosed(t, fwd)
+	tm.expect(`more of the sessions on host "db-1" is recorded now, so this connection closed`)
+	waitClosed(t, own)
+	h.noted(policy, PolicyEverything)
+	again := h.mustDial("ivy+db-1", h.key)
+	_ = command(t, again, "hang")
+	h.noted(policy, PolicyEverything, PolicyEverything)
+	if !newWhoami(other) {
+		t.Error("a login that standing access gives was closed")
+	}
+	// Forwards from after it stay.
+	h.forwardOpen(again)
+	h.gw.HostChanged(h.host.ID)
+	for _, c := range h.gw.userConns(h.ivy.ID, "") {
+		h.gw.checkHost(h.ctx, c, h.ivy.ID)
+	}
+	if !newWhoami(again) {
+		t.Error("a forward opened since closed the connection")
+	}
+}
+
+// forwardOpen opens a forward on c, for as long as the test runs.
+func (h *hostEnv) forwardOpen(c *ssh.Client) {
+	h.t.Helper()
+	fwd, err := c.Dial("tcp", "127.0.0.1:80")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = fwd.Close() })
 }
 
 // TestSudoGrantWithoutSudo checks that a connection isn't taken to have

@@ -169,5 +169,16 @@ func TestTapPolicy(t *testing.T) {
 	if got := pt.Policy(); got != PolicyOutput {
 		t.Errorf("an sftp session's = %q", got)
 	}
+	for policy, want := range map[string]string{PolicyOutputInput: gateway.PolicyEverything, PolicyOutput: PolicyOutput} {
+		e.allInput(policy)
+		all := e.directTap("all-" + policy)
+		if err := all.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); err != nil {
+			t.Fatal(err)
+		}
+		if got := all.Policy(); got != want {
+			t.Errorf("%s with all input = %q, want %q", policy, got, want)
+		}
+		all.Close(gateway.EndTarget)
+	}
 	tp.Close(gateway.EndTarget)
 }

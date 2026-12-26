@@ -197,6 +197,11 @@ type UserChange struct {
 	Profile Profile
 }
 
+// AuditAdminLost is set in the details of an audit entry that made an admin
+// no longer one without a change of their role: they were disabled, or
+// unlinked from the proxy identity whose admin group they were in.
+const AuditAdminLost = "admin_lost"
+
 // UpdateUser applies an admin's change. An admin can't change their own
 // role, and the last enabled admin can't be demoted.
 func (s *Service) UpdateUser(ctx context.Context, by *Principal, id string, c UserChange) (User, error) {
@@ -290,6 +295,10 @@ func (s *Service) SetDisabled(ctx context.Context, by *Principal, id string, dis
 		}
 		if err := s.keepAnAdmin(ctx, tx, *u); err != nil {
 			return err
+		}
+		if s.StillAdmin(*u) {
+			// Said in the review of a break-glass grant (§7.35.7).
+			details[AuditAdminLost] = true
 		}
 		now := s.clock.Now().UTC()
 		u.DisabledAt = now

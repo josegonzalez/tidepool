@@ -281,6 +281,34 @@ func (c *conn) refusesNew() string {
 	return ""
 }
 
+// forwarding is use for a forward or a ProxyJump, whose content nothing
+// records.
+func (c *conn) forwarding() (done func()) {
+	used := c.use()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.forwards++
+	return func() {
+		c.mu.Lock()
+		c.forwards--
+		c.mu.Unlock()
+		used()
+	}
+}
+
+// reachGlass notes that the connection's login depends on break-glass now,
+// and reports whether it may go on: one with forwards open from before
+// can't, since what goes through them isn't recorded.
+func (c *conn) reachGlass() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.reg.glass && c.reg.seen && c.forwards > 0 {
+		return false
+	}
+	c.reg.glass = true
+	return true
+}
+
 // GrantsInUse returns the grants of the user's own account that their
 // open connections to the host were let in with, for HostGuests.Open.
 func (s *Server) GrantsInUse(userID, hostID string) []string {

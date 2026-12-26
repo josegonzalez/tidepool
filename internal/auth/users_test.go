@@ -187,6 +187,16 @@ func TestSetDisabled(t *testing.T) {
 	if err != nil || u.Disabled() || !u.VolumesDeleteAfter.IsZero() {
 		t.Errorf("enable = %+v, %v", u, err)
 	}
+	if d := e.lastDetails("user.disable", "success"); strings.Contains(d, AuditAdminLost) {
+		t.Errorf("disabling a developer = %s", d)
+	}
+	_, second := e.signedIn("abe", RoleAdmin)
+	if _, err := e.svc.SetDisabled(ctx, by, second.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.lastDetails("user.disable", "success"); !strings.Contains(d, `"admin_lost":true`) {
+		t.Errorf("disabling an admin = %s", d)
+	}
 	// The last enabled admin can't be disabled, even by another account.
 	if _, err := e.svc.SetDisabled(ctx, &Principal{User: dev}, admin.ID, true); !errors.Is(err, ErrLastAdmin) {
 		t.Errorf("disable the last admin: %v", err)

@@ -64,6 +64,9 @@ type Access struct {
 	// gives Sudo then.
 	granted     map[string]lease
 	grantedSudo lease
+	// full are the logins that a break-glass grant gives and standing
+	// access doesn't, or sudo with them (Recording).
+	full map[string]bool
 	// lapsed are the logins of the grants that ended on a profile that
 	// lets open sessions go on, by the grant's id.
 	lapsed map[string]string
@@ -100,6 +103,24 @@ func (a Access) Grants(login string) (forLogin, forSudo string) {
 	}
 	return a.granted[login].id, forSudo
 }
+
+// recordAll is the recording policy that records the most.
+const recordAll = "output_input"
+
+// Recording is the recording policy of the user's sessions as login: the
+// profile's, and everything for a login that depends on a break-glass
+// grant, or has sudo by one (§7.35.7), also where another grant gives it
+// too.
+func (a Access) Recording(login string) string {
+	if a.Glass(login) {
+		return recordAll
+	}
+	return a.Settings.Recording
+}
+
+// Glass reports whether login, or sudo with it, depends on a break-glass
+// grant.
+func (a Access) Glass(login string) bool { return a.full[login] }
 
 // Continues reports whether the sessions the user opened as login with
 // the grant go on, though it ended: nothing new may be opened then, and
@@ -210,7 +231,7 @@ func (s *Service) hostProfile(ctx context.Context, q querier, h Host) (Profile, 
 // grants for the host. A grant only ever adds a login or sudo, and only
 // what the profile allows.
 func accessOf(c Caller, h Host, p Profile, made map[string]string, grants []Grant, now time.Time) Access {
-	a := Access{Host: h, Settings: p.Settings, made: made, granted: map[string]lease{}, lapsed: map[string]string{}}
+	a := Access{Host: h, Settings: p.Settings, made: made, granted: map[string]lease{}, lapsed: map[string]string{}, full: map[string]bool{}}
 	if len(p.Problems) > 0 {
 		// Settings that don't validate decide nothing.
 		a.Settings, a.Denied = config.HostProfileSettings{}, DeniedProfile
@@ -280,10 +301,12 @@ func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.
 			has, a.Own = standing.IsOwn(login), login
 			if g.Sudo && maySudo && a.Settings.Sudo && !sudo {
 				a.Sudo, a.grantedSudo = true, a.grantedSudo.last(g, end)
+				a.full[login] = a.full[login] || g.Source == SourceBreakglass
 			}
 		}
 		if !has {
 			a.granted[login] = a.granted[login].last(g, end)
+			a.full[login] = a.full[login] || g.Source == SourceBreakglass
 		}
 		a.Logins = append(a.Logins, login)
 	}
@@ -366,6 +389,23 @@ func (s *Service) Settings(ctx context.Context, id string) (config.HostProfileSe
 		return nil
 	})
 	return out, err
+}
+
+// SessionSettings are the Settings of the host for a session of the user
+// as login, with the recording their access asks for (Access.Recording),
+// and glass says whether that is by break-glass. It fails when they may not
+// log in as it any more.
+func (s *Service) SessionSettings(ctx context.Context, userID, id, login string) (out config.HostProfileSettings, glass bool, err error) {
+	a, err := s.Access(ctx, userID, id)
+	if err != nil {
+		return config.HostProfileSettings{}, false, err
+	}
+	if !a.Allows(login) {
+		return config.HostProfileSettings{}, false, fmt.Errorf("hosts: user %s may not log in to host %s as %q now", userID, a.Host.Name, login)
+	}
+	out = a.Settings
+	out.Recording = a.Recording(login)
+	return out, a.Glass(login), nil
 }
 
 // OnAccess registers fn to be called after what users may do on a host

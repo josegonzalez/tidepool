@@ -57,13 +57,14 @@ type hostEnv struct {
 type hostTap struct{ h *hostEnv }
 
 func (t hostTap) Open(_ context.Context, info TapInfo) SessionTap {
-	return &hostSessionTap{h: t.h, target: info.Target}
+	return &hostSessionTap{h: t.h, target: info.Target, user: info.User.ID}
 }
 
 type hostSessionTap struct {
 	noTap
 	h      *hostEnv
 	target Target
+	user   string
 	policy string
 }
 
@@ -71,8 +72,10 @@ func (s *hostSessionTap) Request(fromUser bool, typ string, _ []byte) error {
 	if !fromUser || !startRequests[typ] || !s.target.registered() {
 		return nil
 	}
-	set, err := s.h.svc.Settings(s.h.ctx, s.target.Agent.ID)
-	s.policy = set.Recording
+	set, glass, err := s.h.svc.SessionSettings(s.h.ctx, s.user, s.target.Agent.ID, s.target.Login)
+	if s.policy = set.Recording; glass {
+		s.policy = PolicyEverything
+	}
 	if s.h.started != nil {
 		s.h.started()
 	}
@@ -437,7 +440,7 @@ func TestLosingAHostLoginCloses(t *testing.T) {
 		"the host's address changes": {func(h *hostEnv) {
 			_, _ = h.svc.Update(h.ctx, h.caller, h.host.ID, hosts.HostChange{Address: &address})
 		}, "the host's address changed", true},
-		"more is recorded": {func(h *hostEnv) { h.publish(`{"recording": "output_input"}`) }, "records more now", true},
+		"more is recorded": {func(h *hostEnv) { h.publish(`{"recording": "output_input"}`) }, "recorded more now", true},
 		"the access can't be read": {func(h *hostEnv) {
 			h.setUnreadable(true)
 			h.gw.HostChanged("")
@@ -478,6 +481,7 @@ func TestLosingAHostLoginCloses(t *testing.T) {
 // under the policies, in order.
 func (h *hostEnv) noted(policies ...string) {
 	h.t.Helper()
+	slices.Sort(policies)
 	eventually(h.t, "sessions recorded as "+strings.Join(policies, ", "), func() bool {
 		got := []string{}
 		for _, c := range h.gw.userConns(h.ivy.ID, "") {

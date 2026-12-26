@@ -364,6 +364,9 @@ func TestUnlinkCleansUp(t *testing.T) {
 	if _, err := e.svc.UnlinkProxy(ctx, bob.ID); err != nil {
 		t.Fatal(err)
 	}
+	if d := e.lastDetails("user.proxy_unlink", "success"); !strings.Contains(d, `"admin_lost":true`) {
+		t.Errorf("unlinking a group admin = %s", d)
+	}
 	if e.svc.StillAdmin(e.user("bob")) || len(e.svc.groupAdmins.at) != 0 {
 		t.Error("the group's admin right outlives the link")
 	}

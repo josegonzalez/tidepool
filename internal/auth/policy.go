@@ -235,6 +235,11 @@ var DefaultRules = map[string]Rule{
 	"POST /api/access-requests/{id}/cancel":                 {Scope: ScopeVMControl},
 	"GET /api/access-grants":                                ruleRead,
 	"DELETE /api/access-grants/{id}":                        {Scope: ScopeVMControl},
+	"GET /api/breakglass":                                   ruleRead,
+	"POST /api/breakglass":                                  {Scope: ScopeVMControl},
+	"GET /api/admin/breakglass-reviews":                     ruleAdmin,
+	"GET /api/admin/breakglass-reviews/{id}":                ruleAdmin,
+	"POST /api/admin/breakglass-reviews/{id}":               ruleAdmin,
 
 	// Templates (PRD §7.2, §7.28): developers read the ones their
 	// permission sets allow; admins manage them, in the API and the

@@ -1,0 +1,254 @@
+package recording
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/josegonzalez/tidepool/internal/gateway"
+)
+
+// allInput has every target record all input, terminal or not, or output
+// only when policy says so.
+func (e *env) allInput(policy string) {
+	e.lookupFn = func(gateway.Target) (TargetInfo, error) { return TargetInfo{Policy: policy, AllInput: true}, nil }
+}
+
+// TestAllInputIsRecorded checks that commands and shells without a terminal
+// have their input recorded when their target asks for it, from its first
+// byte, and that large and binary input reaches the server whole.
+func TestAllInputIsRecorded(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.allInput(PolicyOutputInput)
+	ana := e.user("ana")
+	e.server(ana, "dev", PolicyOutputInput)
+	c := e.dial(ana, "dev")
+	recorded := func() string {
+		t.Helper()
+		sess := e.session(e.waitEnded(1)[0])
+		if sess.Recording == nil || sess.Recording.State != StateLocal {
+			t.Fatalf("recording %+v", sess.Recording)
+		}
+		_, evs := e.cast(sess.Recording)
+		return stream(evs, EventInput)
+	}
+
+	if out, err := transfer(t, c, "cat", false, []byte("id\nrm -r /srv\n")); err != nil || out != "id\nrm -r /srv\n" {
+		t.Fatalf("cat = %q, %v", out, err)
+	}
+	if got := recorded(); got != "id\nrm -r /srv\n" {
+		t.Errorf("a command's input = %q", got)
+	}
+
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Stdin = strings.NewReader("whoami\nexit\n")
+	if err := s.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorded(); got != "whoami\nexit\n" {
+		t.Errorf("a shell's input = %q", got)
+	}
+
+	text := bytes.Repeat([]byte("0123456789abcde\n"), 3<<16)
+	if out, err := transfer(t, c, "cat", false, text); err != nil || out != string(text) {
+		t.Fatalf("3 MiB came back as %d bytes, %v", len(out), err)
+	}
+	if got := recorded(); got != string(text) {
+		t.Errorf("%d bytes of 3 MiB recorded", len(got))
+	}
+	binary := bytes.Repeat([]byte{0, 0xff, 0x1b, 0x80}, 1<<14)
+	if out, err := transfer(t, c, "cat", false, binary); err != nil || out != string(binary) {
+		t.Fatalf("binary input came back as %d bytes, %v", len(out), err)
+	}
+	if got := recorded(); got != strings.Repeat("\x00\\xff\x1b\\x80", 1<<14) {
+		t.Errorf("binary input recorded as %d bytes", len(got))
+	}
+}
+
+// TestAllInputOfTransfers checks that file transfers still keep only their
+// metadata, and that what isn't one is recorded with all it was sent.
+func TestAllInputOfTransfers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.allInput(PolicyOutputInput)
+	ana := e.user("ana")
+	e.server(ana, "dev", PolicyOutputInput)
+	c := e.dial(ana, "dev")
+	e.converse(c, "scp -t /tmp", script{steps: scpSteps(svs("\x00"), scpFileSteps(true, "notes.txt", "hello"))})
+	e.converse(c, "scp -f notes.txt", script{steps: scpSteps(cls("\x00"), scpFileSteps(false, "notes.txt", "hello"))})
+	e.converse(c, "sftp", script{steps: []step{sftpHello, sftpWelcome}})
+	for _, id := range e.waitEnded(3) {
+		if sess := e.session(id); sess.Recording != nil || sess.FilesIncomplete {
+			t.Errorf("%q is recorded: %+v", sess.Command, sess)
+		}
+	}
+	e.sshd.swap.Store(true)
+	if _, err := transfer(t, c, "scp -t /srv", false, []byte("id\nls\n")); err != nil {
+		t.Fatal(err)
+	}
+	sess := e.session(e.waitEnded(1)[0])
+	if sess.Recording == nil {
+		t.Fatal("a shell instead of scp isn't recorded")
+	}
+	if _, evs := e.cast(sess.Recording); stream(evs, EventInput) != "id\nls\n" {
+		t.Errorf("events %v", evs)
+	}
+}
+
+// TestAllInputEdges drives the watch directly: what comes before the
+// session starts, input a sniffer can't decide on, and a transfer that
+// stops being one.
+func TestAllInputEdges(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.allInput(PolicyOutputInput)
+	run := func(name, typ, command string, steps ...func(*tap) error) *tap {
+		t.Helper()
+		tp := e.directTap(name)
+		for i, step := range steps {
+			if i == 1 {
+				if err := tp.Request(true, typ, ssh.Marshal(execReq{Command: command})); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			if step == nil {
+				continue
+			}
+			if err := step(tp); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		return tp
+	}
+	in := func(s string) func(*tap) error { return func(tp *tap) error { return tp.Input([]byte(s)) } }
+	out := func(s string) func(*tap) error { return func(tp *tap) error { return tp.Output([]byte(s)) } }
+	input := func(tp *tap) string {
+		t.Helper()
+		tp.Close(gateway.EndClient)
+		sess := e.session(e.waitEnded(1)[0])
+		if sess.Recording == nil {
+			return "not recorded"
+		}
+		_, evs := e.cast(sess.Recording)
+		return stream(evs, EventInput)
+	}
+
+	if got := input(run("early", "exec", "bash", in("id\n"), in("ls\n"))); got != "id\nls\n" {
+		t.Errorf("early input = %q", got)
+	}
+	long := "true " + strings.Repeat("x", maxCommand) + "; id"
+	if got := input(run("long", "exec", long, nil, nil)); got != long+"\n" {
+		t.Errorf("a command that was cut = %d bytes", len(got))
+	}
+	odd := "true \xf2\xed; true"
+	if got := input(run("odd", "exec", odd, nil, nil)); got != `true \xf2\xed; true`+"\n" {
+		t.Errorf("a command that isn't text = %q", got)
+	}
+	// Also when it is recorded only later.
+	path := strings.Repeat("d/", maxCommand) + "evil"
+	if got := input(run("long-later", "exec", "scp -t "+path, nil, in("id\n"))); got != "scp -t "+path+"\nid\n" {
+		t.Errorf("a cut command that is no transfer = %d bytes", len(got))
+	}
+	// Characters split between two reads stay whole, and the rest of
+	// what isn't text is told from what looks like it.
+	if got := input(run("split", "exec", "bash", nil, in("\xc3"), in("\xa9 \xf2"), in("m \\"), in("x41 \\"), in("n \\"), in("\xe2\x82"))); got != "é "+`\xf2m \x5cx41 \n \\xe2\x82` {
+		t.Errorf("split input = %q", got)
+	}
+	if got := input(run("end", "exec", "bash", nil, in("a\\"))); got != `a\` {
+		t.Errorf("input that ends in a backslash = %q", got)
+	}
+	// The server says nothing, so nothing shows that it is a transfer.
+	if got := input(run("silent", "exec", "scp -t /tmp", nil, in("\x00id\n"))); got != "\x00id\n" {
+		t.Errorf("undecided at the end = %q", got)
+	}
+	big := "\x00" + strings.Repeat("a", maxHeldInput)
+	tp := run("much", "exec", "scp -t /tmp", nil, in(big))
+	if tp.cast == nil {
+		t.Error("a session that is undecided after a lot of input isn't recorded")
+	}
+	if got := input(tp); got != big {
+		t.Errorf("much input = %d bytes", len(got))
+	}
+	// Recorded from where it stopped being a transfer.
+	got := input(run("later", "exec", "scp -t /tmp", nil, out("\x00"), in("C0644 1 a\n"), out("\x00"), in("a\x00"), out("\x00"), in("bash -i\n"), in("id\n")))
+	if got != "bash -i\nid\n" {
+		t.Errorf("after the transfer = %q", got)
+	}
+
+	tp = e.directTap("flood")
+	_ = tp.Input(make([]byte, maxEarly+1))
+	if err := tp.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); !errors.Is(err, refuseRecording) {
+		t.Errorf("more early input than is kept = %v", err)
+	}
+	tp.Close(gateway.EndClient)
+
+	// The environment variables a client sets come first, each on a line
+	// of its own, also those of a transfer that stops being one.
+	env := func(name, value string) func(*tap) error {
+		return func(tp *tap) error { return tp.Request(true, "env", ssh.Marshal(envReq{name, value})) }
+	}
+	both := func(steps ...func(*tap) error) func(*tap) error {
+		return func(tp *tap) error {
+			for _, s := range steps {
+				if err := s(tp); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	want := `env "LC_A"="id\nls"` + "\n" + `env "B"=""` + "\n"
+	if got := input(run("env", "exec", `eval "$LC_A"`, both(env("LC_A", "id\nls"), env("B", "")), in("x\n"), env("LATE", "1"))); got != want+"x\n"+`env "LATE"="1"`+"\n" {
+		t.Errorf("environment = %q", got)
+	}
+	got = input(run("env-later", "exec", "scp -t /tmp", both(env("LC_A", "id\nls"), env("B", "")), out("\x00"), in("C0644 1 a\n"), out("\x00"), in("a\x00"), out("\x00"), in("id\n")))
+	if got != want+"id\n" {
+		t.Errorf("environment of what was a transfer = %q", got)
+	}
+	many := make([]func(*tap) error, maxEnv)
+	for i := range many {
+		many[i] = env("A", "1")
+	}
+	tp = run("env-most", "exec", "bash", both(many...), nil)
+	if got := strings.Count(input(tp), "\n"); got != maxEnv {
+		t.Errorf("%d of %d variables recorded", got, maxEnv)
+	}
+	unreadable := func(tp *tap) error { return tp.Request(true, "env", []byte{1}) }
+	for name, set := range map[string]func(*tap) error{"many": both(append(many, env("B", "1"))...),
+		"long": env("A", strings.Repeat("x", maxEnvBytes)), "unreadable": unreadable} {
+		e.allInput(PolicyOutput)
+		if got := input(run("may-"+name, "exec", "bash", set, nil)); got != "" {
+			t.Errorf("%s variables under output = %q", name, got)
+		}
+		e.allInput(PolicyOutputInput)
+		tp := e.directTap("env-" + name)
+		if err := set(tp); err != nil {
+			t.Fatal(err)
+		}
+		if err := tp.Request(true, "exec", ssh.Marshal(execReq{Command: "bash"})); !errors.Is(err, refuseEnv) {
+			t.Errorf("%s variables = %v", name, err)
+		}
+		tp.Close(gateway.EndClient)
+	}
+	tp = run("env-late", "exec", "bash", nil, nil)
+	if err := unreadable(tp); !errors.Is(err, refuseEnv) {
+		t.Errorf("an unreadable variable later = %v", err)
+	}
+	_ = input(tp)
+
+	// It adds nothing to a policy that records no input.
+	e.allInput(PolicyOutput)
+	if got := input(run("output", "exec", "bash", in("id\n"), in("ls\n"))); got != "" {
+		t.Errorf("input under output = %q", got)
+	}
+}

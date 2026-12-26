@@ -21,6 +21,9 @@ type CallerLogins struct {
 	// an admin, who may ask for any account of the host.
 	Requests   []CallerLogin
 	AnyRequest bool
+	// BreakGlass is set when they may give themselves what they may ask
+	// for (§7.35.7).
+	BreakGlass bool
 }
 
 // CallerLogin is a login on a host. Own is the user's own account there,
@@ -103,7 +106,7 @@ func callerLogins(c Caller, asAdmin bool, h hostRead, grants []Grant, now time.T
 	standing := accessOf(c, h.Host, h.profile, h.made, nil, now)
 	c.Admin = c.Admin && asAdmin
 	ask := func(login string, sudo bool) bool {
-		return lapsed(c, h, Request{Login: login, Sudo: sudo}) == ""
+		return lapsed(c, h, Request{Login: login, Sudo: sudo}, SourceJIT) == ""
 	}
 	names, _, _ := c.Perms.RequestsOn(h.LabelMap(), h.profile.Settings.StandingAccess)
 	for _, l := range names {
@@ -116,6 +119,7 @@ func callerLogins(c Caller, asAdmin bool, h hostRead, grants []Grant, now time.T
 	}
 	out.AnyRequest = c.Admin && !standing.AnyLogin && len(h.profile.Problems) == 0 && h.State == StateActive &&
 		(h.profile.Settings.LoginMode == LoginMapped || h.profile.Settings.LoginMode == LoginBoth)
+	out.BreakGlass = (len(out.Requests) > 0 || out.AnyRequest) && c.glass(h.profile.Settings)
 	slices.SortFunc(out.Requests, func(a, b CallerLogin) int { return strings.Compare(a.Login, b.Login) })
 	return out
 }
