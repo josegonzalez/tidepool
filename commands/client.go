@@ -355,7 +355,11 @@ func apiError(server string, status int, data []byte) error {
 		hint = "See your quotas with `tidepool quotas show`; an admin can change them."
 	}
 	ue := command.NewUserError(msg, hint)
-	ue.Err = &apiStatus{Status: status, Code: e.Error.Code}
+	s := &apiStatus{Status: status, Code: e.Error.Code}
+	if e.Error.Details != nil {
+		s.Sharing, _ = (*e.Error.Details)["sharing"].(string)
+	}
+	ue.Err = s
 	return ue
 }
 
@@ -379,6 +383,8 @@ func (e *netError) Unwrap() error { return e.err }
 type apiStatus struct {
 	Status int
 	Code   string
+	// Sharing is the code a key_shared error gives.
+	Sharing string
 }
 
 func (e *apiStatus) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Code) }

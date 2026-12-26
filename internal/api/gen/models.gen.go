@@ -604,6 +604,27 @@ func (e HostCaTrust) Valid() bool {
 	}
 }
 
+// Defines values for HostHostKeyState.
+const (
+	HostHostKeyStateChanged HostHostKeyState = "changed"
+	HostHostKeyStatePending HostHostKeyState = "pending"
+	HostHostKeyStatePinned  HostHostKeyState = "pinned"
+)
+
+// Valid indicates whether the value is a known member of the HostHostKeyState enum.
+func (e HostHostKeyState) Valid() bool {
+	switch e {
+	case HostHostKeyStateChanged:
+		return true
+	case HostHostKeyStatePending:
+		return true
+	case HostHostKeyStatePinned:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HostMode.
 const (
 	HostModeAgent     HostMode = "agent"
@@ -970,6 +991,48 @@ const (
 func (e JWKUse) Valid() bool {
 	switch e {
 	case JWKUseSig:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnownHostKeyKind.
+const (
+	KnownHostKeyKindHost KnownHostKeyKind = "host"
+	KnownHostKeyKindVm   KnownHostKeyKind = "vm"
+)
+
+// Valid indicates whether the value is a known member of the KnownHostKeyKind enum.
+func (e KnownHostKeyKind) Valid() bool {
+	switch e {
+	case KnownHostKeyKindHost:
+		return true
+	case KnownHostKeyKindVm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnownHostKeyState.
+const (
+	KnownHostKeyStateChanged KnownHostKeyState = "changed"
+	KnownHostKeyStatePending KnownHostKeyState = "pending"
+	KnownHostKeyStatePinned  KnownHostKeyState = "pinned"
+	KnownHostKeyStateRetired KnownHostKeyState = "retired"
+)
+
+// Valid indicates whether the value is a known member of the KnownHostKeyState enum.
+func (e KnownHostKeyState) Valid() bool {
+	switch e {
+	case KnownHostKeyStateChanged:
+		return true
+	case KnownHostKeyStatePending:
+		return true
+	case KnownHostKeyStatePinned:
+		return true
+	case KnownHostKeyStateRetired:
 		return true
 	default:
 		return false
@@ -4509,7 +4572,10 @@ type Host struct {
 	EnrolledAt     time.Time        `json:"enrolled_at"`
 	EnrolledBy     *string          `json:"enrolled_by,omitempty"`
 	EnrolledByName *string          `json:"enrolled_by_name,omitempty"`
-	Id             string           `json:"id"`
+
+	// HostKeyState The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
+	HostKeyState *HostHostKeyState `json:"host_key_state,omitempty"`
+	Id           string            `json:"id"`
 
 	// Labels Ordered by key.
 	Labels []HostLabel `json:"labels"`
@@ -4528,6 +4594,9 @@ type Host struct {
 
 // HostCaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
 type HostCaTrust string
+
+// HostHostKeyState The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
+type HostHostKeyState string
 
 // HostMode defines model for Host.Mode.
 type HostMode string
@@ -4558,6 +4627,9 @@ type HostEnforcement struct {
 
 	// Error What the agent said, for `failed`. Admins only.
 	Error *string `json:"error,omitempty"`
+
+	// HostKeysAccepted Whether an admin accepted all the host's pinned SSH host keys (PRD §7.11.7). While false, another host that reports one of them can put this host on hold, and nobody gets in to a closed one then. False when none is pinned.
+	HostKeysAccepted bool `json:"host_keys_accepted"`
 
 	// InForce Whether the gateway is the only way in to the host's sshd on port 22, as its agent last said. Connections made before stay open.
 	InForce bool `json:"in_force"`
@@ -4685,26 +4757,76 @@ type HostKey struct {
 	// SeenAt When it was reported, or last presented.
 	SeenAt time.Time `json:"seen_at"`
 
-	// Source The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
+	// Source The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it for an agentless host.
 	Source HostKeySource `json:"source"`
 
 	// State `pinned` keys pass; `pending` was presented while nothing was
 	// pinned and `changed` didn't match the pinned keys, both waiting
-	// for an admin; `retired` keys were replaced or dismissed.
+	// for an admin; `retired` keys were replaced or dismissed. Keys
+	// the agent of a registered host reported wait too when one of
+	// them is known for another machine.
 	State HostKeyState `json:"state"`
 }
 
-// HostKeySource The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
+// HostKeySource The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it for an agentless host.
 type HostKeySource string
 
 // HostKeyState `pinned` keys pass; `pending` was presented while nothing was
 // pinned and `changed` didn't match the pinned keys, both waiting
-// for an admin; `retired` keys were replaced or dismissed.
+// for an admin; `retired` keys were replaced or dismissed. Keys
+// the agent of a registered host reported wait too when one of
+// them is known for another machine.
 type HostKeyState string
+
+// HostKeyAccept defines model for HostKeyAccept.
+type HostKeyAccept struct {
+	// Fingerprints The fingerprints of all the keys this accepts.
+	Fingerprints []string `json:"fingerprints"`
+
+	// Sharing The decision's `sharing` code, when other machines have one of the keys.
+	Sharing *string `json:"sharing,omitempty"`
+}
+
+// HostKeyDecision The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+type HostKeyDecision struct {
+	// KeyId The key that names the decision; the id of any of its keys does.
+	KeyId string               `json:"key_id"`
+	Keys  []HostKeyDecisionKey `json:"keys"`
+
+	// Sharing Confirms the other machines that have one of the keys; absent when none has. It changes with them.
+	Sharing *string `json:"sharing,omitempty"`
+}
+
+// HostKeyDecisionKey defines model for HostKeyDecisionKey.
+type HostKeyDecisionKey struct {
+	Algorithm   string `json:"algorithm"`
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+
+	// Known The other machines that have the key, at most 5. They are copies of one another, or one passes itself off as another.
+	Known []KnownHostKey `json:"known"`
+
+	// KnownTotal How many other machines have the key.
+	KnownTotal int `json:"known_total"`
+}
 
 // HostKeyList defines model for HostKeyList.
 type HostKeyList struct {
-	Items []HostKey `json:"items"`
+	// Decisions What an admin can decide about a registered host's keys, those that wait and those pinned on its agent's word. Only admins get it.
+	Decisions *[]HostKeyDecision `json:"decisions,omitempty"`
+	Items     []HostKey          `json:"items"`
+}
+
+// HostKeyPin defines model for HostKeyPin.
+type HostKeyPin struct {
+	// HostKey The host's SSH public key without options, or a `known_hosts` line for its address and port, as when registering it.
+	HostKey string `json:"host_key"`
+
+	// Replace Retire the keys pinned already.
+	Replace *bool `json:"replace,omitempty"`
+
+	// Sharing The `sharing` code of a `409 key_shared` answer, to pin the key though other machines have it.
+	Sharing *string `json:"sharing,omitempty"`
 }
 
 // HostLabel defines model for HostLabel.
@@ -4942,6 +5064,9 @@ type HostRegister struct {
 	// HostKey The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
 	HostKey *string `json:"host_key,omitempty"`
 
+	// HostKeySharing The `sharing` code of a `409 key_shared` answer, to register the host though other machines have the key.
+	HostKeySharing *string `json:"host_key_sharing,omitempty"`
+
 	// Labels Labels by key, each 1-63 lowercase letters, digits and `. _ / -`, starting with a letter or digit, with values of up to 63 letters, digits and `. _ -`; at most 64, and not `os`, `arch` or `hostname`.
 	Labels *HostLabels `json:"labels,omitempty"`
 
@@ -5128,6 +5253,31 @@ type JobAccepted struct {
 	JobId string `json:"job_id"`
 }
 
+// KnownHostKey defines model for KnownHostKey.
+type KnownHostKey struct {
+	// By The username of the server's owner, or of who registered or enrolled the host.
+	By string `json:"by"`
+
+	// ByAdmin Whether an admin registered the host or enrolled it last.
+	ByAdmin bool `json:"by_admin"`
+
+	// Deregistered Whether the host was deregistered. Its sshd may trust the SSH CA still.
+	Deregistered bool             `json:"deregistered"`
+	Fingerprint  string           `json:"fingerprint"`
+	Id           string           `json:"id"`
+	Kind         KnownHostKeyKind `json:"kind"`
+	Name         string           `json:"name"`
+
+	// State The key's state at the other machine.
+	State KnownHostKeyState `json:"state"`
+}
+
+// KnownHostKeyKind defines model for KnownHostKey.Kind.
+type KnownHostKeyKind string
+
+// KnownHostKeyState The key's state at the other machine.
+type KnownHostKeyState string
+
 // Labels Host labels to match; `*` matches any value of the key, and no labels
 // match every host. `os`, `arch` and `hostname` are what the machine says
 // about itself: a compromised or malicious host can report anything, so
@@ -5188,17 +5338,24 @@ type NeedsAttentionHeldServer struct {
 // NeedsAttentionHeldServerReason The reason of the system terminate that was skipped.
 type NeedsAttentionHeldServerReason string
 
-// NeedsAttentionHostKey defines model for NeedsAttentionHostKey.
+// NeedsAttentionHostKey A key of a server (`vm_id`, `vm_name`) or of a registered host (`host_id`, `host_name`).
 type NeedsAttentionHostKey struct {
-	Key HostKey `json:"key"`
+	// Decision The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+	Decision *HostKeyDecision `json:"decision,omitempty"`
 
-	// Owner The server owner's username.
+	// EnrolledByAdmin Whether an admin registered the host or enrolled it last. Hosts only.
+	EnrolledByAdmin *bool   `json:"enrolled_by_admin,omitempty"`
+	HostId          *string `json:"host_id,omitempty"`
+	HostName        *string `json:"host_name,omitempty"`
+	Key             HostKey `json:"key"`
+
+	// Owner The username of the server's owner, or of who registered or enrolled the host.
 	Owner string `json:"owner"`
 
-	// Pinned The fingerprints pinned for the server now.
+	// Pinned The fingerprints pinned for the machine now.
 	Pinned []string `json:"pinned"`
-	VmId   string   `json:"vm_id"`
-	VmName string   `json:"vm_name"`
+	VmId   *string  `json:"vm_id,omitempty"`
+	VmName *string  `json:"vm_name,omitempty"`
 }
 
 // NeedsAttentionItem defines model for NeedsAttentionItem.
@@ -5252,12 +5409,13 @@ type NeedsAttentionList struct {
 	// loses the changes.
 	HeldServers []NeedsAttentionHeldServer `json:"held_servers"`
 
-	// HostKeys The SSH host keys servers presented that wait for an admin to
-	// accept or dismiss them (PRD §7.11.7), oldest first; at most
-	// 500.
+	// HostKeys The SSH host keys that wait for an admin to accept or dismiss
+	// them (PRD §7.11.7), one entry for each decision, of at most 100
+	// servers and hosts. Those whose key changed come first, and then
+	// each owner's oldest before anyone's second.
 	HostKeys []NeedsAttentionHostKey `json:"host_keys"`
 
-	// HostKeysTotal How many host keys wait; more than host_keys holds when the list is cut at 500.
+	// HostKeysTotal How many servers and hosts have keys that wait; more than host_keys has when the list is cut at 100.
 	HostKeysTotal int `json:"host_keys_total"`
 
 	// Items The items, orphan resources first, then orphan rows and state mismatches, each oldest first; at most 500.
@@ -8541,6 +8699,12 @@ type PublishHostProfileJSONRequestBody = HostProfilePublish
 // UpdateHostJSONRequestBody defines body for UpdateHost for application/json ContentType.
 type UpdateHostJSONRequestBody = HostUpdate
 
+// ConfirmHostGatewayOnlyJSONRequestBody defines body for ConfirmHostGatewayOnly for application/json ContentType.
+type ConfirmHostGatewayOnlyJSONRequestBody = HostKeyAccept
+
+// AcceptHostHostKeyJSONRequestBody defines body for AcceptHostHostKey for application/json ContentType.
+type AcceptHostHostKeyJSONRequestBody = HostKeyAccept
+
 // RotateKeyJSONRequestBody defines body for RotateKey for application/json ContentType.
 type RotateKeyJSONRequestBody = PKIKeyRotate
 
@@ -8597,6 +8761,9 @@ type CreateHostJoinTokenJSONRequestBody = HostJoinTokenCreate
 
 // RegisterHostJSONRequestBody defines body for RegisterHost for application/json ContentType.
 type RegisterHostJSONRequestBody = HostRegister
+
+// PinHostHostKeyJSONRequestBody defines body for PinHostHostKey for application/json ContentType.
+type PinHostHostKeyJSONRequestBody = HostKeyPin
 
 // SetHostLabelsJSONRequestBody defines body for SetHostLabels for application/json ContentType.
 type SetHostLabelsJSONRequestBody = HostLabelsChange

@@ -197,32 +197,60 @@
         <h2 id="host-keys-heading">Host keys <span class="muted" data-keys-count>({{.KeysTotal}})</span></h2>
       </div>
       {{- if lt (len .Keys) .KeysTotal}}
-      <p class="muted small needs-cut">Showing the oldest {{len .Keys}} of {{.KeysTotal}}. Decide on these to see the rest.</p>
+      <p class="muted small needs-cut">Showing {{len .Keys}} of {{.KeysTotal}} servers and hosts, changed keys first. Decide on these to see the rest.</p>
       {{- end}}
       {{- if .Keys}}
-      <p class="muted small needs-note">The gateway refuses these servers while they present these keys. Accept a key only once you know the server's sshd uses it, for example from its console with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>; a key accepted without checking can't be told from an attacker's.</p>
+      <p class="muted small needs-note">The gateway refuses these servers and hosts while they present these keys. Accept a key only once you know the machine's sshd uses it, for example from its console with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>; a key accepted without checking can't be told from an attacker's.</p>
       <table class="rows-table needs-table" role="table">
-        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server</th><th scope="col" role="columnheader">Presented key</th><th scope="col" role="columnheader">Last seen</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Server or host</th><th scope="col" role="columnheader">Keys</th><th scope="col" role="columnheader">Last seen</th><th scope="col" role="columnheader"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody role="rowgroup">
           {{- range .Keys}}
-          <tr role="row" data-host-key="{{.ID}}">
-            <td role="cell" data-label="Server"><div class="needs-what">
-              {{- if .Pending}}<span class="chip chip-warn">host key to accept</span>{{else}}<span class="chip chip-danger">host key changed</span>{{end}}
-              <a href="/vms/{{.VMID}}">{{.VMName}}</a> <span class="muted small">{{.Owner}}</span>
-              <div class="muted small">{{if .Pending}}its agent hasn't reported its keys{{else}}pinned: {{range $i, $p := .Pinned}}{{if $i}}, {{end}}<code class="fingerprint">{{$p}}</code>{{end}}{{end}}</div>
-              {{- if not .AgentCurrent}}
+          {{- $m := .}}
+          <tr role="row" data-host-key="{{.MachineID}}">
+            <td role="cell" data-label="Server or host"><div class="needs-what">
+              {{- if .Held}}<span class="chip chip-danger">host key held back</span>{{else if .Pending}}<span class="chip chip-warn">host key to accept</span>{{else}}<span class="chip chip-danger">host key changed</span>{{end}}
+              {{if .Host}}<strong>{{.Machine}}</strong> <span class="muted small">registered host, {{if .Agentless}}registered{{else}}enrolled{{end}} by {{.Owner}}</span>{{else}}<a href="/vms/{{.MachineID}}">{{.Machine}}</a> <span class="muted small">{{.Owner}}</span>{{end}}
+              <div class="muted small">{{if .Pinned}}pinned: {{range $i, $p := .Pinned}}{{if $i}}, {{end}}<code class="fingerprint">{{$p}}</code>{{end}}{{else if .Held}}nothing is pinned, so nobody can connect{{else if .Agentless}}no key was pasted for it, so nobody can connect until you accept one{{else}}its agent hasn't reported its keys{{end}}</div>
+              {{- if and .Held .Dismissed}}
+              <div class="small needs-hint">An admin dismissed a key its agent reported before, so what the agent reports waits.</div>
+              {{- end}}
+              {{- if not (or .Held .Agentless .AgentCurrent)}}
               <div class="small needs-hint" data-agent-behind>{{if .AgentVersion}}Its agent runs {{.AgentVersion}}, not this control server's version{{else}}Its agent hasn't connected yet{{end}}, so it can't report its keys. Wait for its report once it upgrades rather than accepting this key.</div>
               {{- end}}
             </div></td>
-            <td role="cell" data-label="Presented key"><code class="fingerprint" data-fingerprint>{{.Fingerprint}}</code> <span class="muted small">{{.Algorithm}}</span></td>
+            <td role="cell" data-label="Keys"><div class="needs-decisions">
+              {{- range .Decisions}}
+              <div class="needs-decision" data-decision="{{.ID}}">
+                <div class="muted small">{{if .Reported}}{{if gt (len .Keys) 1}}Its agent reported these keys, which are accepted together:{{else}}Its agent reported this key:{{end}}{{else}}It presented this key:{{end}}</div>
+                {{- range .Keys}}
+                <div data-key><code class="fingerprint" data-fingerprint>{{.Fingerprint}}</code> <span class="muted small">{{.Algorithm}}</span>
+                  {{- if .Known}} <span class="chip chip-danger">shared</span>
+                  <div class="small needs-hint" data-known>Also on {{range $i, $k := .Known}}{{if $i}}; {{end}}{{$k.Kind}} <strong>{{$k.Name}}</strong>, {{$k.By}} ({{$k.State}}){{end}}{{if .More}}; and {{.More}} more{{end}}.</div>
+                  {{- end}}</div>
+                {{- end}}
+                {{- if .Sharing}}
+                <div class="small needs-hint" data-shared>Either one is a copy of the other, as machines made from one image can be, or someone is passing one machine off as the other. If you accept the keys here, whoever is root on one of the hosts can reach the other with the logins Tidepool grants on the first. After you give a copy new host keys, the original still needs an accept, since the copy's sshd may use the old key.</div>
+                {{- end}}
+                <div class="needs-actions">
+                  <form method="post" action="{{$m.Path}}/{{.ID}}/accept" data-confirm="Pin {{range $i, $k := .Keys}}{{if $i}}, {{end}}{{$k.Fingerprint}}{{end}} for {{$m.Machine}}?{{if not .Reported}} It replaces the keys pinned for it, and the gateway then connects to whatever presents it.{{end}}{{if .Sharing}} {{.With}} also has or had a key of these: whoever is root on one of the hosts can then reach the other with the logins Tidepool grants on the first.{{end}}">
+                    {{- range .Keys}}<input type="hidden" name="fingerprint" value="{{.Fingerprint}}">{{end}}
+                    {{- if .Sharing}}<input type="hidden" name="sharing" value="{{.Sharing}}">{{end}}
+                    <button class="btn btn-primary btn-small" type="submit">{{if .Sharing}}Accept for this host{{else}}Accept{{end}}</button>
+                  </form>
+                  <form method="post" action="{{$m.Path}}/{{.ID}}/dismiss" data-confirm="Dismiss {{range $i, $k := .Keys}}{{if $i}}, {{end}}{{$k.Fingerprint}}{{end}} for {{$m.Machine}}? Nothing is pinned, and connections presenting it stay refused.">
+                    <button class="btn btn-small" type="submit">Dismiss</button>
+                  </form>
+                </div>
+              </div>
+              {{- end}}
+            </div></td>
             <td role="cell" data-label="Last seen"><time datetime="{{.Seen.ISO}}">{{.Seen.Text}}</time></td>
             <td role="cell" class="row-actions needs-actions">
-              <form method="post" action="/admin/needs-attention/host-keys/{{.VMID}}/{{.ID}}/accept" data-confirm="Pin {{.Fingerprint}} as the host key of {{.VMName}}? It replaces the keys pinned for it, and the gateway then connects to whatever presents it.">
-                <button class="btn btn-primary btn-small" type="submit">Accept</button>
+              {{- if .CanDeregister}}
+              <form method="post" action="/admin/needs-attention/hosts/{{.MachineID}}/deregister" data-confirm="Deregister {{.Machine}}? Nobody can connect to it through Tidepool any more{{if not .Agentless}}, and its agent's certificates are revoked{{end}}. Remove Tidepool's SSH CA from its sshd afterwards.">
+                <button class="btn btn-danger btn-small" type="submit">Deregister</button>
               </form>
-              <form method="post" action="/admin/needs-attention/host-keys/{{.VMID}}/{{.ID}}/dismiss" data-confirm="Dismiss {{.Fingerprint}} for {{.VMName}}? It isn't pinned, and connections presenting it stay refused.">
-                <button class="btn btn-small" type="submit">Dismiss</button>
-              </form>
+              {{- end}}
             </td>
           </tr>
           {{- end}}
@@ -231,7 +259,7 @@
       {{- else}}
       <div class="empty-state" data-empty="host-keys">
         <p class="empty-title">No host keys to decide on</p>
-        <p class="muted">Every server the gateway reached presented a key its agent reported.</p>
+        <p class="muted">Every server and host the gateway reached presented a key that is pinned.</p>
       </div>
       {{- end}}
     </section>

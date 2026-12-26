@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/enroll"
+	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
@@ -154,11 +155,17 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 	return h
 }
 
-// register registers the sshd as an agentless host.
+// register registers the sshd as an agentless host, confirming the others
+// that have its key, as the server brave-otter does.
 func (h *hostEnv) register(name string, labels map[string]string) hosts.Registered {
 	h.t.Helper()
-	r, err := h.svc.Register(h.ctx, h.caller, hosts.NewHost{Name: name, Address: "host.example.com", Port: 2222, Profile: "web",
-		Labels: labels, HostKey: h.sshd.authorizedHostKeys()[0]})
+	n := hosts.NewHost{Name: name, Address: "host.example.com", Port: 2222, Profile: "web", Labels: labels,
+		HostKey: h.sshd.authorizedHostKeys()[0]}
+	r, err := h.svc.Register(h.ctx, h.caller, n)
+	if se, ok := errors.AsType[*hostkeys.SharedError](err); ok {
+		n.HostKeySharing = se.Sharing
+		r, err = h.svc.Register(h.ctx, h.caller, n)
+	}
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -1080,5 +1087,184 @@ func TestTargetAddress(t *testing.T) {
 		if got := tg.address(); got != want {
 			t.Errorf("address = %q, want %q", got, want)
 		}
+	}
+}
+
+// agentHost makes db-1 a host with an agent, whose tunnel leads to the
+// sshd, with its key pinned as its agent reported it.
+func (h *hostEnv) agentHost() {
+	h.t.Helper()
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = 'agent', address = NULL; UPDATE host_keys SET source = 'agent', decided_by = 'agent'
+		WHERE target_kind = 'host'`); err != nil {
+		h.t.Fatal(err)
+	}
+	h.gw.o.DialHost = func(ctx context.Context, _ hosts.Host) (net.Conn, error) {
+		return TunnelDialer(h.hub, h.sshd.port)(ctx, Target{Agent: pki.Identity{Kind: pki.KindVM, ID: vmID}})
+	}
+}
+
+// A host whose agent reports the key of another that only its own agent
+// vouches for closes the connections to that one, and nobody connects to
+// either until an admin accepts the key for one (§7.11.7). An agent's new
+// key leaves the connections open.
+func TestHeldHostKeyCloses(t *testing.T) {
+	t.Parallel()
+	h := newHostEnv(t)
+	h.agentHost()
+	h.keys.OnChange(func(id pki.Identity) { h.gw.HostChanged(id.ID) })
+	c := h.mustDial("db-1", h.key)
+	if out, _, status := run(t, c, "whoami"); out != "deploy\n" || status != 0 {
+		t.Fatalf("whoami = %q, %d", out, status)
+	}
+	who := pki.Identity{Kind: pki.KindHost, ID: h.host.ID}
+	old := h.sshd.hostKeys()
+	h.sshd.setHostKeys(ed25519Signer(t))
+	h.clock.Advance(2 * hostkeys.ReportInterval)
+	if err := h.keys.Report(h.ctx, who, h.sshd.authorizedHostKeys()); err != nil {
+		t.Fatal(err)
+	}
+	h.gw.HostChanged(h.host.ID)
+	if out, _, status := run(t, c, "whoami"); out != "deploy\n" || status != 0 {
+		t.Errorf("after the host's key changed: %q, %d", out, status)
+	}
+	h.sshd.setHostKeys(old...)
+	h.clock.Advance(2 * hostkeys.ReportInterval)
+	if err := h.keys.Report(h.ctx, who, h.sshd.authorizedHostKeys()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.st.DB().Exec(`INSERT INTO hosts (id, name, profile_id, mode, state, enrolled_by, enrolled_at, updated_at, enrolled_by_admin)
+		SELECT 'thief', 'thief', profile_id, 'agent', 'active', enrolled_by, enrolled_at, updated_at, 1 FROM hosts`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.keys.Report(h.ctx, pki.Identity{Kind: pki.KindHost, ID: "thief"}, h.sshd.authorizedHostKeys()); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, c)
+	if !strings.Contains(h.logs.String(), "the host's SSH key is held back") {
+		t.Error("the close wasn't logged with its reason")
+	}
+	if msg, status := whoami(t, h.env, "db-1", h.key); status == 0 || !strings.Contains(msg, "review the key on Needs attention") {
+		t.Errorf("a held key: %q, %d", msg, status)
+	}
+	ks, err := h.keys.List(h.ctx, pki.KindHost, h.host.ID)
+	if err != nil || len(ks) != 1 {
+		t.Fatalf("keys = %+v, %v", ks, err)
+	}
+	if _, err := h.keys.Accept(h.ctx, pki.KindHost, h.host.ID, ks[0].ID, h.seen(h.host.ID, ks[0])); err != nil {
+		t.Fatal(err)
+	}
+	h.as("db-1", h.key, "deploy")
+}
+
+// seen is what an admin sees and confirms before they accept the key.
+func (h *hostEnv) seen(host string, k hostkeys.Key) hostkeys.Confirm {
+	h.t.Helper()
+	ds, err := h.keys.Decisions(h.ctx, host)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d.Key.ID == k.ID {
+			c := hostkeys.Confirm{Sharing: d.Sharing}
+			for _, k := range d.Keys {
+				c.Fingerprints = append(c.Fingerprints, k.Fingerprint)
+			}
+			return c
+		}
+	}
+	h.t.Fatalf("no decision about %s", k.Fingerprint)
+	return hostkeys.Confirm{}
+}
+
+// An agentless host registered without a key is reached only once an
+// admin accepts the one it shows, and a changed key blocks it until an
+// admin accepts or pastes the new one, or registers the host again.
+func TestAgentlessHostKeys(t *testing.T) {
+	t.Parallel()
+	h := newHostEnv(t)
+	r, err := h.svc.Register(h.ctx, h.caller, hosts.NewHost{Name: "bare", Address: "host.example.com", Port: 2222, Profile: "web",
+		Labels: map[string]string{"env": "prod"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs := h.sshd.certCount()
+	refused := func(want string) {
+		t.Helper()
+		if msg, status := whoami(t, h.env, "bare", h.key); status == 0 || !strings.Contains(msg, want) {
+			t.Errorf("connecting = %q, %d; want %q", msg, status, want)
+		}
+		if n := h.sshd.certCount(); n != certs {
+			t.Error("a certificate was offered")
+		}
+	}
+	accept := func() {
+		t.Helper()
+		ks, _ := h.keys.List(h.ctx, pki.KindHost, r.ID)
+		if _, err := h.keys.Accept(h.ctx, pki.KindHost, r.ID, ks[len(ks)-1].ID, h.seen(r.ID, ks[len(ks)-1])); err != nil {
+			t.Fatal(err)
+		}
+		h.as("bare", h.key, "deploy")
+		certs = h.sshd.certCount()
+	}
+	refused("presented an SSH host key Tidepool hasn't pinned")
+	accept()
+	h.sshd.setHostKeys(ed25519Signer(t))
+	refused("doesn't match")
+	accept()
+	h.sshd.setHostKeys(ecdsaSigner(t))
+	refused("doesn't match")
+	if _, err := h.svc.PinKey(h.ctx, h.caller, r.ID, h.sshd.authorizedHostKeys()[0], true, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.as("bare", h.key, "deploy")
+	certs = h.sshd.certCount()
+	h.sshd.setHostKeys(ed25519Signer(t))
+	refused("doesn't match")
+	if _, err := h.svc.Deregister(h.ctx, h.caller, r.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	h.register("bare", map[string]string{"env": "prod"})
+	h.as("bare", h.key, "deploy")
+}
+
+// A name that a user gave the host they enrolled, and that a server shared
+// with someone has too, reaches neither, and the refusal says how to reach
+// each. The user's own servers come first, whoever named the host.
+func TestUserNamedHostAndSharedServer(t *testing.T) {
+	t.Parallel()
+	h := newHostEnv(t)
+	if _, err := h.st.DB().Exec(`UPDATE hosts SET named_by_admin = 0`); err != nil {
+		t.Fatal(err)
+	}
+	h.as("db-1", h.key, "deploy")
+	owner, other := h.user("deploy", auth.RoleDeveloper), h.user("zed", auth.RoleDeveloper)
+	pairing := h.env.set("pairing", permissions.ServerConnect)
+	db := h.sharedServer(owner, vmID, "db-1", vms.StateRunning)
+	h.share(db, owner, auth.SubjectUser, h.ivy.ID, pairing.ID)
+	outer := h.mustDial("nobody+x", h.key)
+	for address, login := range map[string]string{"db-1": "<login>", "deploy+db-1": "deploy"} {
+		want := `names both a registered host and a server shared with you; connect to the server "deploy+db-1" shared with you as ` + vmID +
+			`, or to the host "db-1" as ` + login + "+" + h.host.ID
+		if msg := h.refused(address, h.key); !strings.Contains(msg, want) {
+			t.Errorf("%s: %q, want %q", address, msg, want)
+		}
+		if _, errOut, status := run(t, h.mustJump(outer, address+":22", h.key), "whoami"); status == 0 || !strings.Contains(errOut, want) {
+			t.Errorf("a jump to %s: %q, %d", address, errOut, status)
+		}
+	}
+	h.as("deploy+"+h.host.ID, h.key, "deploy")
+	h.as(vmID, h.key, "ivy")
+	// The menu says so too.
+	tm := shell(t, h.mustDial("ivy", h.key))
+	tm.expect("Type a number")
+	tm.send("db-1\r")
+	tm.expect("names both a registered host and a server")
+	// Several servers of the name are all listed.
+	second := h.sharedServer(other, otherID, "db-1", vms.StateRunning)
+	h.share(second, other, auth.SubjectUser, h.ivy.ID, pairing.ID)
+	if msg := h.refused("db-1", h.key); !strings.Contains(msg, `"deploy+db-1" shared with you as `+vmID) ||
+		!strings.Contains(msg, `"zed+db-1" shared with you as `+otherID) || !strings.Contains(msg, "<login>+"+h.host.ID) {
+		t.Errorf("two servers: %q", msg)
 	}
 }

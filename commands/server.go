@@ -263,7 +263,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		// the users its servers are shared with have open is checked
 		// again.
 		SharingChanged: func(ctx context.Context, id string) { authSvc.SharingChanged(ctx, id) }})
-	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
+	// The SSH host keys of servers and registered hosts (§7.11.7).
+	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
+	hostSvc := hosts.New(hosts.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger, Keys: hostKeys,
 		Changed: func(ctx context.Context) { authSvc.LogTemplateWarnings(ctx) },
 		Creator: func(ctx context.Context, id string) (hosts.Caller, bool, error) {
 			return tokenCreator(ctx, authSvc, id)
@@ -530,7 +532,6 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// port and agent forwarding by the user's permission sets (§7.11.4).
 	// ProxyJump to a user's server is a nested gateway connection, not a
 	// port forward (§7.11.2).
-	hostKeys := hostkeys.New(hostkeys.Options{Store: st, Recorder: rec, Version: c.Version(), Clock: c.clock, Logger: logger})
 	connect := gateway.ConnectOptions{Fleet: vmSvc, Templates: tplSvc, Permissions: authSvc.Permissions,
 		User: authSvc.GetUser, Config: mgr.Current, Sharing: authSvc, Hosts: hostSvc, Clock: c.clock, Logger: logger}
 	// Shared servers (§7.17.1): a grant gives nothing while the
@@ -607,6 +608,10 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	hostSvc.OnPolicy(hostRefresher(context.WithoutCancel(ctx), tunnels, c.clock, logger))
 	authSvc.OnAccessChanged(hostAccounts.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { hostAccounts.AccessChanged([]string{id}) })
+	// A host whose pinned keys changed (§7.11.7): connections made with a
+	// key that is held back now end, and its agent reads its plan again,
+	// which can depend on a pinned key.
+	hostKeys.OnChange(hostKeyChanged(context.WithoutCancel(ctx), gw.HostChanged, tunnels, c.clock, logger))
 	authSvc.OnAccessChanged(guests.AccessChanged)
 	authSvc.OnUserDisabled(func(id string) { guests.AccessChanged([]string{id}) })
 	// A server's agent writes its owner's keys for direct access (§7.12),
@@ -663,7 +668,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	authSvc.OnUserDisabled(func(id string) { previewSvc.AccessChanged(context.WithoutCancel(ctx), []string{id}) })
 	webUI, err := ui.New(ui.Options{Logger: logger, Feed: feed, Clock: c.clock, Viewer: viewer, ClientIP: clientIP, Auth: authSvc,
 		Templates: tplSvc, Providers: provSvc, Audit: rec, Config: mgr.Current, VMs: vmSvc, Permissions: authSvc.Permissions,
-		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, HomeCredentials: homeCreds,
+		Reconcile: reconciler, Quotas: quotaSvc, Keys: keyring, Sessions: sessions, Jobs: runSvc, Search: searchIndex, HostKeys: hostKeys, Hosts: hostSvc, HomeCredentials: homeCreds,
 		Homes: homeSvc, Secrets: secretSvc, Dotfiles: dotfilesSvc, Offboard: offboarder, Terminal: true, Live: gw, Previews: previewSvc})
 	if err != nil {
 		return err
@@ -714,7 +719,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 			authapi.Mount(authapi.Options{Service: authSvc, Config: mgr.Current})(r)
 			pkiapi.Mount(pkiapi.Options{PKI: keyring, Logger: logger})(r)
 			templatesapi.Mount(templatesapi.Options{Service: tplSvc, Permissions: authSvc.Permissions, Logger: logger})(r)
-			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Permissions: authSvc.Permissions, Logger: logger,
+			hostsapi.Mount(hostsapi.Options{Service: hostSvc, Keys: hostKeys, Permissions: authSvc.Permissions, Logger: logger,
 				AgentURL: func() string { return mgr.Current().Server.AgentEndpoint().String() }, CAPEM: keyring.TLSCAPEM})(r)
 			providersapi.Mount(providersapi.Options{Service: provSvc})(r)
 			homecredsapi.Mount(homecredsapi.Options{Service: homeCreds, Templates: tplSvc.List})(r)
@@ -1426,6 +1431,20 @@ func hostRefresher(ctx context.Context, tunnels *tunnel.Hub, clk clock.Clock, lo
 		if len(ids) > 0 {
 			go tunnel.RefreshAgents(ctx, tunnels, ids, clk, log)
 		}
+	}
+}
+
+// hostKeyChanged returns the function called when the SSH host keys pinned
+// for a machine changed: for a registered host, checkConns checks the
+// connections to it, and its agent reads its plan again.
+func hostKeyChanged(ctx context.Context, checkConns func(hostID string), tunnels *tunnel.Hub, clk clock.Clock,
+	log *slog.Logger) func(pki.Identity) {
+	return func(id pki.Identity) {
+		if id.Kind != pki.KindHost {
+			return
+		}
+		checkConns(id.ID)
+		tunnel.RefreshAgents(ctx, tunnels, []pki.Identity{id}, clk, log)
 	}
 }
 

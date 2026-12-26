@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -141,7 +140,19 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 	h.sh(t, "mv /tmp/login-cert.pub /tmp/kept; ! "+login+" 2> /dev/null; mv /tmp/kept /tmp/login-cert.pub")
 
+	// The agent reported the host's keys, so its account is reached through
+	// the tunnel.
+	h.keys(t, s, gen.HostHostKeyStatePinned)
+	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
+		t.Fatalf("ssh ada+e2e-host: %q, %v\n%s", out, err, stderr)
+	}
 	h.mapped(t, s)
+	// An admin pasted the key for the other registration, so this one
+	// waits.
+	h.keys(t, s, gen.HostHostKeyStatePending)
+	if out, stderr, err := s.ssh.run("ada+e2e-host", "id -un"); err == nil || !strings.Contains(stderr, "SSH host key") {
+		t.Errorf("ssh ada+e2e-host with a key another host has: %q, %v\n%s", out, err, stderr)
+	}
 	h.own(t, s)
 
 	var hosts gen.HostList
@@ -235,6 +246,20 @@ func stepHost(t *testing.T, s *suite, placed func()) {
 	}
 }
 
+// keys waits until the API says want of the host keys of e2e-host.
+func (h *host) keys(t *testing.T, s *suite, want gen.HostHostKeyState) {
+	t.Helper()
+	eventually(t, 10*time.Second, "the host's keys being "+string(want), func() (bool, string) {
+		_, b := s.api.raw(t, http.MethodGet, "/api/hosts", nil)
+		var hosts gen.HostList
+		if err := json.Unmarshal(b, &hosts); err != nil || len(hosts.Items) == 0 {
+			return false, string(b)
+		}
+		got := hosts.Items[0].HostKeyState
+		return got != nil && *got == want, string(b)
+	})
+}
+
 // trust waits until the API says want of the host's trust in the SSH CA,
 // with an error that holds why.
 func (h *host) trust(t *testing.T, s *suite, want gen.HostCaTrust, why string) {
@@ -297,8 +322,16 @@ func (h *host) mapped(t *testing.T, s *suite) {
 		t.Fatal(err)
 	}
 	var made gen.HostRegistered
-	s.api.do(t, http.MethodPost, "/api/hosts", map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
-		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}, http.StatusCreated, &made)
+	body := map[string]any{"name": "e2e-mapped", "address": address, "port": n, "profile": "e2e-hosts",
+		"host_key": h.sh(t, "cat /etc/ssh/ssh_host_ed25519_key.pub")}
+	// The first registration has the key, which the admin confirms.
+	var refused gen.Error
+	s.api.do(t, http.MethodPost, "/api/hosts", body, http.StatusConflict, &refused)
+	if refused.Error.Code != "key_shared" || refused.Error.Details == nil {
+		t.Fatalf("registering a host whose key another has: %+v", refused.Error)
+	}
+	body["host_key_sharing"] = (*refused.Error.Details)["sharing"]
+	s.api.do(t, http.MethodPost, "/api/hosts", body, http.StatusCreated, &made)
 	out, stderr, err := s.ssh.run("ada+e2e-mapped", "id -un")
 	if err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh ada+e2e-mapped: %q, %v\n%s", out, err, stderr)
@@ -329,8 +362,8 @@ func (h *host) own(t *testing.T, s *suite) {
 		t.Fatalf("ssh e2e-host: %s", stderr)
 	}
 	target := login + "+e2e-host"
-	// The host's key isn't pinned, so no account is made there.
-	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "hasn't pinned") {
+	// The host's key waits for an admin, so no account is made there.
+	if out, stderr, err := s.ssh.run(target, "true"); err == nil || !strings.Contains(stderr, "SSH host key") {
 		t.Fatalf("ssh %s without a pinned key: %q, %v\n%s", target, out, err, stderr)
 	}
 	h.sh(t, "! id "+login+" 2> /dev/null")
@@ -354,25 +387,30 @@ func (h *host) own(t *testing.T, s *suite) {
 			return false, "no host"
 		})
 	}
-	// An admin confirms a host before it is closed the first time.
+	// An admin confirms a host before it is closed the first time, which
+	// also accepts its keys, although another registration has one.
 	enforced(false, gen.HostEnforcementProblemUnconfirmed)
 	var hosts gen.HostList
 	s.api.do(t, http.MethodGet, "/api/hosts", nil, http.StatusOK, &hosts)
 	for _, x := range hosts.Items {
-		if x.Name == "e2e-host" {
-			s.api.do(t, http.MethodPost, "/api/admin/hosts/"+x.Id+"/confirm-gateway-only", nil, http.StatusOK, nil)
+		if x.Name != "e2e-host" {
+			continue
 		}
+		var keys gen.HostKeyList
+		s.api.do(t, http.MethodGet, "/api/hosts/"+x.Id+"/host-keys", nil, http.StatusOK, &keys)
+		if keys.Decisions == nil || len(*keys.Decisions) != 1 || (*keys.Decisions)[0].Sharing == nil {
+			t.Fatalf("the host's keys = %+v", keys)
+		}
+		d := (*keys.Decisions)[0]
+		seen := gen.HostKeyAccept{Fingerprints: []string{}, Sharing: d.Sharing}
+		for _, k := range d.Keys {
+			seen.Fingerprints = append(seen.Fingerprints, k.Fingerprint)
+		}
+		s.api.do(t, http.MethodPost, "/api/admin/hosts/"+x.Id+"/confirm-gateway-only", seen, http.StatusOK, nil)
 	}
-	enforced(false, gen.HostEnforcementProblemNoHostKey)
-	// Nothing pins the key of a host with an agent yet.
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.srv.dataDir, "tidepool.db")+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(`UPDATE host_keys SET state = 'pinned' WHERE target_kind = 'host' AND state = 'pending'`); err != nil {
-		t.Fatal(err)
-	}
+	// The agent reads its plan again right away.
+	enforced(true, "")
+	h.keys(t, s, gen.HostHostKeyStatePinned)
 
 	out, stderr, err := s.ssh.run(target, `id -un; sudo -n id -u; (sleep 604 > /dev/null 2> /dev/null &)`)
 	if err != nil || strings.Join(strings.Fields(out), " ") != login+" 0" {

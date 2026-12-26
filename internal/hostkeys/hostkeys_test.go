@@ -319,7 +319,7 @@ func TestAcceptAndDismiss(t *testing.T) {
 		t.Fatalf("keys = %v", states(ks))
 	}
 	waiting, total, err := e.svc.Attention(e.ctx)
-	if err != nil || total != 2 || len(waiting) != 2 || waiting[0].VMName != "brave-otter" || waiting[0].Owner != "vera" ||
+	if err != nil || total != 1 || len(waiting) != 1 || len(waiting[0].Decisions) != 2 || waiting[0].Name != "brave-otter" || waiting[0].Owner != "vera" ||
 		len(waiting[0].Pinned) != 2 || waiting[0].AgentVersion != "" || waiting[0].AgentCurrent {
 		t.Fatalf("Attention = %+v, %d, %v", waiting, total, err)
 	}
@@ -334,7 +334,7 @@ func TestAcceptAndDismiss(t *testing.T) {
 		byFP[k.Fingerprint] = k
 	}
 	// Accepting replaces the whole pinned set.
-	k, err := e.svc.Accept(e.admin, pki.KindVM, vmID, byFP[Fingerprint(presented)].ID)
+	k, err := e.svc.Accept(e.admin, pki.KindVM, vmID, byFP[Fingerprint(presented)].ID, Confirm{})
 	if err != nil || k.State != StatePinned || k.DecidedBy != "admin-id" || k.DecidedAt == nil {
 		t.Fatalf("Accept = %+v, %v", k, err)
 	}
@@ -350,11 +350,11 @@ func TestAcceptAndDismiss(t *testing.T) {
 		t.Fatalf("Dismiss = %+v, %v", k, err)
 	}
 	// Only the replaced key presented again waits.
-	if waiting, total, _ := e.svc.Attention(e.ctx); total != 1 || waiting[0].Fingerprint != Fingerprint(old) {
+	if waiting, total, _ := e.svc.Attention(e.ctx); total != 1 || waiting[0].Decisions[0].Key.Fingerprint != Fingerprint(old) {
 		t.Errorf("Attention after = %+v", waiting)
 	}
 	// Decided keys and other machines' keys can't be decided.
-	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, k.ID); !errors.Is(err, ErrState) {
+	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, k.ID, Confirm{}); !errors.Is(err, ErrState) {
 		t.Errorf("Accept(retired) = %v", err)
 	}
 	if _, err := e.svc.Dismiss(e.admin, pki.KindVM, "bbbbbbbbbbbbbbbbbbbbbbbbbb", k.ID); !errors.Is(err, ErrNotFound) {
@@ -409,7 +409,7 @@ func TestStoreFailures(t *testing.T) {
 	if _, err := e.svc.List(e.ctx, pki.KindVM, vmID); err == nil {
 		t.Error("List succeeded")
 	}
-	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, ks[0].ID); err == nil {
+	if _, err := e.svc.Accept(e.admin, pki.KindVM, vmID, ks[0].ID, Confirm{}); err == nil {
 		t.Error("Accept succeeded")
 	}
 	if _, _, err := e.svc.Attention(e.ctx); err == nil {

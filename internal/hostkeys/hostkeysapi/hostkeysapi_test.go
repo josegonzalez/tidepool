@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/ssh"
@@ -155,13 +156,11 @@ func TestAgentMessageRefusals(t *testing.T) {
 	h := newHarness(t)
 	handle := AgentMessages(h.keys)[tunnel.MessageHostKeys].Handle
 	vm := pki.Identity{Kind: pki.KindVM, ID: "aaaaaaaaaaaaaaaaaaaaaaaaaa"}
-	line, _ := edLine(t)
-	good, _ := json.Marshal(gen.AgentHostKeysMessage{Keys: []string{line}})
 	for name, c := range map[string]struct {
 		id   pki.Identity
 		body string
 	}{
-		"host":    {pki.Identity{Kind: pki.KindHost, ID: vm.ID}, string(good)},
+		"host":    {pki.Identity{Kind: pki.KindHost, ID: vm.ID}, "{"},
 		"garbage": {vm, "{"},
 		"empty":   {vm, `{"keys": []}`},
 		"bad key": {vm, `{"keys": ["nope"]}`},
@@ -174,7 +173,25 @@ func TestAgentMessageRefusals(t *testing.T) {
 
 func TestWaitingJSON(t *testing.T) {
 	t.Parallel()
-	if out := WaitingJSON(hostkeys.Waiting{}); out.Pinned == nil {
-		t.Error("no pinned keys is null")
+	key := hostkeys.Key{ID: "k1", TargetKind: pki.KindVM, TargetID: "v1", Fingerprint: "SHA256:x", State: hostkeys.StatePending}
+	vm := WaitingJSON(hostkeys.Waiting{TargetKind: pki.KindVM, TargetID: "v1", Name: "one", Decisions: []hostkeys.Decision{{Key: key}, {Key: key}}})
+	if len(vm) != 2 || vm[0].Pinned == nil || *vm[0].VmId != "v1" || vm[0].HostId != nil || vm[0].Decision != nil {
+		t.Errorf("a server's keys = %+v", vm)
+	}
+	now := time.Now()
+	key.TargetKind, key.DecidedBy, key.DecidedAt = pki.KindHost, "agent", &now
+	out := WaitingJSON(hostkeys.Waiting{TargetKind: pki.KindHost, TargetID: "h1", Name: "db-1", ByAdmin: true, Decisions: []hostkeys.Decision{{
+		Key: key, Keys: []hostkeys.Key{key}, Totals: map[string]int{"SHA256:x": 7}, Sharing: "code",
+		Known: []hostkeys.Known{{Fingerprint: "SHA256:x", State: hostkeys.StatePinned, Kind: pki.KindHost, ID: "h2", Name: "db-2", By: "vera", Deregistered: true}}}}})
+	if len(out) != 1 {
+		t.Fatalf("a host's keys = %+v", out)
+	}
+	k := out[0]
+	if k.VmId != nil || *k.HostId != "h1" || *k.HostName != "db-1" || !*k.EnrolledByAdmin || k.Key.DecidedBy != nil || k.Key.DecidedAt != nil {
+		t.Errorf("a host's key = %+v", k)
+	}
+	if d := k.Decision; d.KeyId != "k1" || *d.Sharing != "code" || len(d.Keys) != 1 || d.Keys[0].KnownTotal != 7 || len(d.Keys[0].Known) != 1 ||
+		d.Keys[0].Known[0].By != "vera" || !d.Keys[0].Known[0].Deregistered {
+		t.Errorf("its decision = %+v", d)
 	}
 }

@@ -1,15 +1,19 @@
-// Package hostkeys pins the SSH host keys of the servers the gateway
-// connects to and checks the key each one presents (PRD §7.11.7).
+// Package hostkeys pins the SSH host keys of the servers and registered
+// hosts the gateway connects to and checks the key each one presents (PRD
+// §7.11.7).
 //
-// A server's agent reports its sshd host keys over its mTLS channel, at
+// A machine's agent reports its sshd host keys over its mTLS channel, at
 // bootstrap and whenever they change, and the reported set replaces the
 // pinned one, audited as host_key.update. The gateway's hop checks the
-// key the server's sshd presents against the pinned keys: a key that
+// key the machine's sshd presents against the pinned keys: a key that
 // equals one of them passes; any other is refused before the gateway
 // presents its certificate, recorded (pending when nothing is pinned,
 // changed otherwise), audited once as host_key.mismatch and shown on
 // "Needs attention" until an admin accepts it (host_key.accept) or
-// dismisses it (host_key.dismiss).
+// dismisses it (host_key.dismiss). An admin pastes the key of a host
+// without an agent (host_key.pin). The keys a host's agent reports aren't
+// pinned when another machine is known to have one of them
+// (host_key.held, known.go).
 package hostkeys
 
 import (
@@ -21,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -45,6 +50,9 @@ const (
 const (
 	SourceAgent    = "agent"
 	SourceFirstUse = "first_use"
+	// SourcePasted is a key an admin pasted for an agentless host
+	// (§7.35.1).
+	SourcePasted = "pasted"
 )
 
 // Limits.
@@ -56,8 +64,10 @@ const (
 	// connection can't fill the table; past it, connections are still
 	// refused, and only logged.
 	MaxOpen = 8
-	// ListLimit is the most keys Attention answers.
-	ListLimit = 500
+	// ListLimit is the most machines Attention answers.
+	ListLimit = 100
+	// MaxKnown is the most other machines named for one key.
+	MaxKnown = 5
 	// MaxRetired is the most retired keys kept for one machine, the
 	// newest; older ones are deleted, so an agent reporting new keys
 	// over and over can't fill the table.
@@ -84,6 +94,9 @@ var (
 	// ErrState means the key isn't pending or changed, so there is
 	// nothing to decide.
 	ErrState = errors.New("hostkeys: the key isn't waiting for a decision")
+	// ErrKeysChanged means the keys that accepting one pins aren't those
+	// the admin confirmed.
+	ErrKeysChanged = errors.New("hostkeys: the host's keys changed since they were shown")
 	// ErrBadReport means an agent's report breaks the rules.
 	ErrBadReport = errors.New("hostkeys: the report isn't valid")
 )
@@ -137,6 +150,8 @@ type Service struct {
 	version string
 	clock   clock.Clock
 	log     *slog.Logger
+	// onChange are OnChange's functions.
+	onChange []func(id pki.Identity)
 }
 
 // New returns a Service.
@@ -202,6 +217,7 @@ func scanKey(r scanner) (Key, error) {
 
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // keys reads a machine's keys in the states given, oldest first.
@@ -330,7 +346,7 @@ func (s *Service) mismatch(ctx context.Context, id pki.Identity, key ssh.PublicK
 		// the machine's waiting keys.
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM host_keys WHERE target_kind = ? AND target_id = ?
-			AND state IN (?, ?)`, id.Kind, id.ID, StatePending, StateChanged).Scan(&open); err != nil {
+			AND state IN (?, ?) AND source <> ?`, id.Kind, id.ID, StatePending, StateChanged, SourceAgent).Scan(&open); err != nil {
 			return err
 		}
 		if open >= MaxOpen {
@@ -349,8 +365,24 @@ func (s *Service) mismatch(ctx context.Context, id pki.Identity, key ssh.PublicK
 		if err != nil {
 			return err
 		}
+		m, ok, err := live(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if ok && id.Kind == pki.KindHost {
+			// The key is known for this host now, so one that another
+			// host's agent reported as its own is looked at again.
+			others, err := known(ctx, tx, id.Kind, id.ID, []string{fp})
+			if err != nil {
+				return err
+			}
+			_, rivals := judge(m, others)
+			if err := s.contest(ctx, tx, m, rivals, now); err != nil {
+				return err
+			}
+		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditMismatch, Outcome: audit.OutcomeFailure, Code: state,
-			Actor: &audit.System, Target: audit.Target{Type: id.Kind, ID: id.ID},
+			Actor: &audit.System, Target: m.target(),
 			Details: map[string]any{"presented": fp, "algorithm": key.Type(), "pinned": fingerprints(pinned), "state": state}})
 	})
 	if err != nil {
@@ -367,8 +399,11 @@ func (s *Service) mismatch(ctx context.Context, id pki.Identity, key ssh.PublicK
 // authorized_keys form, as its pinned keys: a set that differs from the
 // pinned one replaces it, audited as host_key.update with the agent as
 // actor. A waiting key the report names is pinned; a pending one it
-// doesn't name becomes changed, since something is pinned now. A report
-// for a server that is terminated is ignored.
+// doesn't name becomes changed, since something is pinned now. When
+// another machine is known to have one of the keys a registered host
+// reports, or an admin dismissed one, none of them is pinned and all wait
+// for an admin (judge), but for those an admin accepted before. A report
+// for a machine that is gone, or for a host without an agent, is ignored.
 func (s *Service) Report(ctx context.Context, id pki.Identity, reported []string) error {
 	if len(reported) == 0 || len(reported) > MaxReported {
 		return fmt.Errorf("%w: a report names 1 to %d keys", ErrBadReport, MaxReported)
@@ -384,85 +419,197 @@ func (s *Service) Report(ctx context.Context, id pki.Identity, reported []string
 		}
 		byFP[Fingerprint(pub)] = pub
 	}
-	newFPs := make([]string, 0, len(byFP))
-	for fp := range byFP {
-		newFPs = append(newFPs, fp)
-	}
-	slices.Sort(newFPs)
 	// The agent sends its keys again now and then, unchanged: that is
 	// answered from a read, with no write.
 	pinned, err := keys(ctx, s.st.ReadDB(), id.Kind, id.ID, StatePinned)
 	if err != nil {
 		return err
 	}
-	if sameSet(pinned, newFPs) {
-		return nil
+	if sameSet(pinned, slices.Sorted(maps.Keys(byFP))) {
+		if ok, err := settled(ctx, s.st.ReadDB(), id, pinned); err != nil || ok {
+			return err
+		}
 	}
-	now := s.clock.Now().UTC()
 	actor := audit.Actor{Kind: audit.KindAgent, ID: id.ID, Name: id.String()}
 	ctx = audit.WithActor(context.WithoutCancel(ctx), actor)
-	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		// Only a live server's agent pins keys: a report for an id no
-		// server has, or a terminated one's, is ignored.
-		var terminated sql.NullTime
-		err := tx.QueryRowContext(ctx, `SELECT terminated_at FROM vms WHERE id = ?`, id.ID).Scan(&terminated)
-		switch {
-		case errors.Is(err, sql.ErrNoRows) || err == nil && terminated.Valid:
-			return nil
-		case err != nil:
-			return err
-		}
-		pinned, err := keys(ctx, tx, id.Kind, id.ID, StatePinned)
-		if err != nil {
-			return err
-		}
-		if sameSet(pinned, newFPs) {
-			return nil
-		}
-		old := fingerprints(pinned)
-		slices.Sort(old)
-		// A change within ReportInterval of the agent's last is ignored;
-		// the agent's next resend makes it.
-		var last sql.NullTime
-		err = tx.QueryRowContext(ctx, `SELECT decided_at FROM host_keys WHERE target_kind = ? AND target_id = ? AND decided_by = ?
-			ORDER BY decided_at DESC LIMIT 1`, id.Kind, id.ID, SourceAgent).Scan(&last)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if last.Valid && len(pinned) > 0 && now.Before(last.Time.Add(ReportInterval)) {
-			s.log.Info("hostkeys: an agent changed its host keys again too soon; waiting for its next report",
-				slog.String("target", id.String()))
-			return nil
-		}
+	return s.st.Tx(ctx, func(tx *sql.Tx) error { return s.reportTx(ctx, tx, id, byFP) })
+}
+
+// settled reports whether nothing speaks against the keys pinned for a
+// machine: a host that was enrolled again keeps its keys, but whoever
+// enrolled it now may count for less than before.
+func settled(ctx context.Context, q querier, id pki.Identity, pinned []Key) (bool, error) {
+	if id.Kind != pki.KindHost {
+		return true, nil
+	}
+	m, _, err := live(ctx, q, id)
+	if err != nil {
+		return false, err
+	}
+	others, err := known(ctx, q, id.Kind, id.ID, agentPins(pinned))
+	hold, rivals := judge(m, speaking(others, pinned))
+	return !hold && !slices.ContainsFunc(rivals, Known.agentPinned), err
+}
+
+// reportTx is Report's change, with the reported keys by fingerprint.
+func (s *Service) reportTx(ctx context.Context, tx *sql.Tx, id pki.Identity, byFP map[string]ssh.PublicKey) error {
+	now := s.clock.Now().UTC()
+	fps := slices.Sorted(maps.Keys(byFP))
+	// Only a live machine's agent pins keys: a report for an id none has,
+	// or a terminated server's, is ignored.
+	m, ok, err := live(ctx, tx, id)
+	if err != nil || !ok || m.agentless {
+		return err
+	}
+	pinned, err := keys(ctx, tx, id.Kind, id.ID, StatePinned)
+	if err != nil {
+		return err
+	}
+	if sameSet(pinned, fps) && id.Kind != pki.KindHost {
+		return nil
+	}
+	old := fingerprints(pinned)
+	slices.Sort(old)
+	// keep are the reported keys an admin accepted for the host, which
+	// stay as they are.
+	keep := map[string]bool{}
+	var hold bool
+	var others, rivals []Known
+	if id.Kind == pki.KindHost {
 		for _, k := range pinned {
-			if _, ok := byFP[k.Fingerprint]; ok {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE id = ?`,
-				StateRetired, SourceAgent, now, k.ID); err != nil {
-				return err
-			}
+			keep[k.Fingerprint] = byFP[k.Fingerprint] != nil && k.DecidedBy != SourceAgent
 		}
-		for _, fp := range newFPs {
-			pub := byFP[fp]
-			if _, err := tx.ExecContext(ctx, `INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint,
-				source, state, seen_at, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (target_kind, target_id, fingerprint) DO UPDATE SET source = excluded.source, state = excluded.state,
-				seen_at = excluded.seen_at, decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
-				newID(), id.Kind, id.ID, pub.Type(), authorized(pub), fp, SourceAgent, StatePinned, now, SourceAgent, now); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ? WHERE target_kind = ? AND target_id = ? AND state = ?`,
-			StateChanged, id.Kind, id.ID, StatePending); err != nil {
+		asked := slices.DeleteFunc(slices.Clone(fps), func(fp string) bool { return keep[fp] })
+		if others, err = known(ctx, tx, id.Kind, id.ID, asked); err != nil {
 			return err
 		}
-		if err := pruneRetired(ctx, tx, id.Kind, id.ID); err != nil {
+		others = speaking(others, pinned)
+		hold, rivals = judge(m, others)
+	}
+	mine, err := agentKeys(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	for fp := range byFP {
+		hold = hold || mine[fp].dismissed && !keep[fp]
+	}
+	if !hold && sameSet(pinned, fps) || hold && heldAlready(pinned, mine, fps, keep) {
+		// Nothing changes here, but a host that was enrolled again may now
+		// speak against another.
+		return s.contest(ctx, tx, m, rivals, now)
+	}
+	// A change within ReportInterval of the agent's last is ignored;
+	// the agent's next resend makes it.
+	var last sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT decided_at FROM host_keys WHERE target_kind = ? AND target_id = ? AND decided_by = ?
+		ORDER BY decided_at DESC LIMIT 1`, id.Kind, id.ID, SourceAgent).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if last.Valid && (len(pinned) > 0 || id.Kind == pki.KindHost) && now.Before(last.Time.Add(ReportInterval)) {
+		s.log.Info("hostkeys: an agent changed its host keys again too soon; waiting for its next report",
+			slog.String("target", id.String()))
+		return nil
+	}
+	// What the agent no longer reports isn't its machine's any more.
+	for _, k := range pinned {
+		if byFP[k.Fingerprint] == nil {
+			mine[k.Fingerprint] = agentKey{waits: true}
+		}
+	}
+	for fp, k := range mine {
+		if byFP[fp] != nil || !k.waits {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE target_kind = ?
+			AND target_id = ? AND fingerprint = ?`, StateRetired, SourceAgent, now, id.Kind, id.ID, fp); err != nil {
 			return err
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditUpdate, Target: audit.Target{Type: id.Kind, ID: id.ID},
-			Details: map[string]any{"old": old, "new": newFPs}})
-	})
+	}
+	state := StatePinned
+	if hold {
+		state = StatePending
+	}
+	var set []string
+	for _, fp := range fps {
+		if keep[fp] || hold && mine[fp].dismissed {
+			continue
+		}
+		set = append(set, fp)
+		pub := byFP[fp]
+		if _, err := tx.ExecContext(ctx, `INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint,
+			source, state, seen_at, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (target_kind, target_id, fingerprint) DO UPDATE SET source = excluded.source, state = excluded.state,
+			seen_at = excluded.seen_at, decided_by = excluded.decided_by, decided_at = excluded.decided_at, contested = 0`,
+			newID(), id.Kind, id.ID, pub.Type(), authorized(pub), fp, SourceAgent, state, now, SourceAgent, now); err != nil {
+			return err
+		}
+	}
+	if err := relabel(ctx, tx, id.Kind, id.ID); err != nil {
+		return err
+	}
+	if err := s.contest(ctx, tx, m, rivals, now); err != nil {
+		return err
+	}
+	if err := pruneRetired(ctx, tx, id.Kind, id.ID); err != nil {
+		return err
+	}
+	s.changed(tx, id)
+	if hold {
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditHeld, Outcome: audit.OutcomeFailure, Target: m.target(),
+			Details: map[string]any{"old": old, "held": append([]string{}, set...), "known": allDetails(others)}})
+	}
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditUpdate, Target: m.target(),
+		Details: map[string]any{"old": old, "new": fps}})
+}
+
+// agentKey is a key of a machine that its agent reported, waiting for an
+// admin, or that an admin dismissed when it did.
+type agentKey struct{ waits, dismissed bool }
+
+// agentKeys are a machine's keys of the kind agentKey says, by their
+// fingerprints.
+func agentKeys(ctx context.Context, tx *sql.Tx, id pki.Identity) (map[string]agentKey, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT fingerprint, source = ? AND state IN ('pending', 'changed'), dismissed FROM host_keys
+		WHERE target_kind = ? AND target_id = ?`, SourceAgent, id.Kind, id.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]agentKey{}
+	for rows.Next() {
+		var fp string
+		var k agentKey
+		if err := rows.Scan(&fp, &k.waits, &k.dismissed); err != nil {
+			return nil, err
+		}
+		if k.waits || k.dismissed {
+			out[fp] = k
+		}
+	}
+	return out, rows.Err()
+}
+
+// heldAlready reports whether a machine's keys are as a report that is
+// held back leaves them: only the keys in keep are pinned, and the others
+// of the report, and no more, wait or were dismissed.
+func heldAlready(pinned []Key, mine map[string]agentKey, fps []string, keep map[string]bool) bool {
+	for _, k := range pinned {
+		if !keep[k.Fingerprint] {
+			return false
+		}
+	}
+	for _, fp := range fps {
+		if !keep[fp] && !mine[fp].waits && !mine[fp].dismissed {
+			return false
+		}
+	}
+	for fp, k := range mine {
+		if k.waits && !slices.Contains(fps, fp) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameSet reports whether the pinned keys are the fingerprints, sorted.
@@ -473,10 +620,11 @@ func sameSet(pinned []Key, fps []string) bool {
 }
 
 // pruneRetired deletes a machine's retired keys past the newest
-// MaxRetired.
+// MaxRetired, but for those an admin dismissed, which would be pinned from
+// a report once forgotten.
 func pruneRetired(ctx context.Context, tx *sql.Tx, kind, id string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM host_keys WHERE id IN (SELECT id FROM host_keys WHERE target_kind = ?
-		AND target_id = ? AND state = ? ORDER BY decided_at DESC, seen_at DESC, id LIMIT -1 OFFSET ?)`,
+		AND target_id = ? AND state = ? AND NOT dismissed ORDER BY decided_at DESC, seen_at DESC, id LIMIT -1 OFFSET ?)`,
 		kind, id, StateRetired, MaxRetired)
 	return err
 }
@@ -495,8 +643,9 @@ func (s *Service) List(ctx context.Context, kind, id string) ([]Key, error) {
 	return append(pinned, waiting...), nil
 }
 
-// decide moves a waiting key of a machine, under the admin in ctx.
-func (s *Service) decide(ctx context.Context, kind, id, keyID string, fn func(tx *sql.Tx, k Key, by string, now time.Time) error) (Key, error) {
+// decide moves a waiting key of a machine, under the admin in ctx, or with
+// confirm one pinned for a registered host on its agent's word.
+func (s *Service) decide(ctx context.Context, kind, id, keyID string, confirm bool, fn func(tx *sql.Tx, m machine, k Key, by string, now time.Time) error) (Key, error) {
 	actor := audit.ActorFrom(ctx)
 	now := s.clock.Now().UTC()
 	var out Key
@@ -509,10 +658,15 @@ func (s *Service) decide(ctx context.Context, kind, id, keyID string, fn func(tx
 		if err != nil {
 			return err
 		}
-		if k.State != StatePending && k.State != StateChanged {
+		if k.State != StatePending && k.State != StateChanged && (!confirm || !k.agentPinned()) {
 			return ErrState
 		}
-		if err := fn(tx, k, actor.ID, now); err != nil {
+		// A key of a machine that is gone can still be decided.
+		m, _, err := live(ctx, tx, pki.Identity{Kind: kind, ID: id})
+		if err != nil {
+			return err
+		}
+		if err := fn(tx, m, k, actor.ID, now); err != nil {
 			return err
 		}
 		if err := pruneRetired(ctx, tx, kind, id); err != nil {
@@ -524,41 +678,182 @@ func (s *Service) decide(ctx context.Context, kind, id, keyID string, fn func(tx
 	return out, err
 }
 
+// Confirm is what an admin saw of a registered host's keys when they
+// decided to accept them.
+type Confirm struct {
+	// Fingerprints are all the keys that are accepted at once.
+	Fingerprints []string
+	// Sharing confirms the other machines that have one of them
+	// (Decision.Sharing), "" for none.
+	Sharing string
+}
+
 // Accept pins a key a machine presented that is waiting for a decision,
 // in place of every key pinned before, which are retired: a machine
 // whose key changed is no longer vouched for by its old keys. Audited as
-// host_key.accept, naming the key and the keys it replaced.
-func (s *Service) Accept(ctx context.Context, kind, id, keyID string) (Key, error) {
-	return s.decide(ctx, kind, id, keyID, func(tx *sql.Tx, k Key, by string, now time.Time) error {
-		pinned, err := keys(ctx, tx, kind, id, StatePinned)
+// host_key.accept, naming the key and the keys it replaced. A key that a
+// host's agent reported and that was held back is pinned with the others
+// the agent reported, beside those pinned already.
+//
+// For a host, c must be what is accepted: ErrKeysChanged when the keys are
+// others, as when the agent reported one more meanwhile, and a *SharedError
+// when other machines have one of them and c doesn't confirm exactly
+// these. Whoever is root on one of the hosts can then reach the others with
+// the logins Tidepool grants on the first. The admin vouches for the shared
+// keys at every host that has them pinned.
+//
+// It also takes a key pinned for a host on its agent's word: the keys the
+// agent reported stay pinned, as the admin's decision now, so no other
+// host's report puts them on hold.
+func (s *Service) Accept(ctx context.Context, kind, id, keyID string, c Confirm) (Key, error) {
+	return s.decide(ctx, kind, id, keyID, true, func(tx *sql.Tx, m machine, k Key, by string, now time.Time) error {
+		set, replaced := []Key{k}, []Key(nil)
+		var err error
+		if k.Source == SourceAgent {
+			set, err = reportedKeys(ctx, tx, kind, id)
+		} else {
+			replaced, err = keys(ctx, tx, kind, id, StatePinned)
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE target_kind = ?
-			AND target_id = ? AND state = ?`, StateRetired, by, now, kind, id, StatePinned); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE id = ?`,
-			StatePinned, by, now, k.ID); err != nil {
-			return err
-		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditAccept, Target: audit.Target{Type: kind, ID: id},
-			Details: map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State,
-				"replaced": fingerprints(pinned)}})
+		return s.acceptTx(ctx, tx, m, k, set, replaced, c, by, now)
 	})
+}
+
+// AcceptReportedTx accepts, inside tx and as Accept does, the keys that a
+// live registered host's agent reported and no admin decided on. It reports
+// whether there were any; without, c must name none.
+func (s *Service) AcceptReportedTx(ctx context.Context, tx *sql.Tx, id string, c Confirm) (bool, error) {
+	set, err := reportedKeys(ctx, tx, pki.KindHost, id)
+	if err != nil {
+		return false, err
+	}
+	if len(set) == 0 {
+		if len(c.Fingerprints) > 0 {
+			return false, ErrKeysChanged
+		}
+		return false, nil
+	}
+	m, ok, err := live(ctx, tx, pki.Identity{Kind: pki.KindHost, ID: id})
+	if err == nil && !ok {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.acceptTx(ctx, tx, m, set[0], set, nil, c, audit.ActorFrom(ctx).ID, s.clock.Now().UTC())
+}
+
+// acceptTx pins the keys in set for m under the admin by, in place of
+// those replaced, once c confirms them for a host. k names the decision.
+func (s *Service) acceptTx(ctx context.Context, tx *sql.Tx, m machine, k Key, set, replaced []Key, c Confirm, by string, now time.Time) error {
+	kind, id := m.kind, m.id
+	var also []Known
+	if kind == pki.KindHost {
+		confirmed := slices.Compact(slices.Sorted(slices.Values(c.Fingerprints)))
+		if !sameSet(set, confirmed) {
+			return ErrKeysChanged
+		}
+		var err error
+		if also, err = known(ctx, tx, kind, id, confirmed); err != nil {
+			return err
+		}
+		if code := sharing(also); code != c.Sharing {
+			return &SharedError{Known: also, Sharing: code}
+		}
+	}
+	for _, r := range replaced {
+		if err := setState(ctx, tx, r.ID, StateRetired, by, now); err != nil {
+			return err
+		}
+	}
+	for _, a := range set {
+		if err := setState(ctx, tx, a.ID, StatePinned, by, now); err != nil {
+			return err
+		}
+	}
+	for _, a := range also {
+		if !a.agentPinned() {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET decided_by = ?, decided_at = ? WHERE target_kind = ? AND target_id = ?
+			AND fingerprint = ?`, by, now, a.Kind, a.ID, a.Fingerprint); err != nil {
+			return err
+		}
+	}
+	if err := relabel(ctx, tx, kind, id); err != nil {
+		return err
+	}
+	s.changed(tx, pki.Identity{Kind: kind, ID: id})
+	d := map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State, "replaced": fingerprints(replaced)}
+	if len(set) > 1 {
+		d["accepted"] = fingerprints(set)
+	}
+	SharedDetails(d, also)
+	return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditAccept, Target: m.target(), Details: d})
+}
+
+// SharedDetails adds the other machines an admin confirmed to the details
+// of an audit entry.
+func SharedDetails(d map[string]any, also []Known) {
+	if len(also) > 0 {
+		d["shared_with"], d["shared_total"] = allDetails(also), len(machines(also))
+	}
+}
+
+// agentPinned reports whether the key is pinned for a registered host on
+// its agent's word alone.
+func (k Key) agentPinned() bool {
+	return k.TargetKind == pki.KindHost && k.State == StatePinned && k.DecidedBy == SourceAgent
+}
+
+// reportedKeys are the keys a machine's agent reported that no admin
+// decided on: those that wait, and a registered host's pinned ones.
+func reportedKeys(ctx context.Context, tx *sql.Tx, kind, id string) ([]Key, error) {
+	ks, err := keys(ctx, tx, kind, id, StatePending, StateChanged, StatePinned)
+	return slices.DeleteFunc(ks, func(k Key) bool { return k.Source != SourceAgent || k.State == StatePinned && !k.agentPinned() }), err
+}
+
+// heldKeys are the keys a machine's agent reported that wait for an admin.
+func heldKeys(ctx context.Context, tx *sql.Tx, kind, id string) ([]Key, error) {
+	ks, err := keys(ctx, tx, kind, id, StatePending, StateChanged)
+	return slices.DeleteFunc(ks, func(k Key) bool { return k.Source != SourceAgent }), err
+}
+
+func setState(ctx context.Context, tx *sql.Tx, keyID, state, by string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ?,
+		dismissed = dismissed AND ?1 <> 'pinned', contested = contested AND ?1 <> 'pinned' WHERE id = ?`, state, by, now, keyID)
+	return err
 }
 
 // Dismiss drops a key a machine presented that is waiting for a
 // decision without pinning it, as one an admin found was an attempt to
-// stand in for the machine. Audited as host_key.dismiss.
+// stand in for the machine. Audited as host_key.dismiss. A key a host's
+// agent reported is dismissed with the others it reported, and its reports
+// don't pin them again.
 func (s *Service) Dismiss(ctx context.Context, kind, id, keyID string) (Key, error) {
-	return s.decide(ctx, kind, id, keyID, func(tx *sql.Tx, k Key, by string, now time.Time) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET state = ?, decided_by = ?, decided_at = ? WHERE id = ?`,
-			StateRetired, by, now, k.ID); err != nil {
-			return err
+	return s.decide(ctx, kind, id, keyID, false, func(tx *sql.Tx, m machine, k Key, by string, now time.Time) error {
+		set := []Key{k}
+		if k.Source == SourceAgent {
+			var err error
+			if set, err = heldKeys(ctx, tx, kind, id); err != nil {
+				return err
+			}
 		}
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditDismiss, Target: audit.Target{Type: kind, ID: id},
-			Details: map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State}})
+		for _, a := range set {
+			if err := setState(ctx, tx, a.ID, StateRetired, by, now); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE host_keys SET dismissed = dismissed OR source = ? WHERE id = ?`, SourceAgent, a.ID); err != nil {
+				return err
+			}
+		}
+		d := map[string]any{"fingerprint": k.Fingerprint, "algorithm": k.Algorithm, "was": k.State}
+		if len(set) > 1 {
+			d["dismissed"] = fingerprints(set)
+		}
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: auditDismiss, Target: m.target(), Details: d})
 	})
 }
 
@@ -570,14 +865,93 @@ func ForgetTx(ctx context.Context, tx *sql.Tx, kind, id string) error {
 	return err
 }
 
-// Waiting is a key waiting for an admin's decision, with its server.
+// Decision is what an admin decides about a machine's keys at once: a key
+// it presented, or all those a registered host's agent reported.
+type Decision struct {
+	// Key names the decision, and Keys are all that accepting it pins.
+	Key  Key
+	Keys []Key
+	// Known are the other machines that have one of Keys, at most MaxKnown
+	// for each, and Totals how many have each, by fingerprint.
+	Known  []Known
+	Totals map[string]int
+	// Sharing confirms these machines (Confirm), "" for none.
+	Sharing string
+}
+
+// At are the other machines in Known that have the key.
+func (d Decision) At(fingerprint string) []Known {
+	return slices.DeleteFunc(slices.Clone(d.Known), func(k Known) bool { return k.Fingerprint != fingerprint })
+}
+
+// decisions are the decisions about a machine's keys ks, those pinned and
+// waiting. byFP is where each key is known.
+func decisions(kind, id string, ks []Key, byFP map[string][]Known) []Decision {
+	var out []Decision
+	var reported []Key
+	for _, k := range ks {
+		switch {
+		case k.State == StatePinned && !k.agentPinned():
+		case k.Source == SourceAgent:
+			reported = append(reported, k)
+		default:
+			out = append(out, Decision{Key: k, Keys: []Key{k}})
+		}
+	}
+	if len(reported) > 0 {
+		out = slices.Insert(out, 0, Decision{Key: reported[0], Keys: reported})
+	}
+	if kind != pki.KindHost {
+		return out
+	}
+	for i := range out {
+		d := &out[i]
+		var all []Known
+		d.Totals = map[string]int{}
+		for _, k := range d.Keys {
+			at := others(byFP[k.Fingerprint], kind, id)
+			all = append(all, at...)
+			d.Totals[k.Fingerprint] = len(at)
+			d.Known = append(d.Known, at[:min(len(at), MaxKnown)]...)
+		}
+		d.Sharing = sharing(all)
+	}
+	return out
+}
+
+// Decisions are what an admin can decide about a registered host's keys:
+// those that wait, and those pinned on its agent's word, which accepting
+// protects (Accept).
+func (s *Service) Decisions(ctx context.Context, id string) ([]Decision, error) {
+	q := s.st.ReadDB()
+	ks, err := keys(ctx, q, pki.KindHost, id, StatePinned, StatePending, StateChanged)
+	if err != nil {
+		return nil, err
+	}
+	byFP, err := knownKeys(ctx, q, fingerprints(ks))
+	return decisions(pki.KindHost, id, ks, byFP), err
+}
+
+// Waiting is a machine with keys that wait for an admin's decision.
 type Waiting struct {
-	Key
-	// VMName and Owner name the server.
-	VMName, Owner string
-	// Pinned are the server's pinned fingerprints.
+	TargetKind, TargetID string
+	// Name is the server's or host's name, and Owner the username of the
+	// server's owner or of who registered or enrolled the host, as an
+	// admin when ByAdmin is set.
+	Name, Owner string
+	ByAdmin     bool
+	// Agentless is set for a host without an agent, whose keys only an
+	// admin decides about.
+	Agentless bool
+	// Pinned are the machine's pinned fingerprints.
 	Pinned []string
-	// AgentVersion is the version the server's agent last said hello
+	// Decisions are those to make: the one about the keys the host's agent
+	// reported first, then one for each key the machine presented.
+	Decisions []Decision
+	// Dismissed is set when an admin dismissed a key the host's agent
+	// reported, which can hold back the others (Report).
+	Dismissed bool
+	// AgentVersion is the version the machine's agent last said hello
 	// with, empty when it never did, and AgentCurrent says it is the
 	// control server's: an agent of another version doesn't report its
 	// keys until it upgrades (§7.11.7).
@@ -585,19 +959,27 @@ type Waiting struct {
 	AgentCurrent bool
 }
 
-// Attention is the keys waiting for a decision, of servers that aren't
-// terminated, the oldest ListLimit, with their total.
+// Attention is the machines with keys waiting for a decision, servers that
+// aren't terminated and hosts that aren't deregistered, at most ListLimit,
+// with their total. Those whose key changed come first, and among them, and
+// the rest, each owner's oldest before anyone's second, so the hosts of one
+// user can't push another's off the list.
 func (s *Service) Attention(ctx context.Context) ([]Waiting, int, error) {
-	const from = ` FROM host_keys k JOIN vms v ON k.target_kind = 'vm' AND v.id = k.target_id
-		LEFT JOIN users u ON u.id = v.owner_id
-		WHERE k.state IN ('pending', 'changed') AND v.terminated_at IS NULL`
+	const from = ` FROM (SELECT target_kind, target_id, max(state = 'changed') AS changed, min(seen_at) AS seen FROM host_keys
+			WHERE state IN ('pending', 'changed') GROUP BY target_kind, target_id) k
+		LEFT JOIN vms v ON k.target_kind = 'vm' AND v.id = k.target_id AND v.terminated_at IS NULL
+		LEFT JOIN hosts h ON k.target_kind = 'host' AND h.id = k.target_id AND h.deregistered_at IS NULL
+		LEFT JOIN users u ON u.id = coalesce(h.agent_enrolled_by, h.enrolled_by, v.owner_id)
+		WHERE coalesce(h.id, v.id) IS NOT NULL`
+	q := s.st.ReadDB()
 	var total int
-	if err := s.st.ReadDB().QueryRowContext(ctx, `SELECT count(*)`+from).Scan(&total); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*)`+from).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT k.id, k.target_kind, k.target_id, k.algorithm, k.public_key, k.fingerprint,
-		k.source, k.state, k.seen_at, coalesce(k.decided_by, ''), k.decided_at, v.name, coalesce(u.username, ''), coalesce(v.agent_version, '')`+from+`
-		ORDER BY k.seen_at, k.id LIMIT ?`, ListLimit)
+	rows, err := q.QueryContext(ctx, `SELECT k.target_kind, k.target_id, coalesce(h.name, v.name), coalesce(u.username, ''),
+		coalesce(h.enrolled_by_admin, 0), coalesce(h.mode, '') = 'agentless', coalesce(h.agent_version, v.agent_version, '')`+from+`
+		ORDER BY k.changed DESC, row_number() OVER (PARTITION BY k.changed, coalesce(h.agent_enrolled_by, h.enrolled_by, v.owner_id)
+			ORDER BY k.seen, k.target_id), k.seen, k.target_id LIMIT ?`, ListLimit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -605,9 +987,7 @@ func (s *Service) Attention(ctx context.Context) ([]Waiting, int, error) {
 	var out []Waiting
 	for rows.Next() {
 		var w Waiting
-		var decided sql.NullTime
-		if err := rows.Scan(&w.ID, &w.TargetKind, &w.TargetID, &w.Algorithm, &w.PublicKey, &w.Fingerprint, &w.Source, &w.State,
-			&w.SeenAt, &w.DecidedBy, &decided, &w.VMName, &w.Owner, &w.AgentVersion); err != nil {
+		if err := rows.Scan(&w.TargetKind, &w.TargetID, &w.Name, &w.Owner, &w.ByAdmin, &w.Agentless, &w.AgentVersion); err != nil {
 			return nil, 0, err
 		}
 		w.AgentCurrent = w.AgentVersion != "" && w.AgentVersion == s.version
@@ -617,12 +997,38 @@ func (s *Service) Attention(ctx context.Context) ([]Waiting, int, error) {
 		return nil, 0, err
 	}
 	_ = rows.Close()
+	// Each machine's keys are read once, and then where all of them are
+	// known, also once.
+	ks := make([][]Key, len(out))
+	fps := map[string]bool{}
 	for i := range out {
-		pinned, err := keys(ctx, s.st.ReadDB(), out[i].TargetKind, out[i].TargetID, StatePinned)
-		if err != nil {
+		w := &out[i]
+		if ks[i], err = keys(ctx, q, w.TargetKind, w.TargetID, StatePinned, StatePending, StateChanged); err != nil {
 			return nil, 0, err
 		}
-		out[i].Pinned = fingerprints(pinned)
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM host_keys WHERE target_kind = ? AND target_id = ? AND dismissed)`,
+			w.TargetKind, w.TargetID).Scan(&w.Dismissed); err != nil {
+			return nil, 0, err
+		}
+		for _, k := range ks[i] {
+			fps[k.Fingerprint] = true
+		}
+	}
+	byFP, err := knownKeys(ctx, q, slices.Sorted(maps.Keys(fps)))
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range out {
+		w := &out[i]
+		for _, k := range ks[i] {
+			if k.State == StatePinned {
+				w.Pinned = append(w.Pinned, k.Fingerprint)
+			}
+		}
+		w.Decisions = slices.DeleteFunc(decisions(w.TargetKind, w.TargetID, ks[i], byFP), func(d Decision) bool {
+			// Pinned keys an admin could accept don't need attention.
+			return !slices.ContainsFunc(d.Keys, func(k Key) bool { return k.State != StatePinned })
+		})
 	}
 	return out, total, nil
 }

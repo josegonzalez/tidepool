@@ -5530,6 +5530,185 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/hosts/{id}/host-keys:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The host id.
+        schema:
+          type: string
+    get:
+      operationId: listHostHostKeys
+      tags: [Hosts]
+      summary: Read a host's SSH host keys
+      description: |
+        The SSH host keys Tidepool pinned for the host (PRD §7.11.7), then
+        those that wait for an admin's decision, each oldest first: keys it
+        presented to the gateway that aren't pinned, and keys its agent
+        reported while one of them is known for another machine. For whoever
+        can see the host.
+      responses:
+        "200":
+          description: The keys.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKeyList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: pinHostHostKey
+      tags: [Hosts]
+      summary: Pin an agentless host's SSH host key
+      description: |
+        Pins a pasted SSH host key, or a `known_hosts` line for the host's
+        address and port, beside the keys pinned already, as for another key
+        type or before the host's key changes, or in their place with
+        `replace`. A host whose agent reported the same key as its own loses
+        it until an admin decides. When another machine has the key at all,
+        it answers `409 key_shared`, as accepting one does, unless `sharing`
+        confirms these machines. A host with an agent answers `409
+        agent_host`: its agent reports its keys. Audited as `host_key.pin`.
+        Admins only. The body is JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyPin"
+      responses:
+        "200":
+          description: The host's keys, as from GET.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKeyList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/hosts/{id}/host-keys/{key_id}/accept:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The host id.
+        schema:
+          type: string
+      - $ref: "#/components/parameters/HostKeyIDPath"
+    post:
+      operationId: acceptHostHostKey
+      tags: [Hosts]
+      summary: Accept a host's SSH host key
+      description: |
+        Pins a key that waits for a decision (PRD §7.11.7). One the host
+        presented to the gateway replaces every key pinned before. One its
+        agent reported is pinned with the others the agent reported. The
+        body names all the keys this pins, as the host's key list or the
+        needs attention list shows them (`decision`), and when they are
+        others by now, it answers `409 keys_changed`. When other machines
+        have one of them, waiting, pinned or from before, it answers `409
+        key_shared`, with their list and a `sharing` code in the details,
+        unless the body has the code of exactly these machines: whoever is
+        root on one of the hosts can then reach the others with the logins
+        Tidepool grants on the first. The key then stays with the other
+        hosts that have it pinned as well.
+        Audited as `host_key.accept`. A key pinned on the agent's word can be
+        accepted too, with the others the agent reported, so that no other
+        host's report puts them on hold. Any other key that isn't waiting
+        answers `409 conflict`. Admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyAccept"
+      responses:
+        "200":
+          description: The pinned key.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/admin/hosts/{id}/host-keys/{key_id}/dismiss:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The host id.
+        schema:
+          type: string
+      - $ref: "#/components/parameters/HostKeyIDPath"
+    post:
+      operationId: dismissHostHostKey
+      tags: [Hosts]
+      summary: Dismiss a host's SSH host key
+      description: |
+        Drops a key that waits for a decision without pinning it (PRD
+        §7.11.7). One the host's agent reported is dismissed with the others
+        it reported, and its reports don't pin them again. Audited as
+        `host_key.dismiss`. A key that isn't waiting answers `409 conflict`.
+        Admins only.
+      responses:
+        "200":
+          description: The dismissed key, now `retired`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostKey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /api/admin/hosts/{id}:
     patch:
       operationId: updateHost
@@ -5589,9 +5768,16 @@ paths:
         **Warning:** once it is closed, every login to its sshd with a key or
         password stops working, also those of automation such as backups,
         deploys, Ansible and git over SSH. It lasts until the host is enrolled
-        again or deregistered, whatever its profile; confirming again changes
-        nothing. An agentless host answers `409 agentless_host`. Audited as
-        `host.enforcement_confirm`. Admins only.
+        again or deregistered, whatever its profile. It also accepts the SSH
+        host keys the host's agent reported, so another host that reports one
+        can't put them on hold (§7.11.7): `fingerprints` are all of those no
+        admin decided on yet, as in `decisions` of the host's keys, and empty
+        when there are none. `409 keys_changed` when they are others by now,
+        and `409 key_shared` when other machines have one, unless `sharing`
+        is the code of exactly these. Confirming again accepts the keys
+        reported since, and otherwise changes nothing. An agentless host
+        answers `409 agentless_host`. Audited as `host.enforcement_confirm`,
+        and the keys as `host_key.accept`. Admins only.
       parameters:
         - name: id
           in: path
@@ -5599,6 +5785,12 @@ paths:
           description: The host id.
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostKeyAccept"
       responses:
         "200":
           description: The host.
@@ -5609,6 +5801,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Host"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -5617,6 +5811,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
         "500":
           $ref: "#/components/responses/InternalError"
   /api/host-join-tokens:
@@ -11965,16 +12163,16 @@ components:
         host_keys:
           type: array
           description: |
-            The SSH host keys servers presented that wait for an admin to
-            accept or dismiss them (PRD §7.11.7), oldest first; at most
-            500.
-          maxItems: 500
+            The SSH host keys that wait for an admin to accept or dismiss
+            them (PRD §7.11.7), one entry for each decision, of at most 100
+            servers and hosts. Those whose key changed come first, and then
+            each owner's oldest before anyone's second.
           items:
             $ref: "#/components/schemas/NeedsAttentionHostKey"
         host_keys_total:
           type: integer
           minimum: 0
-          description: How many host keys wait; more than host_keys holds when the list is cut at 500.
+          description: How many servers and hosts have keys that wait; more than host_keys has when the list is cut at 100.
     NeedsAttentionHeldServer:
       type: object
       required: [vm, reason, held_since]
@@ -12052,14 +12250,16 @@ components:
         source:
           type: string
           enum: [agent, first_use, pasted]
-          description: The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it when registering an agentless host.
+          description: The machine's agent reported it, the machine presented it to the gateway, or an admin pasted it for an agentless host.
         state:
           type: string
           enum: [pinned, pending, changed, retired]
           description: |
             `pinned` keys pass; `pending` was presented while nothing was
             pinned and `changed` didn't match the pinned keys, both waiting
-            for an admin; `retired` keys were replaced or dismissed.
+            for an admin; `retired` keys were replaced or dismissed. Keys
+            the agent of a registered host reported wait too when one of
+            them is known for another machine.
         seen_at:
           type: string
           format: date-time
@@ -12091,9 +12291,66 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HostKey"
+        decisions:
+          type: array
+          description: What an admin can decide about a registered host's keys, those that wait and those pinned on its agent's word. Only admins get it.
+          items:
+            $ref: "#/components/schemas/HostKeyDecision"
+    HostKeyDecision:
+      type: object
+      description: The keys of a registered host that are accepted at once, a key it presented or all that its agent reported, and who else has them.
+      required: [key_id, keys]
+      additionalProperties: false
+      properties:
+        key_id:
+          type: string
+          description: The key that names the decision; the id of any of its keys does.
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostKeyDecisionKey"
+        sharing:
+          type: string
+          description: Confirms the other machines that have one of the keys; absent when none has. It changes with them.
+    HostKeyDecisionKey:
+      type: object
+      required: [id, algorithm, fingerprint, known, known_total]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        algorithm:
+          type: string
+        fingerprint:
+          type: string
+        known:
+          type: array
+          description: The other machines that have the key, at most 5. They are copies of one another, or one passes itself off as another.
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/KnownHostKey"
+        known_total:
+          type: integer
+          minimum: 0
+          description: How many other machines have the key.
+    HostKeyAccept:
+      type: object
+      required: [fingerprints]
+      additionalProperties: false
+      properties:
+        fingerprints:
+          type: array
+          description: The fingerprints of all the keys this accepts.
+          maxItems: 64
+          items:
+            type: string
+        sharing:
+          type: string
+          description: The decision's `sharing` code, when other machines have one of the keys.
     NeedsAttentionHostKey:
       type: object
-      required: [key, vm_id, vm_name, owner, pinned]
+      description: A key of a server (`vm_id`, `vm_name`) or of a registered host (`host_id`, `host_name`).
+      required: [key, owner, pinned]
       additionalProperties: false
       properties:
         key:
@@ -12102,14 +12359,65 @@ components:
           type: string
         vm_name:
           type: string
+        host_id:
+          type: string
+        host_name:
+          type: string
         owner:
           type: string
-          description: The server owner's username.
+          description: The username of the server's owner, or of who registered or enrolled the host.
+        enrolled_by_admin:
+          type: boolean
+          description: Whether an admin registered the host or enrolled it last. Hosts only.
         pinned:
           type: array
-          description: The fingerprints pinned for the server now.
+          description: The fingerprints pinned for the machine now.
           items:
             type: string
+        decision:
+          $ref: "#/components/schemas/HostKeyDecision"
+          description: What accepting the key pins. Hosts only.
+    KnownHostKey:
+      type: object
+      required: [fingerprint, state, kind, id, name, by, by_admin, deregistered]
+      additionalProperties: false
+      properties:
+        fingerprint:
+          type: string
+        state:
+          type: string
+          enum: [pinned, pending, changed, retired]
+          description: The key's state at the other machine.
+        kind:
+          type: string
+          enum: [vm, host]
+        id:
+          type: string
+        name:
+          type: string
+        by:
+          type: string
+          description: The username of the server's owner, or of who registered or enrolled the host.
+        by_admin:
+          type: boolean
+          description: Whether an admin registered the host or enrolled it last.
+        deregistered:
+          type: boolean
+          description: Whether the host was deregistered. Its sshd may trust the SSH CA still.
+    HostKeyPin:
+      type: object
+      required: [host_key]
+      additionalProperties: false
+      properties:
+        host_key:
+          type: string
+          description: The host's SSH public key without options, or a `known_hosts` line for its address and port, as when registering it.
+        replace:
+          type: boolean
+          description: Retire the keys pinned already.
+        sharing:
+          type: string
+          description: The `sharing` code of a `409 key_shared` answer, to pin the key though other machines have it.
     NeedsAttentionAdopt:
       type: object
       required: [owner, template, name]
@@ -14621,6 +14929,10 @@ components:
           description: When any of these last changed.
         enforcement:
           $ref: "#/components/schemas/HostEnforcement"
+        host_key_state:
+          type: string
+          enum: [pinned, pending, changed]
+          description: The state of the host's SSH host keys (PRD §7.11.7). `pinned`; `pending` when none is pinned and one waits for an admin; `changed` when one waits that isn't among those pinned. Absent when Tidepool knows none.
         labels:
           type: array
           description: Ordered by key.
@@ -14629,7 +14941,7 @@ components:
     HostEnforcement:
       type: object
       description: How users log in to the host (PRD §7.35.4), given for live hosts.
-      required: [in_force, closed, stale]
+      required: [in_force, closed, stale, host_keys_accepted]
       additionalProperties: false
       properties:
         policy:
@@ -14670,6 +14982,9 @@ components:
         stale:
           type: boolean
           description: Whether the agent wasn't seen for 90 seconds, so the host may be otherwise by now.
+        host_keys_accepted:
+          type: boolean
+          description: Whether an admin accepted all the host's pinned SSH host keys (PRD §7.11.7). While false, another host that reports one of them can put this host on hold, and nobody gets in to a closed one then. False when none is pinned.
         confirmed_at:
           type: string
           format: date-time
@@ -14713,6 +15028,9 @@ components:
         host_key:
           type: string
           description: The host's SSH public key without options, or a `known_hosts` line for its address and port, plain or hashed; RSA keys have at least 2048 bits. Absent leaves the key to be accepted on first connection.
+        host_key_sharing:
+          type: string
+          description: The `sharing` code of a `409 key_shared` answer, to register the host though other machines have the key.
     HostRegistered:
       type: object
       additionalProperties: false

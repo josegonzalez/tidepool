@@ -123,7 +123,7 @@ func TestUnpinnedHostKeyWaitsForAnAdmin(t *testing.T) {
 
 	// An admin accepts it; the next connection goes through.
 	actx := audit.WithActor(e.ctx, audit.Actor{Kind: audit.KindUser, ID: e.admin.ID, Name: e.admin.Username})
-	if _, err := e.keys.Accept(actx, pki.KindVM, vmID, w[0].ID); err != nil {
+	if _, err := e.keys.Accept(actx, pki.KindVM, vmID, w[0].ID, hostkeys.Confirm{}); err != nil {
 		t.Fatal(err)
 	}
 	if errOut, status := whoami(t, e, "brave-otter", key); status != 0 {

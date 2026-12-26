@@ -5,11 +5,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +35,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
+	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
 
 // serverTest runs a ServerCommand against a temporary data directory,
@@ -632,5 +635,20 @@ func TestServerAgentBinariesFail(t *testing.T) {
 	}
 	if err := st.cmd.run(t.Context()); err == nil || !strings.Contains(err.Error(), "agent binaries") {
 		t.Fatalf("run = %v", err)
+	}
+}
+
+// TestHostKeyChanged: a change of a registered host's pinned keys has its
+// connections checked again; a server's doesn't.
+func TestHostKeyChanged(t *testing.T) {
+	t.Parallel()
+	hub := tunnel.NewTunnelHub(tunnel.RegistryOptions{Logger: slog.New(slog.DiscardHandler)})
+	defer hub.Close()
+	var checked []string
+	changed := hostKeyChanged(t.Context(), func(id string) { checked = append(checked, id) }, hub, clock.New(), slog.New(slog.DiscardHandler))
+	changed(pki.Identity{Kind: pki.KindVM, ID: "v1"})
+	changed(pki.Identity{Kind: pki.KindHost, ID: "h1"})
+	if !slices.Equal(checked, []string{"h1"}) {
+		t.Errorf("checked %q", checked)
 	}
 }

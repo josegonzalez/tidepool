@@ -593,13 +593,15 @@ func (a *Agent) session(ctx context.Context, id Identity) error {
 	// The bootstrap and heartbeats use the tunnel while it is open.
 	a.out.use(t)
 	a.off.up()
-	// The control server takes no host keys from a registered host.
-	a.keys.reset(!host && t.ServerVersion() != "" && t.ServerVersion() == a.version)
+	// A registered host's are reported once sshd said which it uses
+	// (hostWork).
+	takes := t.ServerVersion() != "" && t.ServerVersion() == a.version
+	a.keys.reset(takes && !host)
 	worked := make(chan struct{})
 	go func() {
 		defer close(worked)
 		if host {
-			a.hostWork(sctx, id)
+			a.hostWork(sctx, id, takes)
 			return
 		}
 		a.tunnelWork(sctx, ctx, id)

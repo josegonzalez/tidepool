@@ -69,7 +69,7 @@ func TestEnforcementTextOfAgents(t *testing.T) {
 		{gen.HostEnforcement{Policy: &only, Problem: &unconfirmed, InForce: true, Closed: true, ReportedAt: &at}, "gateway only, waiting for confirmation",
 			[]string{"it stays closed until", "as its agent said at 2026-12-25T12:00:00Z)"}},
 		{gen.HostEnforcement{Policy: &only, InForce: true, Closed: true, ReportedAt: &at, Stale: true, ConfirmedAt: &at, ConfirmedByName: &by}, "gateway only (stale)",
-			[]string{"connections made before that stay open", "isn't connected", "Confirmed:    2026-12-25T12:00:00Z by ada"}},
+			[]string{"connections made before that stay open", "isn't connected", "Confirmed:    2026-12-25T12:00:00Z by ada; no admin has accepted its SSH host keys"}},
 		{gen.HostEnforcement{Policy: &only, Problem: &waiting, Closed: true, ReportedAt: &at}, "direct, waiting", []string{"not known to be in force"}},
 		{gen.HostEnforcement{Policy: &direct, Problem: &waiting, Closed: true, ReportedAt: &at}, "direct, waiting", []string{"aren't open again yet"}},
 	} {

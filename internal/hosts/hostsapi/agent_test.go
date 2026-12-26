@@ -62,7 +62,7 @@ func TestAgentPlan(t *testing.T) {
 	if err := h.svc.TrustReported(t.Context(), "h1", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	h.expect("ada", http.MethodPost, "/api/admin/hosts/h1/confirm-gateway-only", "", http.StatusOK)
+	h.expect("ada", http.MethodPost, "/api/admin/hosts/h1/confirm-gateway-only", `{"fingerprints":[]}`, http.StatusOK)
 	if _, err := h.st.DB().Exec(`INSERT INTO host_keys (id, target_kind, target_id, algorithm, public_key, fingerprint, source, state, seen_at)
 		VALUES ('p', 'host', 'h1', 'ssh-ed25519', 'ssh-ed25519 AAAA', 'SHA256:x', 'agent', 'pinned', ?)`, start); err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestConfirmGatewayOnly(t *testing.T) {
 	h.agentHost("h1")
 	const confirm = "/api/admin/hosts/h1/confirm-gateway-only"
 	h.expect("vera", http.MethodPost, confirm, "", http.StatusForbidden)
-	h.expect("ada", http.MethodPost, "/api/admin/hosts/gone/confirm-gateway-only", "", http.StatusNotFound)
+	h.expect("ada", http.MethodPost, "/api/admin/hosts/gone/confirm-gateway-only", `{"fingerprints":[]}`, http.StatusNotFound)
 	var got gen.Host
 	show := func(problem gen.HostEnforcementProblem) {
 		t.Helper()
@@ -218,7 +218,11 @@ func TestConfirmGatewayOnly(t *testing.T) {
 		}
 	}
 	show(gen.HostEnforcementProblemUnconfirmed)
-	h.expect("ada", http.MethodPost, confirm, "", http.StatusOK).JSON(t, &got)
+	h.expect("ada", http.MethodPost, confirm, `{`, http.StatusBadRequest)
+	if c := code(t, h.expect("ada", http.MethodPost, confirm, `{"fingerprints":["SHA256:x"]}`, http.StatusConflict)); c != "keys_changed" {
+		t.Errorf("keys the host doesn't have = %s", c)
+	}
+	h.expect("ada", http.MethodPost, confirm, `{"fingerprints":[]}`, http.StatusOK).JSON(t, &got)
 	if e := got.Enforcement; e.ConfirmedAt == nil || e.ConfirmedByName == nil || *e.ConfirmedByName != "ada" {
 		t.Errorf("confirmed = %+v", got.Enforcement)
 	}
@@ -236,7 +240,7 @@ func TestConfirmGatewayOnly(t *testing.T) {
 	if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = 'agentless', address = '10.0.0.9' WHERE id = 'h2'`); err != nil {
 		t.Fatal(err)
 	}
-	if c := code(t, h.expect("ada", http.MethodPost, "/api/admin/hosts/h2/confirm-gateway-only", "", http.StatusConflict)); c != "agentless_host" {
+	if c := code(t, h.expect("ada", http.MethodPost, "/api/admin/hosts/h2/confirm-gateway-only", `{"fingerprints":[]}`, http.StatusConflict)); c != "agentless_host" {
 		t.Errorf("an agentless host = %s", c)
 	}
 

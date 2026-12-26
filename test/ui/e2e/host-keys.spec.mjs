@@ -23,6 +23,10 @@ async function present(request, id, key, report = "") {
 const keyRow = (page, key) =>
   page.locator("tr[data-host-key]").filter({ has: page.locator("[data-fingerprint]", { hasText: fingerprint(key) }) });
 
+// decision is the part of a row that decides about key.
+const decision = (page, key) =>
+  page.locator("[data-decision]").filter({ has: page.locator("[data-fingerprint]", { hasText: fingerprint(key) }) });
+
 test("accepting and dismissing host keys", async ({ page, request, join }) => {
   const { member, template } = await serverMember(join, request);
   const name = attempt("keys-" + crypto.randomBytes(3).toString("hex")).slice(0, 32);
@@ -46,6 +50,9 @@ test("accepting and dismissing host keys", async ({ page, request, join }) => {
   await expect(row).toContainText(name);
   await expect(row).toContainText(fingerprint(pinned));
   await expect(row).toContainText("ssh-ed25519");
+  // One row has both keys, each with its own decision.
+  await expect(row).toContainText(fingerprint(other));
+  await expect(card.locator("tr[data-host-key]").filter({ hasText: name })).toHaveCount(1);
   await expect(card).toContainText("ssh-keygen -lf");
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/screenshots/needs-attention-host-keys.png", fullPage: true });
@@ -56,17 +63,17 @@ test("accepting and dismissing host keys", async ({ page, request, join }) => {
     asked = dialog.message();
     dialog.accept();
   });
-  await row.getByRole("button", { name: "Accept" }).click();
+  await decision(page, changed).getByRole("button", { name: "Accept" }).click();
   await expect(page).toHaveURL(/\/admin\/needs-attention\?done=accepted$/);
-  expect(asked).toContain(`Pin ${fingerprint(changed)} as the host key of ${name}?`);
+  expect(asked).toContain(`Pin ${fingerprint(changed)} for ${name}?`);
   await expect(page.getByRole("status")).toContainText("The host key is pinned.");
-  await expect(keyRow(page, changed)).toHaveCount(0);
+  await expect(decision(page, changed)).toHaveCount(0);
   let keys = (await (await request.get(`/api/vms/${vm.id}/host-keys`)).json()).items;
   expect(keys.filter((k) => k.state === "pinned").map((k) => k.fingerprint)).toEqual([fingerprint(changed)]);
 
   // Dismissing drops the other without pinning it.
   page.once("dialog", (dialog) => dialog.accept());
-  await keyRow(page, other).getByRole("button", { name: "Dismiss" }).click();
+  await decision(page, other).getByRole("button", { name: "Dismiss" }).click();
   await expect(page).toHaveURL(/\?done=dismissed$/);
   await expect(page.getByRole("status")).toContainText("The host key is dismissed.");
   await expect(keyRow(page, other)).toHaveCount(0);

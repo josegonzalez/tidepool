@@ -42,6 +42,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/homefiles"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/offboard"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/previews"
@@ -115,6 +116,9 @@ type Options struct {
 	// needs attention page lists with Accept and Dismiss (§7.11.7);
 	// without it the page lists none.
 	HostKeys *hostkeys.Service
+	// Hosts are the registered hosts, which the needs attention page can
+	// deregister; without it, it can't.
+	Hosts *hosts.Service
 	// Keys is the key rotation the keys page shows (§8.7.4). Without it,
 	// the page isn't mounted.
 	Keys Keys
@@ -179,6 +183,7 @@ type UI struct {
 	reconcile *reconcile.Service
 	quotas    *quotas.Service
 	hostKeys  *hostkeys.Service
+	hosts     *hosts.Service
 	keys      Keys
 	sessions  *recording.Service
 	search    *search.Index
@@ -212,7 +217,7 @@ func build(fsys fs.FS, o Options) (*UI, error) {
 func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	u := &UI{logger: o.Logger, feed: o.Feed, viewerFn: o.Viewer, clientIP: o.ClientIP, clock: o.Clock, auth: o.Auth,
 		templates: o.Templates, providers: o.Providers, audit: o.Audit, cfg: o.Config, vms: o.VMs, perms: o.Permissions,
-		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys,
+		reconcile: o.Reconcile, quotas: o.Quotas, keys: o.Keys, sessions: o.Sessions, search: o.Search, hostKeys: o.HostKeys, hosts: o.Hosts,
 		terminal: o.Terminal, homes: o.Homes, secrets: o.Secrets, dotfiles: o.Dotfiles, offboard: o.Offboard, live: o.Live, previews: o.Previews,
 		jobs: o.Jobs}
 	if o.Templates != nil {

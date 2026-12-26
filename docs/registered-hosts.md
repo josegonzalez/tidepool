@@ -42,7 +42,7 @@ Then reload sshd. The agent keeps `/etc/ssh/tidepool_user_ca.pub` up to date, an
 
 ## Connecting
 
-`ssh deploy+db-1@<gateway>` connects to the host `db-1` as its account `deploy`. `ssh db-1@<gateway>` uses the only login you have there, or asks which when you have several. scp, sftp, mosh, `ssh -J <gateway> deploy@db-1` and `tidepool connect deploy+db-1` work too, and `ssh <gateway>` lists the hosts you have a login on. A server of yours with the same name comes first; the form with a login, or the host's id, then names the host. A server that someone shares with you never takes a host's name: `db-1` and `<owner>+db-1` reach the host while you can see it, and the server's id reaches the server. The menu shows the id when that is the case, and `tidepool connect <owner>+db-1` uses it.
+`ssh deploy+db-1@<gateway>` connects to the host `db-1` as its account `deploy`. `ssh db-1@<gateway>` uses the only login you have there, or asks which when you have several. scp, sftp, mosh, `ssh -J <gateway> deploy@db-1` and `tidepool connect deploy+db-1` work too, and `ssh <gateway>` lists the hosts you have a login on. A server of yours with the same name comes first; the form with a login, or the host's id, then names the host. A server that someone shares with you never takes the name of a host an admin named: `db-1` and `<owner>+db-1` reach the host while you can see it, and the server's id reaches the server. When a user other than an admin enrolled the host, and so named it, the gateway refuses a name that both have and says how to reach each by its id. The menu shows the id when that is the case, and `tidepool connect <owner>+db-1` uses it.
 
 `ssh -L 2222:db-1:22 web@<gateway>` forwards to the machine that `web` calls `db-1`, not to the registered host. On a connection to a server, only a name with a login, as in `deploy+db-1`, reaches the host.
 
@@ -58,7 +58,7 @@ These accounts must exist on the host. Admins can use any account they name, `ro
 
 The host's profile sets how sessions are recorded (all output and input by default), how long they last and how long recordings are kept. While a profile has problems, nobody connects to its hosts.
 
-The gateway connects only to a host whose SSH host key Tidepool has pinned. For an agentless host, give the key when you register it (`tidepool hosts add --host-key-file`). Without one, or with a key that doesn't match, the gateway refuses the connection, and the audit log shows the key as `host_key.mismatch`. Hosts enrolled with an agent can't be connected to yet: their keys aren't reported.
+The gateway connects only to a host whose SSH host key Tidepool has pinned, as described under [Host keys](#host-keys).
 
 An agentless host also needs the SSH CA's public keys, which `tidepool keys list` prints, in a file that `TrustedUserCAKeys` names in its `sshd_config`. When the gateway says that a host didn't accept a login, check that file and that the account exists and may log in. Its address can't be a loopback, link-local, multicast or cloud metadata address. The gateway checks the address a name resolves to each time it connects.
 
@@ -69,6 +69,55 @@ PerSourcePenaltyExemptList 192.0.2.10/32
 ```
 
 Use the address the host sees, which sshd's log shows for the gateway's logins: the control server's, that of the NAT in front of it, or a relay's. Older versions of sshd don't know the option and refuse to start with it; `sshd -T -f /dev/null | grep -i persourcepenaltyexemptlist` prints a line when yours does. Logins from that address are then no longer slowed down, so list it only when nobody else can log in from there. `MaxStartups` and `PerSourceMaxStartups` limit how many connections may log in at once, and can turn the gateway away in the same way.
+
+## Host keys
+
+A host with an agent reports the keys its sshd uses, and Tidepool pins them. When the host gets new keys, the agent reports those and connections go on.
+
+For an agentless host, give the key when you register it (`tidepool hosts add --host-key-file`), or later with `tidepool host-keys pin <host> --host-key-file <file>`. Without one, the first connection is refused, and the key it saw waits for an admin under "Needs attention" and in `tidepool host-keys list --registered-host <host>`. A key that doesn't match the pinned ones blocks the host the same way. Check the fingerprint on the host before you accept a key:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Before an agentless host's key changes, pin the new one beside the old one with `tidepool host-keys pin`. Add `--replace` to drop the old keys.
+
+### Two machines with the same key
+
+When a host's agent reports a key that Tidepool knows for another machine, one of them is a copy of the other, or someone is passing one off as the other. A key that an admin accepted or pasted stays with its host. A host that an admin enrolled takes the key from one another user enrolled. Otherwise both hosts wait: nobody connects to either, and open connections close, until an admin decides.
+
+Machines made from one image often share host keys. Give the copy new ones:
+
+```bash
+rm /etc/ssh/ssh_host_*
+ssh-keygen -A
+```
+
+Then restart its sshd. The old key still counts as the copy's, since its sshd could use it again, so accept the original's keys afterwards. To keep a key on both, accept it for each. Whoever is root on one of them can then reach the other with the logins Tidepool grants on the first.
+
+Accepting covers all the keys the host's agent reported, and a host can report another machine's key beside its own. "Needs attention" and `tidepool host-keys accept` list them all, with the other machines that have each. Check every fingerprint on the host before you accept them:
+
+```bash
+tidepool host-keys list --registered-host db-1
+tidepool host-keys accept --registered-host db-1 <key id>
+```
+
+In a script, name each fingerprint you checked with `--fingerprint`. When other machines have one of the keys, the command also needs the `--sharing` code it prints. `tidepool host-keys pin` needs it too, and `tidepool hosts add` takes it as `--sharing`. A key you paste is taken from the hosts whose agents reported it, which then wait.
+
+Dismissing keys keeps them from being pinned when the agent reports them again, and other keys it reports with them wait for you.
+
+> **Warning:** whoever is root on a host can have its agent report another host's key, which puts that host on hold until an admin decides. Root on a server can do the same to a host that a user other than an admin enrolled, and root on a host that an admin enrolled can get the key of a user's host pinned for theirs. Accept the keys of the hosts that matter to you, which protects them from this, and accept them again when they change. A key you pasted is protected already.
+
+Tidepool can't compare a key it doesn't know. Another host can report the key of:
+
+- an agentless host that has no key pinned and was never connected to, or whose key of that type you didn't paste. Paste all of an agentless host's keys when you register it.
+- a host with an agent that hasn't reported its keys yet, as right after it enrolled.
+
+After you upgrade to a version with host key checks, no host has reported its keys. Wait for the reports and accept them before you grant logins on the hosts. A host you confirmed for `gateway_only` before the upgrade is closed as soon as its agent has reported its keys, which nobody has seen: run `tidepool hosts confirm-gateway-only` for it again to check and accept them. `tidepool hosts show` says for which confirmed hosts no admin has done that.
+
+### Deregistered hosts
+
+Deregistering a host doesn't change its sshd, which goes on trusting Tidepool's SSH CA. Remove the CA from it: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or the `TrustedUserCAKeys` line in `sshd_config`, and reload sshd. Until then another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again as a new host, its keys wait until an admin accepts them, unless an admin enrolls it and another user had before. Keys that are pinned already stay pinned when another host with them is deregistered.
 
 ## Your own account on a host
 
@@ -112,12 +161,14 @@ A host's profile has `enforcement: gateway_only` by default. The agent then turn
 So an admin confirms it for each host first. Until then the host's own ways in keep working, and `tidepool hosts list` and `tidepool hosts show` say that it waits for confirmation:
 
 ```bash
-tidepool hosts confirm-gateway-only web1 --yes
+tidepool hosts confirm-gateway-only web1
 ```
 
-For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
+The command shows that warning and the SSH host keys the host's agent reported, and asks. Compare the fingerprints with those on the host: confirming accepts these keys, so no other host's report can put the host on hold (see [Two machines with the same key](#two-machines-with-the-same-key)). In a script, pass `--yes` and `--fingerprint` for each key you checked. When the host gets new keys later, run the command again to accept those.
 
-After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing. Today no host with an agent has a pinned key, so none is closed yet.
+For automated setups, an admin can confirm in advance with `tidepool hosts enroll-token --confirm-gateway-only`. Nobody has seen the keys of such a host, so they are only pinned as its agent reports them, and another host that reports one can still put it on hold. While it is closed, nobody can log in to it then until an admin accepts its keys. Run `tidepool hosts confirm-gateway-only` for it once it has enrolled to prevent that. The confirmation lasts when the host's profile changes. A host that is enrolled again needs a new one; if it is closed then, it stays closed until an admin confirms it or gives it a profile with `direct_allowed`.
+
+After that, a host is closed only once the gateway can get in: sshd on port 22 follows Tidepool's CA for every login, Tidepool has a pinned host key that sshd presents, your `AllowUsers` and similar settings leave a login that the gateway may use from 127.0.0.1, and the profile has `standing_access`. `tidepool hosts show <host>` says under `Logins` whether it is closed, as its agent said last, and what is missing.
 
 With `login_mode: created` the gateway uses only the accounts that Tidepool makes, so an `AllowUsers deploy` keeps it out and the host isn't closed. Add the users' logins to the list, or use `AllowGroups` with a group that new accounts get. In `AllowUsers` and `DenyUsers`, write addresses such as `*@127.0.0.1`; the agent doesn't look up host names. An `AllowUsers *@localhost` keeps the host from being closed even with `UseDNS yes`, where sshd would accept it, and so does a `DenyUsers` with a host name when `UseDNS` is on and it covers every login.
 

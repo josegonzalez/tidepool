@@ -116,7 +116,7 @@ Tick an item in the PR that completes it. Items match `IMPLEMENTATION-PLAN.md`.
 - [ ] M11.5 health and deregistration
 - [ ] M11.6 hosts and access UI
 - [ ] M11.7 registered hosts end-to-end suite
-- [ ] M11.8 gateway host key checks for hosts
+- [x] M11.8 gateway host key checks for hosts
 - [ ] M11.9 agent relays
 - [ ] M11.10 cloud host discovery
 - [ ] M11.11 injected credentials for agentless hosts

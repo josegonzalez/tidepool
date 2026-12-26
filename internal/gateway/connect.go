@@ -354,7 +354,9 @@ func (c *connector) shared(ctx context.Context, u auth.User) (map[string]auth.Se
 // may come with the *Refusal of it, or neither. The user's own servers
 // come first, and so does a server's id, then the registered hosts they
 // can see, and then the servers shared with them: another user picks the
-// name of a server they share, so it must not take a host's place.
+// name of a server they share, so it must not take a host's place. A host
+// that a user other than an admin enrolled has a name of their choice too,
+// so an address that names such a host and a shared server is refused.
 func (c *connector) named(ctx context.Context, u auth.User, a address, requested string) (vms.VM, *Route, error) {
 	v, found, err := c.findOwn(ctx, u, a)
 	if found || err != nil {
@@ -370,6 +372,19 @@ func (c *connector) named(ctx context.Context, u auth.User, a address, requested
 			return vms.VM{}, nil, serr
 		}
 		return v, nil, nil
+	}
+	several, _ := errors.AsType[*severalShared](serr)
+	switch {
+	case !r.userNamed:
+	case found:
+		several = &severalShared{servers: []vms.VM{v}}
+	case serr != nil && several == nil:
+		return vms.VM{}, nil, serr
+	}
+	if r.userNamed && several != nil {
+		// Whoever enrolled the host picked its name, so it doesn't take
+		// the place of a server someone shared, nor the other way round.
+		return vms.VM{}, &Route{Target: r.Target}, bothNamed(r.Target, several.servers, requested)
 	}
 	if !found {
 		return vms.VM{}, &r, err
@@ -387,6 +402,22 @@ func (c *connector) named(ctx context.Context, u auth.User, a address, requested
 		err = &Refusal{Code: ref.Code, Message: withHint(hint, ref.Message)}
 	}
 	return vms.VM{}, &r, err
+}
+
+// bothNamed refuses an address that names both a registered host that a
+// user other than an admin enrolled and the servers shared with the user,
+// and says how to reach each by its id.
+func bothNamed(host Target, servers []vms.VM, requested string) *Refusal {
+	login := "<login>"
+	if strings.Contains(requested, "+") {
+		login = printable(host.Login)
+	}
+	ways := make([]string, len(servers))
+	for i, v := range servers {
+		ways[i] = fmt.Sprintf("to the server %s shared with you as %s", shown(v.OwnerName+"+"+v.Name), v.ID)
+	}
+	return &Refusal{Code: CodeAmbiguous, Message: fmt.Sprintf("%s names both a registered host and a server shared with you; connect %s, or to the host %q as %s+%s",
+		shown(requested), strings.Join(ways, ", or "), host.Name, login, host.Agent.ID)}
 }
 
 // withHint is msg with the hint, if any, as a sentence after it.
@@ -467,9 +498,19 @@ func (c *connector) findShared(ctx context.Context, u auth.User, a address) (vms
 		names[i] = shown(v.OwnerName + "+" + v.Name)
 	}
 	slices.Sort(names)
-	return vms.VM{}, false, &Refusal{Code: CodeNoServer, Message: fmt.Sprintf(
-		"several servers shared with you are named %s; connect to one as %s", shown(a.ref), strings.Join(names, " or "))}
+	return vms.VM{}, false, &severalShared{servers: list, refusal: &Refusal{Code: CodeNoServer, Message: fmt.Sprintf(
+		"several servers shared with you are named %s; connect to one as %s", shown(a.ref), strings.Join(names, " or "))}}
 }
+
+// severalShared is the refusal of a name that several servers shared with
+// the user have, with those servers.
+type severalShared struct {
+	servers []vms.VM
+	refusal *Refusal
+}
+
+func (e *severalShared) Error() string { return e.refusal.Error() }
+func (e *severalShared) Unwrap() error { return e.refusal }
 
 // firstVM is the first server of list, or none.
 func firstVM(list []vms.VM) vms.VM {

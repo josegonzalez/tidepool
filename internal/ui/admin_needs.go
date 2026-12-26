@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -36,8 +37,8 @@ type needsView struct {
 	// be re-linked to, by provider id, for one datalist each.
 	Relinks []needsRelinks
 	// ShowKeys says the host key checks are on, so the host keys card
-	// shows; Keys are the SSH host keys that wait for a decision, the
-	// first hostkeys.ListLimit of KeysTotal.
+	// shows; Keys are the servers and hosts whose SSH host keys wait for a
+	// decision, hostkeys.ListLimit of KeysTotal at most.
 	ShowKeys  bool
 	Keys      []needsKey
 	KeysTotal int
@@ -116,23 +117,110 @@ type needsStuck struct {
 	HasNextRun                     bool
 }
 
-// needsKey is an SSH host key a server presented that waits for an
-// admin to accept or dismiss it (§7.11.7).
+// needsKey is a server or registered host whose SSH host keys wait for an
+// admin to accept or dismiss them (§7.11.7).
 type needsKey struct {
-	ID, VMID, VMName, Owner string
-	// Pending says nothing was pinned when it was presented; otherwise
-	// it didn't match Pinned.
-	Pending     bool
-	Algorithm   string
-	Fingerprint string
-	Pinned      []string
-	Seen        timeText
+	// Path is where the machine's keys are decided about, and MachineID and
+	// Machine the server's or host's id and name. Owner is the server's
+	// owner, or who registered or enrolled the host.
+	Path, MachineID, Machine, Owner string
+	// Host says the machine is a registered host, and Agentless one
+	// without an agent.
+	Host, Agentless bool
+	// CanDeregister says the page can deregister the host.
+	CanDeregister bool
+	// Held says the host's agent reported keys that aren't pinned, because
+	// another machine has one of them, or because an admin dismissed one
+	// before (Dismissed). Pending says nothing is pinned.
+	Held, Dismissed, Pending bool
+	Pinned                   []string
+	Decisions                []needsDecision
+	Seen                     timeText
 	// AgentVersion is the version the server's agent last said hello
 	// with, and AgentCurrent says it is the control server's; an agent
 	// of another version, or one that never connected, hasn't reported
 	// its keys, and the page says to wait for it.
 	AgentVersion string
 	AgentCurrent bool
+}
+
+// needsDecision is a set of keys that is accepted or dismissed at once.
+type needsDecision struct {
+	ID string
+	// Reported says the host's agent reported the keys, rather than the
+	// machine presenting one.
+	Reported bool
+	Keys     []needsDecisionKey
+	// Sharing confirms the other machines that have one of the keys, "" for
+	// none, and With names them, as "a, b and others".
+	Sharing, With string
+}
+
+// needsDecisionKey is a key of a decision with the other machines that have
+// it, More of them besides those in Known.
+type needsDecisionKey struct {
+	Algorithm, Fingerprint string
+	Known                  []needsKnown
+	More                   int
+}
+
+// needsKnown is another machine a key is known for.
+type needsKnown struct{ Name, Kind, By, State string }
+
+func needsKnownRow(o hostkeys.Known) needsKnown {
+	known := needsKnown{Name: o.Name, Kind: "host", By: "enrolled by " + o.By, State: "waits there too"}
+	if o.Kind == pki.KindVM {
+		known.Kind, known.By = "server", "owned by "+o.By
+	}
+	switch o.State {
+	case hostkeys.StatePinned:
+		known.State = "pinned there"
+	case hostkeys.StateRetired:
+		known.State = "replaced or dismissed there"
+	}
+	if o.Deregistered {
+		known.Kind = "deregistered host"
+	}
+	return known
+}
+
+// needsKeyRow is a machine with waiting keys as the page shows it.
+func needsKeyRow(w hostkeys.Waiting) needsKey {
+	row := needsKey{Path: adminNeedsPage + "/host-keys/" + w.TargetID, MachineID: w.TargetID, Machine: w.Name, Owner: w.Owner,
+		Pending: len(w.Pinned) == 0, Pinned: w.Pinned, Dismissed: w.Dismissed, AgentVersion: w.AgentVersion, AgentCurrent: w.AgentCurrent}
+	if w.TargetKind == pki.KindHost {
+		row.Path = adminNeedsPage + "/hosts/" + w.TargetID + "/host-keys"
+		row.Host, row.Agentless = true, w.Agentless
+	}
+	var seen time.Time
+	for _, d := range w.Decisions {
+		out := needsDecision{ID: d.Key.ID, Reported: d.Key.Source == hostkeys.SourceAgent, Sharing: d.Sharing}
+		row.Held = row.Held || out.Reported
+		var names []string
+		more := 0
+		for _, k := range d.Keys {
+			if k.SeenAt.After(seen) {
+				seen = k.SeenAt
+			}
+			at := d.At(k.Fingerprint)
+			key := needsDecisionKey{Algorithm: k.Algorithm, Fingerprint: k.Fingerprint, More: d.Totals[k.Fingerprint] - len(at)}
+			for _, o := range at {
+				key.Known = append(key.Known, needsKnownRow(o))
+				if !slices.Contains(names, o.Name) {
+					names = append(names, o.Name)
+				}
+			}
+			more = max(more, key.More)
+			out.Keys = append(out.Keys, key)
+		}
+		out.With = strings.Join(names, ", ")
+		if more > 0 {
+			out.With += " and others"
+		}
+		row.Decisions = append(row.Decisions, out)
+	}
+	row.Seen = timeOf(seen)
+	return row
 }
 
 // needsRelinks are a provider's orphan instances.
@@ -258,9 +346,9 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 		}
 		v.ShowKeys, v.KeysTotal = true, n
 		for _, k := range waiting {
-			v.Keys = append(v.Keys, needsKey{ID: k.ID, VMID: k.TargetID, VMName: k.VMName, Owner: k.Owner,
-				Pending: k.State == hostkeys.StatePending, Algorithm: k.Algorithm, Fingerprint: k.Fingerprint, Pinned: k.Pinned,
-				Seen: timeOf(k.SeenAt), AgentVersion: k.AgentVersion, AgentCurrent: k.AgentCurrent})
+			row := needsKeyRow(k)
+			row.CanDeregister = row.Host && u.hosts != nil
+			v.Keys = append(v.Keys, row)
 		}
 	}
 	stuck, err := u.reconcile.StuckJobs(ctx)
@@ -351,8 +439,9 @@ var needsNotices = map[string]string{
 	"destroy":   "The instance is being destroyed. It leaves the list once the provider no longer has it.",
 	"removed":   "The server is removed.",
 	"relinked":  "The server is re-linked.",
-	"accepted":  "The host key is pinned. The gateway connects to the server when it presents that key.",
-	"dismissed": "The host key is dismissed. The gateway keeps refusing the server while it presents that key.",
+	"accepted":  "The host key is pinned. The gateway connects to the machine when it presents that key.",
+	"dismissed": "The host key is dismissed. The gateway keeps refusing the machine while it presents that key.",
+	"gone":      "The host is deregistered, and its name can be used again. Remove Tidepool's SSH CA from its sshd: until then a host that shows its key could be let in there, so its keys still wait for you when another host has them.",
 	"retried":   "The job runs again now. Reload the page in a moment to see whether it succeeded.",
 	"started":   "The server is starting. It pushes its sync home's changes once its agent is back.",
 	"forced":    "The server is being terminated without pushing its sync home's changes.",
@@ -411,11 +500,27 @@ func (u *UI) mountNeeds(r chi.Router) {
 	}))
 	if u.hostKeys != nil {
 		r.Post(adminNeedsPage+"/host-keys/{vm}/{key}/accept", u.needsAction("accepted", func(r *http.Request) error {
-			_, err := u.hostKeys.Accept(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"))
+			_, err := u.hostKeys.Accept(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"), hostkeys.Confirm{})
 			return err
 		}))
 		r.Post(adminNeedsPage+"/host-keys/{vm}/{key}/dismiss", u.needsAction("dismissed", func(r *http.Request) error {
 			_, err := u.hostKeys.Dismiss(r.Context(), pki.KindVM, chi.URLParam(r, "vm"), chi.URLParam(r, "key"))
+			return err
+		}))
+		r.Post(adminNeedsPage+"/hosts/{host}/host-keys/{key}/accept", u.needsAction("accepted", func(r *http.Request) error {
+			_, err := u.hostKeys.Accept(r.Context(), pki.KindHost, chi.URLParam(r, "host"), chi.URLParam(r, "key"),
+				hostkeys.Confirm{Fingerprints: r.PostForm["fingerprint"], Sharing: r.PostForm.Get("sharing")})
+			return err
+		}))
+		r.Post(adminNeedsPage+"/hosts/{host}/host-keys/{key}/dismiss", u.needsAction("dismissed", func(r *http.Request) error {
+			_, err := u.hostKeys.Dismiss(r.Context(), pki.KindHost, chi.URLParam(r, "host"), chi.URLParam(r, "key"))
+			return err
+		}))
+	}
+	if u.hosts != nil {
+		r.Post(adminNeedsPage+"/hosts/{host}/deregister", u.needsAction("gone", func(r *http.Request) error {
+			// The page is for admins only (auth.RequireAdmin).
+			_, err := u.hosts.Deregister(r.Context(), hosts.Caller{Admin: true}, chi.URLParam(r, "host"), false)
 			return err
 		}))
 	}
@@ -448,11 +553,28 @@ func needsError(err error) (int, string) {
 	if ie, ok := errors.AsType[*vms.InvalidError](err); ok {
 		return http.StatusBadRequest, "The " + strings.ReplaceAll(ie.Field, "_", " ") + " is not valid: " + ie.Problem + "."
 	}
+	if se, ok := errors.AsType[*hostkeys.SharedError](err); ok {
+		names, n := se.Names()
+		if len(names) == 0 {
+			return http.StatusConflict, "The other machines that had these keys changed since the page was loaded. Nothing was accepted. Look at the keys again, then decide."
+		}
+		if n > len(names) {
+			names = append(names, "and others")
+		}
+		return http.StatusConflict, "The other machines with these keys aren't those the page showed. They are now " + strings.Join(names, ", ") +
+			". Nothing was accepted. Look at the keys again, then decide."
+	}
 	switch {
-	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound):
+	case errors.Is(err, reconcile.ErrNotFound), errors.Is(err, vms.ErrNotFound), errors.Is(err, hostkeys.ErrNotFound),
+		errors.Is(err, hosts.ErrNotFound), errors.Is(err, hosts.ErrDeregistered):
 		return http.StatusNotFound, "That item is no longer on the list: a check or another admin resolved it. Reload the page."
+	case errors.Is(err, hosts.ErrEnforced):
+		return http.StatusConflict, "The gateway is the only way in to this host, or is about to be, so nobody could log in once it is deregistered. " +
+			"Give it a profile with direct_allowed first, or, when it is gone, use `tidepool hosts deregister --force`."
+	case errors.Is(err, hostkeys.ErrKeysChanged):
+		return http.StatusConflict, "The host's keys changed since the page was loaded. Nothing was accepted. Look at the keys again, then decide."
 	case errors.Is(err, hostkeys.ErrState):
-		return http.StatusConflict, "That host key is no longer waiting: another admin decided on it, or the server's agent reported its keys. Reload the page."
+		return http.StatusConflict, "That host key is no longer waiting: another admin decided on it, or the machine's agent reported its keys. Reload the page."
 	case errors.Is(err, reconcile.ErrNotStuck):
 		return http.StatusConflict, "That job is running, or no longer stuck. Reload the page."
 	case errors.Is(err, reconcile.ErrKind):

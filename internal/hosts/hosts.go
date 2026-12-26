@@ -108,6 +108,10 @@ type Host struct {
 	// EnrolledByName their username.
 	EnrolledBy     string
 	EnrolledByName string
+	// NamedByAdmin is set for a host an admin registered or first
+	// enrolled, whose name comes before that of a server someone shares
+	// (§7.11.2).
+	NamedByAdmin   bool
 	EnrolledAt     time.Time
 	UpdatedAt      time.Time
 	DeregisteredAt time.Time
@@ -137,6 +141,11 @@ type Host struct {
 	// that admin's username, empty when they are gone.
 	ConfirmedAt time.Time
 	ConfirmedBy string
+	// KeyState is the state of its SSH host keys (§7.11.7):
+	// hostkeys.StatePinned; StatePending when none is pinned and one waits
+	// for an admin; StateChanged when one waits that doesn't match those
+	// pinned; or "" when Tidepool knows none.
+	KeyState string
 	// Labels are ordered by key.
 	Labels []Label
 }
@@ -207,7 +216,8 @@ const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mo
 	h.agent_last_seen_at, coalesce(h.agent_version, ''), h.enrolled_by, coalesce(u.username, ''), h.enrolled_at,
 	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.trust_changed_at,
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
-	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), '')
+	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
+	h.named_by_admin
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
@@ -216,7 +226,7 @@ func scanHost(sc scanner) (Host, error) {
 	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
 		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &changed,
-		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy)
+		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
@@ -264,7 +274,7 @@ func getHost(ctx context.Context, q querier, id string) (Host, error) {
 		return Host{}, err
 	}
 	hs := []Host{h}
-	err = labels(ctx, q, hs)
+	err = errors.Join(labels(ctx, q, hs), keyStates(ctx, q, hs))
 	return hs[0], err
 }
 
@@ -287,7 +297,7 @@ func (s *Service) Hosts(ctx context.Context, c Caller) ([]Host, error) {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if err := labels(ctx, q, all); err != nil {
+	if err := errors.Join(labels(ctx, q, all), keyStates(ctx, q, all)); err != nil {
 		return nil, err
 	}
 	out := []Host{}
@@ -396,6 +406,9 @@ type NewHost struct {
 	// HostKey is the host's SSH public key or a known_hosts line for it;
 	// empty leaves the key to be accepted on first connection.
 	HostKey string
+	// HostKeySharing confirms the other machines that have the key
+	// (hostkeys.SharedError).
+	HostKeySharing string
 }
 
 // Registered is a host just registered, with its pinned key's
@@ -446,9 +459,9 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		now := s.clock.Now().UTC()
 		h := Host{ID: newID(), Name: n.Name, ProfileID: p.ID, ProfileName: p.Name, Mode: ModeAgentless, Address: n.Address,
-			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, EnrolledAt: now, UpdatedAt: now}
+			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now}
 		_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, address, port, state, enrolled_by,
-			enrolled_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			enrolled_at, updated_at, named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
 			h.ID, h.Name, h.ProfileID, h.Mode, h.Address, h.Port, h.State, h.EnrolledBy, now, now)
 		if isUnique(err) {
 			return ErrNameTaken
@@ -461,10 +474,13 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		details := map[string]any{}
 		if pub != nil {
-			if out.Fingerprint, err = hostkeys.PinTx(ctx, tx, pki.KindHost, h.ID, pub, c.UserID, now); err != nil {
+			var also []hostkeys.Known
+			if out.Fingerprint, also, err = s.keys.PinTx(ctx, tx, h.ID, pub, c.UserID, false, n.HostKeySharing); err != nil {
 				return err
 			}
+			h.KeyState = hostkeys.StatePinned
 			details["host_key"] = out.Fingerprint
+			hostkeys.SharedDetails(details, also)
 		}
 		out.Host = h
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host.register", Target: hostTarget(h), After: hostView(h), Details: details})

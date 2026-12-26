@@ -5,15 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
-
-	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 func hashed(name string) string {
@@ -80,26 +77,5 @@ func TestParseHostKey(t *testing.T) {
 	}
 	if got, err := ParseHostKey("web "+line(k), "web", 22); err != nil || Fingerprint(got) != Fingerprint(k) {
 		t.Errorf("the key of a known_hosts line = %v", err)
-	}
-}
-
-func TestPinTx(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	k := edKey(t)
-	for range 2 {
-		var fp string
-		err := e.st.Tx(e.ctx, func(tx *sql.Tx) error {
-			var err error
-			fp, err = PinTx(e.ctx, tx, pki.KindHost, "h1", k, "u1", start)
-			return err
-		})
-		if err != nil || fp != Fingerprint(k) {
-			t.Fatalf("PinTx = %q, %v", fp, err)
-		}
-	}
-	ks, err := e.svc.List(e.ctx, pki.KindHost, "h1")
-	if err != nil || len(ks) != 1 || ks[0].Source != SourcePasted || ks[0].State != StatePinned || ks[0].DecidedBy != "u1" {
-		t.Errorf("keys = %+v, %v", ks, err)
 	}
 }

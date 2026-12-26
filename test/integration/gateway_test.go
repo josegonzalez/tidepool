@@ -254,14 +254,8 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	t.Cleanup(hub.Close)
 	ca := newGatewayTLSCA(t)
 	ts := httptest.NewUnstartedServer(tunnel.Handler(tunnel.HandlerOptions{
-		Hub: hub,
-		Agent: func(r *http.Request) (pki.Identity, string, bool) {
-			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
-				return pki.Identity{}, "", false
-			}
-			c := r.TLS.VerifiedChains[0][0]
-			return pki.Identity{Kind: pki.KindVM, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
-		},
+		Hub:      hub,
+		Agent:    agentOf(pki.KindVM),
 		Check:    func(context.Context, *x509.Certificate) error { return nil },
 		Messages: hostkeysapi.AgentMessages(hostKeys),
 		Recorder: rec,
@@ -365,7 +359,7 @@ func TestGatewayToOpenSSH(t *testing.T) {
 	if err != nil || len(waiting) != 1 || waiting[0].State != hostkeys.StatePending || waiting[0].Fingerprint != ssh.FingerprintSHA256(hostPub) {
 		t.Fatalf("waiting = %+v, %v", waiting, err)
 	}
-	if _, err := hostKeys.Accept(ctx, pki.KindVM, gatewayVM, waiting[0].ID); err != nil {
+	if _, err := hostKeys.Accept(ctx, pki.KindVM, gatewayVM, waiting[0].ID, hostkeys.Confirm{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -784,6 +778,18 @@ func forwardTCP(t *testing.T, sshBin string, opts []string, gwHost, gwPort strin
 	}
 }
 
+// agentOf identifies the agents of machines of a kind by the name in
+// their certificates.
+func agentOf(kind string) func(r *http.Request) (pki.Identity, string, bool) {
+	return func(r *http.Request) (pki.Identity, string, bool) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			return pki.Identity{}, "", false
+		}
+		c := r.TLS.VerifiedChains[0][0]
+		return pki.Identity{Kind: kind, ID: c.Subject.CommonName}, c.SerialNumber.String(), true
+	}
+}
+
 // startSSHD starts sshd on a free port with dir's keys, CA and
 // principals, and returns its address. Another process can take the
 // port between freePort and sshd binding it, so it tries a few ports.
@@ -792,13 +798,19 @@ func startSSHD(t *testing.T, bin, dir, logFile string) string {
 	for range 3 {
 		addr := freePort(t)
 		_, port, _ := net.SplitHostPort(addr)
+		// A server's sshd has principals files; a registered host's takes a
+		// certificate that names the login.
+		principals := ""
+		if fileExists(filepath.Join(dir, "principals")) {
+			principals = "AuthorizedPrincipalsFile " + filepath.Join(dir, "principals", "%u")
+		}
 		config := strings.Join([]string{
 			"Port " + port,
 			"ListenAddress 127.0.0.1",
 			"HostKey " + filepath.Join(dir, "ssh_host_ed25519_key"),
 			"PidFile " + filepath.Join(dir, "sshd.pid"),
 			"TrustedUserCAKeys " + filepath.Join(dir, "ca.pub"),
-			"AuthorizedPrincipalsFile " + filepath.Join(dir, "principals", "%u"),
+			principals,
 			"AuthorizedKeysFile none",
 			"PasswordAuthentication no",
 			"KbdInteractiveAuthentication no",

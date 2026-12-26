@@ -1,13 +1,23 @@
 package agent
 
 import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/agent/agenttest"
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -54,6 +64,142 @@ func TestReadHostKeys(t *testing.T) {
 		t.Errorf("keys of no folder = %q", got)
 	}
 }
+
+// TestSSHDKeyFiles: a registered host's keys are those its sshd's settings
+// name, wherever they are. Those left in /etc/ssh aren't reported in their
+// place, also when sshd can't say or none it names can be read.
+func TestSSHDKeyFiles(t *testing.T) {
+	t.Parallel()
+	s, m := newSteps(t)
+	m.Write(SSHHostKeyDir+"/ssh_host_ed25519_key.pub", agenttest.PublicHostKey+"\n")
+	m.Write("/srv/ssh/key.pub", otherEd+"\n")
+	bare := privateKey(t, m, "/srv/ssh/bare", "")
+	locked := privateKey(t, m, "/srv/ssh/locked", "secret")
+	// With HostKeyAgent the setting can name a public key.
+	m.Write("/srv/ssh/public", ecdsaPub+"\n")
+	m.Write("/srv/ssh/broken", "nonsense\n")
+	var settings string
+	var broken bool
+	m.Handle("sshd", func(_ context.Context, out io.Writer, _ []string) error {
+		if broken {
+			return errors.New("exit status 255")
+		}
+		_, err := io.WriteString(out, settings)
+		return err
+	})
+	for name, c := range map[string]struct {
+		settings string
+		want     []string
+		broken   bool
+		fails    bool
+	}{
+		"named elsewhere":     {settings: "port 22\nhostkey /srv/ssh/key\nhostkey /srv/ssh/gone\nhostkeyalgorithms x\n", want: []string{otherEd}},
+		"without .pub":        {settings: "hostkey /srv/ssh/bare\n", want: []string{bare}},
+		"with a passphrase":   {settings: "hostkey /srv/ssh/locked\n", want: []string{locked}},
+		"a public key":        {settings: "hostkey /srv/ssh/public\n", want: []string{ecdsaPub}},
+		"none readable":       {settings: "HostKey /srv/ssh/gone\nHostKey /srv/ssh/broken\n"},
+		"sshd can't say":      {broken: true, fails: true},
+		"the agent's own":     {settings: "hostkey /srv/ssh/key\nhostkey " + filepath.Join(s.stateDir, checkKeyName) + "\n", want: []string{otherEd}},
+		"only the agent's":    {settings: "hostkey " + filepath.Join(s.stateDir, checkKeyName) + "\n", fails: true},
+		"sshd names no files": {settings: "port 22\n", fails: true},
+	} {
+		settings, broken = c.settings, c.broken
+		files, err := s.sshdKeyFiles(t.Context())
+		if (err != nil) != c.fails {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := namedHostKeys(s.sys, files); !slices.Equal(got, c.want) {
+			t.Errorf("%s: keys = %q", name, got)
+		}
+	}
+	if got, err := (steps{sys: noSSHD{s.sys}}).sshdKeyFiles(t.Context()); got != nil || err == nil {
+		t.Errorf("without sshd: %q, %v", got, err)
+	}
+}
+
+// privateKey writes a new host key without its public half, which it
+// returns.
+func privateKey(t *testing.T, m *agenttest.Machine, file, passphrase string) string {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if passphrase != "" {
+		block, err = ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte(passphrase))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Write(file, string(pem.EncodeToMemory(block)))
+	k, _ := ssh.NewPublicKey(pub)
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
+}
+
+// TestHostKeyReporterOfAHost: a registered host reports nothing until sshd
+// could say which keys it uses, and goes on with those when it can't, also
+// over a new tunnel.
+func TestHostKeyReporterOfAHost(t *testing.T) {
+	t.Parallel()
+	m := agenttest.New(t)
+	m.Write(SSHHostKeyDir+"/ssh_host_ed25519_key.pub", agenttest.PublicHostKey+"\n")
+	m.Write("/srv/ssh/key.pub", otherEd+"\n")
+	w := newWire()
+	out := &sender{}
+	out.use(w)
+	r := &hostKeyReporter{sys: HostSystem{Root: m.Root}, out: out}
+	r.use(nil)
+	r.heartbeat()
+	if got := w.of(tunnel.MessageHostKeys); len(got) != 0 {
+		t.Fatalf("sent %q before sshd could say", got)
+	}
+	r.use([]string{"/srv/ssh/key"})
+	r.use(nil)
+	r.reset(false)
+	r.heartbeat()
+	r.use(nil)
+	got := w.waitFor(t, tunnel.MessageHostKeys, 2)
+	if len(got) != 2 || !slices.Equal(hostKeysOf(t, got[0]), []string{otherEd}) || got[1] != got[0] {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// TestHostAsksSSHDAgain: an sshd that can't say which host keys it uses is
+// asked again soon, and nothing is reported until it can.
+func TestHostAsksSSHDAgain(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, server.AgentLimits{})
+	e.mu.Lock()
+	e.version = "test"
+	e.mu.Unlock()
+	e.setHostPlan(testCAKey)
+	m := agenttest.New(t)
+	m.Write(agenttest.HostKeyPub, agenttest.PublicHostKey+"\n")
+	var works atomic.Bool
+	m.Handle("sshd", func(_ context.Context, out io.Writer, args []string) error {
+		if !works.Load() {
+			return errors.New("exit status 255")
+		}
+		_, err := io.WriteString(out, "hostkey "+agenttest.HostKey+"\n")
+		return err
+	})
+	run(t, e.newHostAgent(t, t.TempDir(), "web1", HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}))
+	eventually(t, "sshd's failure", func() bool { return strings.Contains(e.agentLg.String(), "sshd can't say which host keys it uses") })
+	if got := e.sent(tunnel.MessageHostKeys); len(got) != 0 {
+		t.Fatalf("reported %q", got)
+	}
+	works.Store(true)
+	e.advanceUntil(t, "the report", 10*time.Second, func() bool { return len(e.sent(tunnel.MessageHostKeys)) > 0 })
+	if got := hostKeysOf(t, e.sent(tunnel.MessageHostKeys)[0]); !slices.Equal(got, []string{agenttest.PublicHostKey}) {
+		t.Errorf("reported %q", got)
+	}
+}
+
+// noSSHD is a System without sshd.
+type noSSHD struct{ System }
+
+func (noSSHD) LookPath(string) (string, error) { return "", errors.New("not found") }
 
 func TestHostKeyReporter(t *testing.T) {
 	t.Parallel()
