@@ -496,7 +496,16 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 		relays.Add(2)
 		go func() { defer relays.Done(); w.pump(stdout, w.o.Stdout, FrameOutput, gone) }()
 		go func() { defer relays.Done(); w.pump(stderr, w.o.Stderr, FrameStderr, gone) }()
-		go func() { w.feed(w.o.Stdin, stdinPipe); _ = stdinPipe.Close() }()
+		go func() {
+			defer func() { _ = stdinPipe.Close() }()
+			if plan != nil {
+				// Not the user's, so the agent doesn't get it.
+				if _, err := stdinPipe.Write(plan.Lead); err != nil {
+					return
+				}
+			}
+			w.feed(w.o.Stdin, stdinPipe)
+		}()
 	}
 	ended := make(chan string, 2)
 	go w.link.watch(ended)

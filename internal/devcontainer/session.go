@@ -36,6 +36,16 @@ const (
 	leaderVar = "TIDEPOOL_SESSION_LEADER"
 )
 
+// lead is the line a session's input without a terminal starts with, and
+// readLead reads it away in the container, and nothing after it: a
+// shell's read takes a byte at a time from a pipe. `docker exec -i` now
+// and then loses the end of an input that is empty, and the session then
+// waits for it for good (#357, whose note says when this can go).
+const (
+	lead     = "\n"
+	readLead = `read -r _; `
+)
+
 // The scripts sessions run in the container with its /bin/sh. Nothing of
 // the record's is in them: the workspace and a command reach them as
 // arguments ($1 and $2), and sftp-server's places as the arguments
@@ -202,6 +212,9 @@ type Plan struct {
 	Argv    []string
 	Env     []string
 	EnvFile []byte
+	// Lead goes to docker's input before the session's own, which isn't
+	// recorded: empty with a terminal.
+	Lead []byte
 	// Container, User and Token name the session in the container, its
 	// remote user and what its processes carry (tokenVar), and ConfigDir
 	// the docker CLI's configuration, for Cleanup.
@@ -256,6 +269,9 @@ func Enter(ctx context.Context, o Options, r Request) Plan {
 	file, skipped := envFile(rec, r, token)
 	p := Plan{Enter: true, Path: docker, Argv: execArgs(rec, r, o.ConfigDir), Env: DockerEnv(o.ConfigDir),
 		EnvFile: file, Container: rec.Container, User: rec.RemoteUser, Token: token, ConfigDir: o.ConfigDir}
+	if !r.TTY {
+		p.Lead = []byte(lead)
+	}
 	if len(skipped) > 0 {
 		p.Notice = strings.Replace(NoticeSkipped, "%s", strings.Join(skipped, ", "), 1)
 	}
@@ -382,16 +398,20 @@ func execArgs(rec Record, r Request, configDir string) []string {
 	}
 	argv = append(argv, "--detach-keys", DetachKeys, "-u", rec.RemoteUser, "--env-file", "/dev/fd/3",
 		"--", rec.Container, "/bin/sh", "-c")
+	start := readLead
+	if r.TTY {
+		start = ""
+	}
 	switch r.Kind {
 	case KindCommand:
 		if r.TTY {
 			return append(argv, terminalScript, "sh", rec.Workspace, r.Command)
 		}
-		return append(argv, commandScript, "sh", rec.Workspace, r.Command)
+		return append(argv, start+commandScript, "sh", rec.Workspace, r.Command)
 	case KindSFTP:
-		return append(append(argv, sftpScript, "sh", rec.Workspace), SFTPServers...)
+		return append(append(argv, start+sftpScript, "sh", rec.Workspace), SFTPServers...)
 	}
-	return append(argv, loginScript, "sh", rec.Workspace)
+	return append(argv, start+loginScript, "sh", rec.Workspace)
 }
 
 // envFile is docker's env file of the variables that follow the session
