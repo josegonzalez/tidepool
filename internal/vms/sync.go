@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/homesync"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/objstore"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
@@ -963,11 +964,18 @@ func (s *Service) keepUnpushed(ctx context.Context, v VM) (bool, error) {
 			return false, nil
 		}
 	}
-	if _, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}, ""); err != nil {
+	left, gone, err := s.stopInstance(ctx, v)
+	switch {
+	case err != nil:
 		return false, err
+	case left != StateStopped:
+		return false, errCantStop
 	}
 	msg := "the server failed holding changes to its sync home it couldn't push, so it is stopped with its instance kept and " +
 		"nothing is lost; start it so it pushes them, or ask an admin to force a terminate, which loses them"
+	if gone {
+		msg = "the server failed holding changes to its sync home it couldn't push, and " + instanceGone
+	}
 	wctx := context.WithoutCancel(ctx)
 	return true, s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		cur, err := get(wctx, tx, v.ID)
@@ -1187,11 +1195,20 @@ func (s *Service) terminatePush(ctx context.Context, v VM, deferErr func(string)
 	now := s.clock.Now().UTC()
 	var since time.Time
 	err := s.st.Tx(wctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(wctx, `UPDATE sync_homes SET final_since = coalesce(final_since, ?) WHERE user_id = ?`,
-			now, v.OwnerID); err != nil {
+		// A restore reported since the terminate began makes a push due too.
+		if err := s.accrueTx(wctx, tx, v.ID, StateTerminating, now); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(wctx, `SELECT final_since FROM sync_homes WHERE user_id = ?`, v.OwnerID).Scan(&since)
+		if _, err := tx.ExecContext(wctx, `UPDATE sync_homes SET final_since = coalesce(final_since, ?)
+			WHERE user_id = ? AND lease_vm_id = ?`, now, v.OwnerID, v.ID); err != nil {
+			return err
+		}
+		err := tx.QueryRowContext(wctx, `SELECT final_since FROM sync_homes WHERE user_id = ? AND lease_vm_id = ?`, v.OwnerID, v.ID).
+			Scan(&since)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errLeaseForced
+		}
+		return err
 	})
 	if err != nil {
 		return false, err
@@ -1217,27 +1234,84 @@ func (s *Service) terminatePush(ctx context.Context, v VM, deferErr func(string)
 	if back.Valid && State(back.String).Valid() {
 		to = State(back.String)
 	}
+	from := to
 	attention := fmt.Sprintf("the terminate stopped: the home couldn't be pushed for %s, so nothing was lost; "+
 		"fix the error and terminate again, or ask an admin to force it (%s)", FinalPushLimit, msg)
 	switch {
 	case system:
-		// A system terminate can't be held off by a push that fails: the
-		// server stops, keeping its changes and the lease.
+		// A system terminate can't be held off by a push that fails, nor
+		// a quota's cap (stopInstead): the server stops, keeping its
+		// changes and the lease.
 		to = StateStopped
-		attention = fmt.Sprintf("the system's terminate stopped the server instead: the home couldn't be pushed for %s, so it "+
+		attention = fmt.Sprintf("the terminate stopped the server instead: the home couldn't be pushed for %s, so it "+
 			"keeps its changes and the write lease; start it so it pushes them, or ask an admin to force a terminate (%s)",
 			FinalPushLimit, msg)
-		if v.InstanceID != "" {
-			if _, err := s.call(ctx, v, providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region},
-				""); err != nil {
-				return false, err
-			}
-		}
 	case to == StateFailed:
 		attention = fmt.Sprintf("the terminate stopped: the home couldn't be pushed for %s; the failed server keeps its "+
 			"changes and the write lease, and is cleaned up again (%s)", FinalPushLimit, msg)
 	}
+	// It may run still, as when it was stopping and the stop never got to
+	// the provider: a stopped server doesn't count.
+	if to == StateStopped && v.InstanceID != "" {
+		left, gone, err := s.stopInstance(ctx, v)
+		switch {
+		case err != nil:
+			return false, err
+		case gone:
+			attention = fmt.Sprintf("the terminate stopped: the home couldn't be pushed for %s, and %s (%s)", FinalPushLimit, instanceGone, msg)
+		case left != StateStopped:
+			// It runs on, so it counts on too.
+			if to = from; to == StateStopped {
+				to = left
+			}
+			attention = fmt.Sprintf("the terminate stopped: the home couldn't be pushed for %s, and the provider can't stop a server, "+
+				"so it keeps running with its changes and the write lease; fix the error and terminate again, or ask an admin to "+
+				"force it (%s)", FinalPushLimit, msg)
+		}
+	}
 	return false, s.putBack(wctx, v, to, attention)
+}
+
+// instanceGone says what is left of a server whose instance the provider
+// doesn't have any more.
+const instanceGone = "the provider says the server's instance is gone, so the changes it didn't push can't be any more; " +
+	"ask an admin to force a terminate, which gives up its write lease"
+
+// errCantStop is a failed server with unpushed changes whose provider has
+// no stop: it is neither destroyed nor left stopped.
+var errCantStop = jobs.Permanent(jobs.Safe(errors.New("the server holds changes to its sync home it couldn't push, " +
+	"and the provider can't stop it; ask an admin to force a terminate")))
+
+// errLeaseForced ends a terminate's attempt at a final push once an admin
+// forced the terminate: the next one goes on without a push.
+var errLeaseForced = jobs.Defer("the terminate was forced; going on without the home's push")
+
+// stopInstance has the provider stop the server's instance, and returns
+// the state that leaves the server in: stopped, also when the stop failed
+// but the instance is stopped or gone, which it reports, or running when
+// the provider can't stop one. Any other failure is an error.
+func (s *Service) stopInstance(ctx context.Context, v VM) (left State, gone bool, err error) {
+	req := providers.Request{Mode: providers.ModeStop, InstanceID: v.InstanceID, Region: v.Region}
+	if _, err = s.call(ctx, v, req, ""); err == nil {
+		return StateStopped, false, nil
+	}
+	if _, held := jobs.IsHold(err); held {
+		return "", false, err
+	}
+	req.Mode = providers.ModeStatus
+	resp, serr := s.call(ctx, v, req, "")
+	if serr != nil {
+		return "", false, err
+	}
+	var st providers.StatusResult
+	_ = resp.Decode(&st)
+	switch {
+	case st.State == providers.StateGone, st.State == providers.StateStopped:
+		return StateStopped, st.State == providers.StateGone, nil
+	case errors.Is(err, providers.ErrUnsupported):
+		return StateRunning, false, nil
+	}
+	return "", false, err
 }
 
 // putBack ends a terminate whose final push kept failing: the server
@@ -1255,6 +1329,12 @@ func (s *Service) putBack(ctx context.Context, v VM, to State, attention string)
 		cur, err := get(ctx, tx, v.ID)
 		if err != nil || cur.State != StateTerminating {
 			return err
+		}
+		// An admin may have forced the terminate meanwhile.
+		if due, err := finalPushDueTx(ctx, tx, v.ID); err != nil {
+			return err
+		} else if !due {
+			return errLeaseForced
 		}
 		if cur, err = s.setStateTx(ctx, tx, cur, to, ""); err != nil {
 			return err

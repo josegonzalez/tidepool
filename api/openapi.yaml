@@ -3396,7 +3396,9 @@ paths:
         its state, with `sync.attention` saying why. A stopped holder
         with changes it couldn't push answers `409 sync_unpushed`.
         `force=true`, for admins only (`403` for anyone else), drops the
-        lease without a push, losing what wasn't pushed.
+        lease without a push, losing what wasn't pushed. It is accepted
+        for a server that is `terminating` too, while that has yet to
+        push.
       parameters:
         - name: force
           in: query

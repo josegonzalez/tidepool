@@ -224,13 +224,15 @@ func (s *Service) Run(ctx context.Context) {
 
 // Sweep checks the monthly caps of every user whose servers accrue:
 // it gives the warnings due (once a month each), and stops the running
-// and bootstrapping servers of a user past a `stop` cap. It returns how
-// many servers it stopped.
+// and bootstrapping servers of a user past a `stop` cap, and has one whose
+// terminate can't push its sync home stop instead of running again. It
+// returns how many servers it stopped, or had stop.
 func (s *Service) Sweep(ctx context.Context) (int, error) {
 	args := anys(AccruingStates)
 	// Unclaimed pool servers have no owner: the pool budget covers them.
 	users, err := s.strings(ctx, `SELECT DISTINCT owner_id FROM vms WHERE owner_id != '' AND state IN (`+
-		placeholders(len(AccruingStates))+`) ORDER BY owner_id`, args...)
+		placeholders(len(AccruingStates))+`) OR (owner_id != '' AND state = 'terminating' AND accrued_at IS NOT NULL)
+		ORDER BY owner_id`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("quotas: finding users to sweep: %w", err)
 	}
@@ -297,8 +299,8 @@ func (s *Service) sweepUser(ctx context.Context, userID string) (int, error) {
 	if !stop || s.stop == nil {
 		return 0, nil
 	}
-	ids, err := s.strings(ctx, `SELECT id FROM vms WHERE owner_id = ? AND is_job = 0 AND state IN ('running', 'bootstrapping')
-		ORDER BY seq`, userID)
+	ids, err := s.strings(ctx, `SELECT id FROM vms WHERE owner_id = ? AND is_job = 0 AND (state IN ('running', 'bootstrapping')
+		OR (state = 'terminating' AND accrued_at IS NOT NULL AND sync_system = 0)) ORDER BY seq`, userID)
 	if err != nil {
 		return 0, err
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/quotas"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -167,9 +168,35 @@ func TestKeepJobServerThatGoes(t *testing.T) {
 	}
 }
 
-// jobWriter makes a job's server that holds its owner's sync home, whose
-// pushes fail; the job is in state.
+// jobWriter makes a running job's server that holds its owner's sync home,
+// whose pushes fail; the job is in state.
 func (e *syncEnv) jobWriter(state string) vms.VM {
+	e.t.Helper()
+	v := e.written(e.jobServer(state))
+	if !v.Job {
+		e.t.Fatalf("the server = %+v", v)
+	}
+	e.failPushes()
+	return v
+}
+
+// jobBootstrapping is jobWriter for a server that restored the home and
+// still bootstraps.
+func (e *syncEnv) jobBootstrapping(state string) vms.VM {
+	e.t.Helper()
+	v := e.jobServer(state)
+	e.lease(v.ID, true)
+	if _, err := e.syncOp(v.ID, homesync.OpRestore, e.t.TempDir()); err != nil {
+		e.t.Fatal(err)
+	}
+	e.wantState(v.ID, vms.StateBootstrapping)
+	e.failPushes()
+	return v
+}
+
+// jobServer makes the bootstrapping server, with its owner's sync home, of
+// a job in state.
+func (e *syncEnv) jobServer(state string) vms.VM {
 	e.t.Helper()
 	tpl := e.template("synced-jobs", strings.TrimSuffix(syncSpec, "}")+`, "jobs": {"attach_volumes": true}}`)
 	v, job, err := e.svc.CreateJob(e.ctx, e.ada, vms.CreateRequest{Template: tpl.ID}, nil)
@@ -179,10 +206,6 @@ func (e *syncEnv) jobWriter(state string) vms.VM {
 	e.runOK(job)
 	e.exec(`INSERT INTO run_jobs (id, seq, user_id, vm_id, template_id, command, max_runtime_seconds, token, state, created_at)
 		VALUES ('job', 1, ?, ?, ?, 'make', 60, 't', ?, ?)`, vmstest.Ada, v.ID, tpl.ID, state, e.clock.Now())
-	if v = e.written(v); !v.Job {
-		e.t.Fatalf("the server = %+v", v)
-	}
-	e.failPushes()
 	return v
 }
 
@@ -204,19 +227,25 @@ func (e *syncEnv) putBack(job jobs.Job, err error) {
 // quotas and caps, which don't hold it back, and says why it is there.
 func TestJobServerPutBack(t *testing.T) {
 	t.Parallel()
+	byOwner := func(e *syncEnv, id string) (vms.VM, jobs.Job, error) { return e.svc.Terminate(e.ctx, id) }
 	for name, c := range map[string]struct {
+		server    func(e *syncEnv, state string) vms.VM
 		terminate func(e *syncEnv, id string) (vms.VM, jobs.Job, error)
 		want      vms.State
 	}{
-		"by its owner": {func(e *syncEnv, id string) (vms.VM, jobs.Job, error) { return e.svc.Terminate(e.ctx, id) }, vms.StateRunning},
-		"by the system": {func(e *syncEnv, id string) (vms.VM, jobs.Job, error) {
+		"by its owner":                      {(*syncEnv).jobWriter, byOwner, vms.StateRunning},
+		"by its owner, while it bootstraps": {(*syncEnv).jobBootstrapping, byOwner, vms.StateBootstrapping},
+		"by the system": {(*syncEnv).jobWriter, func(e *syncEnv, id string) (vms.VM, jobs.Job, error) {
 			return e.svc.TerminateJob(e.ctx, id, "job_errored")
 		}, vms.StateStopped},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newSyncEnv(t)
-			v := e.jobWriter("errored")
+			v := c.server(e, "errored")
+			var told []string
+			e.svc.SetRefresh(func(_ context.Context, id string) error { told = append(told, e.plan(id).Run); return nil })
+			run := e.plan(v.ID).Run
 			e.Config.Quotas.ConcurrentVMs = config.CountQuota{Limit: 1, Action: "block"}
 			_, job, err := c.terminate(e, v.ID)
 			e.putBack(job, err)
@@ -230,6 +259,15 @@ func TestJobServerPutBack(t *testing.T) {
 			} else if strings.Contains(st.Attention, "server quotas once you start it") != (c.want == vms.StateStopped) {
 				t.Errorf("attention of a %s server = %q", c.want, st.Attention)
 			}
+			// A bootstrapping one's agent hears of a new run, which pushes
+			// what the server holds rather than restore over it.
+			if p := e.plan(v.ID); c.want != vms.StateBootstrapping {
+				if len(told) != 0 {
+					t.Errorf("the agent was told of %q", told)
+				}
+			} else if !p.Bootstrap || p.Run == run || !slices.Equal(told, []string{p.Run}) || !e.unpushed() {
+				t.Errorf("the agent was told of %q; the plan's run is %q, was %q; unpushed %v", told, p.Run, run, e.unpushed())
+			}
 			if !strings.Contains(e.eventLog(v.ID), "put back after its job ended") {
 				t.Errorf("events: %s", e.eventLog(v.ID))
 			}
@@ -237,7 +275,7 @@ func TestJobServerPutBack(t *testing.T) {
 			var capped []string
 			e.Quotas.OnStop(func(_ context.Context, id string) error { capped = append(capped, id); return nil })
 			e.Config.Quotas.VMHours = config.AmountQuota{Limit: 0, Action: "stop"}
-			if _, err := e.Quotas.Sweep(e.ctx); err != nil || slices.Contains(capped, v.ID) != (c.want == vms.StateRunning) {
+			if _, err := e.Quotas.Sweep(e.ctx); err != nil || slices.Contains(capped, v.ID) != (c.want != vms.StateStopped) {
 				t.Errorf("the cap stopped %q, %v", capped, err)
 			}
 			e.Config.Quotas.VMHours = config.AmountQuota{Limit: config.Unlimited}
@@ -247,7 +285,7 @@ func TestJobServerPutBack(t *testing.T) {
 			}
 			e.wantState(v.ID, c.want)
 			_, _, err = e.svc.Create(e.ctx, e.ada, vms.CreateRequest{Template: "go-dev"})
-			if full := errors.As(err, new(*quotas.ExceededError)); full != (c.want == vms.StateRunning) {
+			if full := errors.As(err, new(*quotas.ExceededError)); full != (c.want != vms.StateStopped) {
 				t.Errorf("another server beside it: %v", err)
 			}
 		})
