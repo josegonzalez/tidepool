@@ -14,7 +14,7 @@ import (
 // and beside a real sshd, in containers of the servers' image: with
 // Docker's default capabilities, as the Docker example provider's
 // servers have, and with SYS_PTRACE too, as root on a virtual machine
-// has. In another it runs TestPenaltiesWithSSHD.
+// has. In others it runs TestPenaltiesWithSSHD and TestHostPenaltiesWithSSHD.
 func stepConnections(t *testing.T) {
 	// In a folder of the module's, which a Docker in a virtual machine
 	// can mount, as it may not the system's temporary one.
@@ -39,6 +39,9 @@ func stepConnections(t *testing.T) {
 		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1"},
 		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE"}},
 		"penalties": {test: penalties, env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1"},
+		// Docker lets every user bind every port, which a host doesn't.
+		"host_penalties": {test: "TestHostPenaltiesWithSSHD", env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1",
+			args: []string{"--sysctl", "net.ipv4.ip_unprivileged_port_start=1024"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

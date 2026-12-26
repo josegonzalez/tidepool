@@ -82,7 +82,8 @@ func optTime(t time.Time) *time.Time {
 }
 
 // HostJSON is a host in the API's form. Only an admin gets what keeps its
-// sshd from the SSH CA's keys, and the file a Match block names, which
+// sshd from the SSH CA's keys, the file a Match block names, and what may
+// keep the gateway out, which
 // quote the host's settings, and the agent's words for what is wrong with
 // how it is enforced (e, nil for a host that is gone).
 func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
@@ -102,7 +103,7 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 			out.CaTrustMatchBlock = &block
 		}
 		if admin {
-			out.CaTrustError, out.CaTrustMatchFile = optional(h.TrustError), optional(h.TrustMatchCA)
+			out.CaTrustError, out.CaTrustMatchFile, out.SshdWarning = optional(h.TrustError), optional(h.TrustMatchCA), optional(h.SSHDWarning)
 		}
 	}
 	if e != nil {

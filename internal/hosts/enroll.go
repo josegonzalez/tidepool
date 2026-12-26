@@ -280,12 +280,13 @@ const (
 // TrustReported keeps what a host's agent says of its sshd's trust in the
 // SSH CA (§7.35.1): the problem that keeps sshd from the CA's keys, or ""
 // when nothing does, but for the logins of a Match block that names the
-// file matchCA. A change of the problem is recorded too (recordTrust).
-func (s *Service) TrustReported(ctx context.Context, id, problem, matchCA string) error {
-	problem, matchCA = reported(problem), reported(matchCA)
-	res, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET trust_error = ?, trust_match_ca = ?, trust_changed_at = ?
-		WHERE id = ? AND state = ? AND (trust_error IS NOT ? OR coalesce(trust_match_ca, '') <> ?)`,
-		problem, matchCA, s.clock.Now().UTC(), id, StateActive, problem, matchCA)
+// file matchCA. warning is what may keep the gateway out all the same, ""
+// for nothing. A change of the problem is recorded too (recordTrust).
+func (s *Service) TrustReported(ctx context.Context, id, problem, matchCA, warning string) error {
+	problem, matchCA, warning = reported(problem), reported(matchCA), reported(warning)
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE hosts SET trust_error = ?, trust_match_ca = ?, sshd_warning = ?, trust_changed_at = ?
+		WHERE id = ? AND state = ? AND (trust_error IS NOT ? OR coalesce(trust_match_ca, '') <> ? OR sshd_warning <> ?)`,
+		problem, matchCA, warning, s.clock.Now().UTC(), id, StateActive, problem, matchCA, warning)
 	if err != nil {
 		return fmt.Errorf("hosts: keeping the trust report of %s: %w", id, err)
 	}

@@ -119,11 +119,13 @@ type Host struct {
 	// (§7.35.1), as its agent last said: TrustOK, TrustFailed, or ""
 	// before its first report. TrustError is what keeps sshd from them,
 	// and TrustMatchCA the file of CA keys that a Match block of its sshd
-	// names instead of Tidepool's, "" for none, both for admins only.
-	// TrustChangedAt is when any of them last changed.
+	// names instead of Tidepool's, "" for none. SSHDWarning is what may keep
+	// the gateway out of a host whose sshd follows them. All three are for
+	// admins only. TrustChangedAt is when any of them last changed.
 	Trust          string
 	TrustError     string
 	TrustMatchCA   string
+	SSHDWarning    string
 	TrustChangedAt time.Time
 	// GatewayOnly says that the gateway is the only way in (§7.35.4), and
 	// EnforceError what is wrong with that, as its agent last said;
@@ -214,7 +216,7 @@ func (s *Service) ProfileRefs(ctx context.Context) ([]Ref, error) {
 
 const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mode, coalesce(h.address, ''), h.port, h.state,
 	h.agent_last_seen_at, coalesce(h.agent_version, ''), h.enrolled_by, coalesce(u.username, ''), h.enrolled_at,
-	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.trust_changed_at,
+	h.updated_at, h.deregistered_at, h.trust_error, coalesce(h.trust_match_ca, ''), h.sshd_warning, h.trust_changed_at,
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
 	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
 	h.named_by_admin
@@ -225,7 +227,7 @@ func scanHost(sc scanner) (Host, error) {
 	var seen, gone, changed, enforced, said, confirmed sql.NullTime
 	var trust sql.NullString
 	err := sc.Scan(&h.ID, &h.Name, &h.ProfileID, &h.ProfileName, &h.Mode, &h.Address, &h.Port, &h.State, &seen,
-		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &changed,
+		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &h.SSHDWarning, &changed,
 		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound

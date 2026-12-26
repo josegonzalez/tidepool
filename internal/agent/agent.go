@@ -180,8 +180,10 @@ type Agent struct {
 	checked     bool
 	trustSaid   string
 	enforceSaid string
-	dialSSHD    func(ctx context.Context, network, addr string) (net.Conn, error)
-	account     atomic.Pointer[gen.AgentAccount]
+	// warned is the warning about sshd's settings that was logged last.
+	warned   string
+	dialSSHD func(ctx context.Context, network, addr string) (net.Conn, error)
+	account  atomic.Pointer[gen.AgentAccount]
 	// life is Run's context, which a run of the owner's dotfiles the
 	// control server asked for runs on (§7.20.1), dots waits for those
 	// runs, and dotEnd is the end of one no tunnel took yet.

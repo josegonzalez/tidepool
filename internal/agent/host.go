@@ -390,17 +390,31 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	// Without the sshd supervisor: on a registered host the agent never
 	// installs or starts sshd.
 	s := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}
+	dropped, err := s.dropUnknown(tctx)
+	if err != nil {
+		a.log.Error("agent: couldn't take a setting that an installed sshd doesn't know out of sshd's settings", slog.String("error", err.Error()))
+	}
 	did, err := s.hostTrust(tctx, p.SshCaKeys)
-	matchCA := ""
+	matchCA, warning, exempted := "", "", ""
 	if err == nil {
 		matchCA, err = s.matchCA()
+	}
+	if err == nil {
+		exempted, warning = s.hostExempt(tctx)
 	}
 	if ctx.Err() != nil {
 		// Cut short by the tunnel's end, which says nothing of sshd. The
 		// next tunnel starts over.
 		return
 	}
-	a.reportTrust(matchCA, err)
+	if dropped != "" {
+		a.log.Warn("agent: " + dropped)
+	}
+	if warning != "" && warning != a.warned {
+		a.log.Warn("agent: " + warning)
+	}
+	a.warned = warning
+	a.reportTrust(matchCA, warning, err)
 	defer a.enforce(tctx, s, id, p, err == nil && matchCA == "")
 	if err != nil {
 		msg, output := details(err)
@@ -408,17 +422,20 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 			slog.String("output", output))
 		return
 	}
-	if did != "" {
-		a.log.Info("agent: " + did)
+	for _, d := range []string{did, exempted} {
+		if d != "" {
+			a.log.Info("agent: " + d)
+		}
 	}
 }
 
 // reportTrust tells the control server what keeps sshd from following
 // the SSH CA's keys, or that nothing does, but for the logins of a Match
-// block that names the file matchCA: once on each tunnel, since the
+// block that names the file matchCA, and warning, what may keep the
+// gateway out of a host whose sshd follows them: once on each tunnel, since the
 // control server may have missed what changed without one, and when it
 // changes, so an admin sees that a rotation doesn't reach the host.
-func (a *Agent) reportTrust(matchCA string, err error) {
+func (a *Agent) reportTrust(matchCA, warning string, err error) {
 	msg, output := matchCA, ""
 	if err != nil {
 		msg, output = details(err)
@@ -427,7 +444,7 @@ func (a *Agent) reportTrust(matchCA string, err error) {
 		if err != nil {
 			return gen.AgentHostTrustMessage{Error: text}
 		}
-		return gen.AgentHostTrustMessage{MatchCa: text}
+		return gen.AgentHostTrustMessage{MatchCa: text, Warning: warning}
 	})
 	if string(b) != a.trustSaid && a.out.sendRaw(tunnel.MessageHostTrust, b) {
 		a.trustSaid = string(b)

@@ -32,7 +32,7 @@ func (s steps) pending() bool {
 
 func TestHostTrust(t *testing.T) {
 	t.Parallel()
-	first := []string{"sshd -T", "sshd -t -f " + sshdCandidate, "sshd -t", "sshd -T", "sshd -t",
+	first := []string{"sshd -T", "sshd -T -f /dev/null", "sshd -t -f " + sshdCandidate, "sshd -t", "sshd -T", "sshd -t",
 		"systemctl is-active --quiet ssh.service", "systemctl show --property=MainPID ssh.service", "sshd -T", "sshd -T",
 		"systemctl try-reload-or-restart ssh.service", "systemctl is-active --quiet ssh.service", "systemctl is-active --quiet sshd.service",
 		"systemctl show --property=MainPID sshd.service", "sshd -T", "sshd -T", "systemctl try-reload-or-restart sshd.service",

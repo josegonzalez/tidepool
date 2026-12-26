@@ -981,12 +981,18 @@ func TestEnforceByPlan(t *testing.T) {
 	e.settings(false)
 	// The plan changes while the agent checks.
 	e.listens.Store(true)
-	e.dials <- func() { e.setHostPlan(testCAKey) }
+	e.dials <- func() { e.setEnforcement(planOnly, pinned, testCAKey, otherCAKey) }
 	e.refresh()
+	// The agent's own next plan may come before the test's, so whichever
+	// is next waits, and gets no answer.
+	seen := make(chan struct{})
+	e.dials <- func() {
+		<-seen
+		e.setPlan(http.StatusInternalServerError, `{}`)
+	}
 	e.report("a stale plan", false, false, "changed meanwhile")
 	e.settings(false)
-	e.dials <- func() { e.setPlan(http.StatusInternalServerError, `{}`) }
-	e.setEnforcement(planOnly, pinned, testCAKey)
+	close(seen)
 	e.refresh()
 	e.report("no answer", false, false, "still applies")
 	e.settings(false)
@@ -1016,6 +1022,9 @@ func TestEnforceByPlan(t *testing.T) {
 	e.refresh()
 	e.report("no answer from sshd", false, true, "connection refused")
 	e.settings(true)
+	// The pinned key is back well before sshd answers again, as a plan of
+	// the agent's own with the other one may still be under way.
+	e.setEnforcement(planOnly, pinned, testCAKey)
 	// An opening that was cut short is finished whatever the plan says, once
 	// the agent can't close the host.
 	if err := writeFile(e.state, wayName, []byte(wayOpening)); err != nil {
@@ -1026,8 +1035,6 @@ func TestEnforceByPlan(t *testing.T) {
 	e.settings(false)
 	e.refresh()
 	e.report("not closed again", false, false, "connection refused")
-	// In this order, as the agent's own next plan may come between.
-	e.setEnforcement(planOnly, pinned, testCAKey)
 	e.listens.Store(true)
 	e.refresh()
 	e.report("closed again", true, true, "")

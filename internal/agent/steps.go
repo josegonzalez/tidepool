@@ -204,30 +204,31 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		return "sshd isn't installed; wrote the SSH CA's key only", nil
 	}
 	mode := s.modeOf(SSHDConfig, 0o644)
-	directives := SSHDDirectives
+	rest := withoutBlock(orig)
+	// withBlock is sshd_config with the settings at its top. sshd takes a
+	// setting's first value, so they go first, before any Match.
+	withBlock := func(directives string) []byte {
+		return append([]byte(sshdBlockBegin+"\n"+directives+sshdBlockEnd+"\n"), rest...)
+	}
+	directives, exempt, older := SSHDDirectives, false, ""
 	sshd, serr := s.sys.LookPath("sshd")
 	if serr == nil {
 		if err := s.readySSHD(ctx); err != nil {
 			return "", err
 		}
-		if s.knowsPenalties(ctx, sshd) {
-			directives += penaltyExemption
-		}
-	}
-	block := []byte(sshdBlockBegin + "\n" + directives + sshdBlockEnd + "\n")
-	where, conf := SSHDDropIn, withoutBlock(orig)
-	dropIn := includeRE.Match(orig)
-	if !dropIn {
-		// sshd takes a setting's first value, so the block goes first,
-		// before any Match.
-		where, conf = SSHDConfig, append(append([]byte{}, block...), conf...)
-	}
-	if serr == nil {
 		// The candidate is sshd_config with the settings at its top, as
 		// the drop-in, which its include reads first, puts them.
-		if err := s.checkCandidate(ctx, sshd, append(append([]byte{}, block...), withoutBlock(orig)...), mode, s.sys.Run); err != nil {
+		if exempt, older, _ = s.knowsPenalties(ctx); exempt {
+			directives += exemption(s.ownExemptions(rest))
+		}
+		if err := s.checkCandidate(ctx, sshd, withBlock(directives), mode, s.sys.Run); err != nil {
 			return "", err
 		}
+	}
+	where, conf := SSHDDropIn, rest
+	dropIn := includeRE.Match(orig)
+	if !dropIn {
+		where, conf = SSHDConfig, withBlock(directives)
 	}
 	// undo puts back what the step changed.
 	var undo []func() error
@@ -283,13 +284,24 @@ func (s steps) sshd(ctx context.Context, caKeys []string) (string, error) {
 		}
 		s.sup.watchSSHD()
 	}
+	note := ""
+	if exempt || older != "" {
+		var why error
+		if older != "" {
+			why = olderError(older)
+		}
+		if note = s.notExempt(ctx, s.runningSSHD(sshd), why); note != "" {
+			s.warn("agent: " + note)
+			note = "; " + note
+		}
+	}
 	if state == sshdUntold && s.sup != nil {
 		// Not an error: that would end a server whose sshd reads these
 		// settings already, as after a restart.
 		s.sup.log.Warn("agent: "+did+"; until it does, password logins and keys in users' own files may still work", slog.String("settings", where), slog.String("again_in", planEvery.String()))
-		return installed + did + "; its settings (" + where + ") are in place, but until it reads them password logins and keys in users' own files may still work, and certificate logins may fail; the agent tries again every 5 minutes", nil
+		return installed + did + "; its settings (" + where + ") are in place, but until it reads them password logins and keys in users' own files may still work, and certificate logins may fail; the agent tries again every 5 minutes" + note, nil
 	}
-	return installed + "sshd trusts the SSH CA (" + where + "); " + did, nil
+	return installed + "sshd trusts the SSH CA (" + where + "); " + did + note, nil
 }
 
 // readSSHDConfig reads the sshd_config the settings go with:

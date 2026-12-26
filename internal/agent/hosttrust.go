@@ -23,14 +23,16 @@ import (
 )
 
 // A registered host's sshd and the SSH CA (PRD §7.35.1). The host is the
-// operator's, so the agent changes one setting of its sshd, only when no
-// other CA's users would lose their logins by it, checks that sshd then
-// uses it, and otherwise leaves things as they were, also when it is
-// killed halfway.
+// operator's, so the agent sets the trust in its sshd only when no other
+// CA's users would lose their logins by it, checks that sshd then uses it,
+// and otherwise leaves things as they were, also when it is killed
+// halfway.
 
-// hostDirective is the one sshd setting a registered host gets: trust in
-// the SSH CA, for certificates whose principal is the login. The host's
-// other ways in are its operator's and its profile's enforcement's.
+// hostDirective is a registered host's trust in the SSH CA, for
+// certificates whose principal is the login. Besides it the agent sets the
+// gateway's exemption from sshd's penalties (hostExempt) and what the
+// profile's enforcement asks for (onlyDirectives); the rest is the
+// operator's.
 const hostDirective = "TrustedUserCAKeys " + SSHCAFile + "\n"
 
 // sshdEditName keeps, in the state directory, the change of sshd's
@@ -191,6 +193,12 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 	if closes(ownSettings(e.Path, e.Old)) {
 		// The other ways in stay closed (hostOnly).
 		directives += onlyDirectives
+	}
+	if s.ownExemptions(withoutOwn(orig)) == "" {
+		// With the trust, so sshd reads both at once.
+		if knows, _, _ := s.knowsPenalties(ctx); knows {
+			directives += exemption("")
+		}
 	}
 	block := []byte(sshdBlockBegin + "\n" + directives + sshdBlockEnd + "\n")
 	checked := append(bytes.Clone(block), withoutBlock(orig)...)
@@ -515,6 +523,8 @@ type sshdConf struct {
 	// dirs are the folders where a file could be added or taken away that
 	// they include.
 	dirs []string
+	// exempt is the first PerSourcePenaltyExemptList besides the agent's.
+	exempt string
 }
 
 // scanSSHD reads conf, and the files it includes, into c. inMatch is set
@@ -539,6 +549,10 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 		case "trustedusercakeys":
 			if inMatch && c.matchCA == "" && args[0] != SSHCAFile && !strings.EqualFold(args[0], "none") {
 				c.matchCA = args[0]
+			}
+		case "persourcepenaltyexemptlist":
+			if c.exempt == "" {
+				c.exempt = args[0]
 			}
 		case "include":
 			for _, pattern := range args {

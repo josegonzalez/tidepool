@@ -1,10 +1,22 @@
 package commands
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 )
+
+func TestHostWarningText(t *testing.T) {
+	t.Parallel()
+	warning := "add a line"
+	if got := hostText(gen.Host{Mode: gen.HostModeAgent, SshdWarning: &warning}); !strings.Contains(got, "\nWarning:      add a line") {
+		t.Errorf("hostText = %q", got)
+	}
+	if got := hostText(gen.Host{Mode: gen.HostModeAgent}); strings.Contains(got, "Warning") {
+		t.Errorf("without one = %q", got)
+	}
+}
 
 func TestTrustText(t *testing.T) {
 	t.Parallel()

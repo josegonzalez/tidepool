@@ -11909,7 +11909,7 @@ components:
         keeps a registered host's sshd from following the SSH CA's keys,
         sent once on each tunnel and when that changes. It is kept with
         the host, audited and shown in the admins' feed. At most 8 KiB.
-      required: [error, match_ca]
+      required: [error, match_ca, warning]
       properties:
         error:
           type: string
@@ -11917,6 +11917,9 @@ components:
         match_ca:
           type: string
           description: The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
+        warning:
+          type: string
+          description: What in a following sshd's settings may keep the gateway out for a while, such as its penalties for failed logins, with the line to add; or empty.
     AgentHostEnforcementMessage:
       type: object
       description: |
@@ -14923,6 +14926,9 @@ components:
         ca_trust_match_file:
           type: string
           description: The file that Match block names, while ca_trust is ok. Admins only.
+        sshd_warning:
+          type: string
+          description: What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1). Absent for nothing. Admins only.
         ca_trust_changed_at:
           type: string
           format: date-time

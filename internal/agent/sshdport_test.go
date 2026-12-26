@@ -636,6 +636,7 @@ func overlapping(s *steps, m *agenttest.Machine, named ...string) {
 
 const (
 	loV4 = "0100007F:0016"
+	loV6 = "00000000000000000000000001000000:0016"
 	v4   = "0.0.0.0:22"
 	v6   = "[::]:22"
 	lo4  = "127.0.0.1:22"
@@ -659,7 +660,7 @@ func TestOverlappingAddresses(t *testing.T) {
 		"a user on the loopback":    {named: []string{v4, lo4}, own: []string{anyV4}, others: []string{loV4}, taken: []string{lo4}},
 		"another on every IPv6 one": {named: []string{v4, lo4}, own: []string{anyV4}, others: []string{anyV6}},
 		"that, the loopback first":  {named: []string{lo4, v4}, own: []string{loV4}, others: []string{anyV6}},
-		"another on every IPv4 one": {named: []string{v6, "[::1]:22"}, own: []string{anyV6}, others: []string{anyV4}},
+		"another on every IPv4 one": {named: []string{"[::1]:22", v6}, own: []string{loV6}, others: []string{anyV4}},
 		"a user's other port":       {named: []string{lo4, v4}, own: []string{loV4}, others: []string{"0500000A:0017"}},
 	} {
 		s, m, _ := newContainer(t)
