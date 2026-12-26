@@ -113,6 +113,20 @@ func (e *env) sent(typ string) []string {
 	return out
 }
 
+// ended is the first result of the bootstrap run named that the agents
+// sent, nil before there is one. How many results there are says nothing:
+// a run that made the account has the plan read again, and its result is
+// sent once more when that plan still names it.
+func (e *env) ended(t *testing.T, run string) *gen.AgentBootstrapMessage {
+	t.Helper()
+	for _, b := range e.sent(tunnel.MessageBootstrap) {
+		if r := result(t, b); r.Run == run {
+			return &r
+		}
+	}
+	return nil
+}
+
 // record keeps messages of type typ.
 func (e *env) record(typ string) tunnel.MessageType {
 	return tunnel.MessageType{MaxBody: tunnel.MaxStepBody, Handle: func(_ context.Context, _ pki.Identity, body json.RawMessage) error {
