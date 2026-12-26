@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/config"
@@ -301,5 +303,96 @@ func TestListPages(t *testing.T) {
 	}
 	if none, _ := e.svc.List(t.Context(), vms.Filter{Owner: "bob"}); len(none) != 0 {
 		t.Errorf("bob's = %v", none)
+	}
+}
+
+// TestCreateRetryOfAnUnfinishedCreate: what a create left that failed
+// before it had an instance, which OpenTofu lists without an id, is no
+// instance to adopt, nor is one that is gone: the retry creates it.
+func TestCreateRetryOfAnUnfinishedCreate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.fake.Unfinished = true
+	v, job := e.create(vms.CreateRequest{})
+	e.fake.FailNext(providers.ModeCreate, errors.New("busy"))
+	if err := e.run(job); err == nil {
+		t.Fatal("the create succeeded")
+	}
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateBootstrapping)
+	if got, _ := e.svc.Get(e.ctx, v.ID); got.InstanceID != "i-1" {
+		t.Errorf("instance = %q", got.InstanceID)
+	}
+
+	// Listed as live, and gone by the time its status is asked, whatever
+	// became of its token.
+	w, job := e.create(vms.CreateRequest{})
+	drop := e.fault("UPDATE OF instance_id ON vms", "")
+	if err := e.run(job); err == nil {
+		t.Fatal("the create was recorded")
+	}
+	drop()
+	hang := e.fake.HangNext()
+	ran := make(chan error, 1)
+	go func() { ran <- e.run(job) }()
+	<-hang.Started
+	next := e.fake.HangNext()
+	hang.Release()
+	<-next.Started
+	if _, err := e.enroll.RevokeTokensFor(e.ctx, "vm", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.fake.Call(e.ctx, providers.Request{Mode: providers.ModeDestroy, InstanceID: "i-2",
+		State: []byte(`{"instance_id":"i-2"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	next.Release()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.svc.Get(e.ctx, w.ID); got.InstanceID != "i-3" || got.State != vms.StateBootstrapping {
+		t.Errorf("instance %q, %s", got.InstanceID, got.State)
+	}
+}
+
+// TestTerminateAnUnfinishedCreate: a terminate, and the cleanup of a failed
+// server, destroy what a create left that failed before it had an instance.
+func TestTerminateAnUnfinishedCreate(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed %v", failed), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.fake.Unfinished = true
+			v, job := e.create(vms.CreateRequest{})
+			e.fake.FailNext(providers.ModeCreate, errors.New("busy"))
+			if failed {
+				e.exec(`UPDATE jobs SET max_attempts = 1 WHERE id = ?`, job.ID)
+			}
+			if err := e.run(job); err == nil {
+				t.Fatal("the create succeeded")
+			}
+			if failed {
+				e.wantState(v.ID, vms.StateFailed)
+				// As the queue records it.
+				e.exec(`UPDATE jobs SET state = 'failed' WHERE id = ?`, job.ID)
+				e.runKind(vms.KindCleanup)
+			} else {
+				_, end, err := e.svc.Terminate(e.ctx, v.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.runOK(end)
+				e.wantState(v.ID, vms.StateTerminated)
+			}
+			resp, err := e.fake.Call(e.ctx, providers.Request{Mode: providers.ModeList})
+			var list providers.ListResult
+			if derr := resp.Decode(&list); err != nil || derr != nil || len(list.Instances) != 0 {
+				t.Errorf("left: %+v, %v, %v", list.Instances, err, derr)
+			}
+			if log := e.eventLog(v.ID); !strings.Contains(log, "what an unfinished create left destroyed") {
+				t.Errorf("events: %s", log)
+			}
+		})
 	}
 }
