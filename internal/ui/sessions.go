@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -80,7 +81,9 @@ type sessionView struct {
 	// Kind is "ssh via gateway" and the like.
 	Kind    string
 	Command string
-	Started dateText
+	// CommandCut says how much of a command line that was cut is kept.
+	CommandCut string
+	Started    dateText
 	// Ended is empty while the session runs.
 	Ended    dateText
 	Duration string
@@ -147,6 +150,9 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 	v := sessionView{ID: s.ID, Href: sessionsPage + "/" + s.ID, User: s.Username, Target: s.TargetName,
 		Kind: kindNames[s.Kind] + " via " + s.Path, Command: s.Command, Started: secondsOf(s.StartedAt), Live: s.Live(),
 		Recording: "not recorded"}
+	if s.CommandBytes > 0 {
+		v.CommandCut = fmt.Sprintf("cut: only its start was kept, of %d bytes in all", s.CommandBytes)
+	}
 	if s.Path == recording.PathDirect {
 		// Recorded on the server by its agent, not by the gateway
 		// (§7.12).
@@ -179,6 +185,9 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		v.Waiting = "This session was a forwarded channel, kept as metadata only: forwarded channels are never recorded."
 	case r == nil && s.Kind == recording.KindAgent:
 		v.Waiting = "This session was a forwarded agent channel, kept as metadata only: agent channels are never recorded."
+	case r == nil && s.CommandBytes > 0 && s.Path == recording.PathDirect:
+		// Its agent may not have said that it was a transfer.
+		v.Waiting = "This session has no recording: its template records no sessions, or it was a file transfer, which its cut command doesn't show."
 	case r == nil:
 		v.Waiting = "This session wasn't recorded: its template records no sessions."
 	case r.State == recording.StateRecording:

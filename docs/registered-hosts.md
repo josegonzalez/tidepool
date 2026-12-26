@@ -44,7 +44,7 @@ Then reload sshd. The agent keeps `/etc/ssh/tidepool_user_ca.pub` up to date, an
 
 `ssh deploy+db-1@<gateway>` connects to the host `db-1` as its account `deploy`. `ssh db-1@<gateway>` uses the only login you have there, or asks which when you have several. scp, sftp, mosh, `ssh -J <gateway> deploy@db-1` and `tidepool connect deploy+db-1` work too, and `ssh <gateway>` lists the hosts you have a login on. A server of yours with the same name comes first; the form with a login, or the host's id, then names the host. A server that someone shares with you never takes the name of a host an admin named: `db-1` and `<owner>+db-1` reach the host while you can see it, and the server's id reaches the server. When a user other than an admin enrolled the host, and so named it, the gateway refuses a name that both have and says how to reach each by its id. The menu shows the id when that is the case, and `tidepool connect <owner>+db-1` uses it.
 
-PuTTY's `psftp` and `pscp` need the host's sshd to have the `sftp` subsystem. Without it they try another command on the same session, which the gateway refuses.
+WinSCP, FileZilla and PuTTY's `psftp` and `pscp` need the host's sshd to have the `sftp` subsystem. Without it they try a shell or another command on the same session, which the gateway refuses.
 
 `ssh -L 2222:db-1:22 web@<gateway>` forwards to the machine that `web` calls `db-1`, not to the registered host. On a connection to a server, only a name with a login, as in `deploy+db-1`, reaches the host.
 

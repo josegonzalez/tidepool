@@ -47,6 +47,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
@@ -290,22 +291,25 @@ type Session struct {
 	TargetID   string
 	TargetName string
 	// OwnerID is the target's owner, "" when the target is gone.
-	OwnerID    string
-	UserID     string
-	Username   string
-	Login      string
-	Kind       string
-	Path       string
-	Command    string
-	PTY        bool
-	StartedAt  time.Time
-	EndedAt    time.Time
-	EndReason  string
-	ExitStatus *int
-	ClientAddr string
-	BytesIn    int64
-	BytesOut   int64
-	Recording  *Recording
+	OwnerID  string
+	UserID   string
+	Username string
+	Login    string
+	Kind     string
+	Path     string
+	Command  string
+	// CommandBytes is the command line's full length when Command holds
+	// only its start, 0 when it is whole.
+	CommandBytes int64
+	PTY          bool
+	StartedAt    time.Time
+	EndedAt      time.Time
+	EndReason    string
+	ExitStatus   *int
+	ClientAddr   string
+	BytesIn      int64
+	BytesOut     int64
+	Recording    *Recording
 	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
 	// "" for any other session. Its files are read with Files; an rsync
 	// session lists none (§7.11.4).
@@ -328,9 +332,10 @@ const TransferRsync = transferRsync
 func (s Session) ListsFiles() bool { return s.Transfer == transferSCP || s.Transfer == transferSFTP }
 
 // UnlistedTransfer reports whether s is a file transfer from before
-// transfers listed their files, which has no Transfer.
+// transfers listed their files, which has no Transfer. One whose command
+// line was cut isn't: what was cut off can make it something else.
 func (s Session) UnlistedTransfer() bool {
-	return s.Transfer == "" && fileTransfer(s.Kind, s.Command, s.PTY) != ""
+	return s.Transfer == "" && s.CommandBytes == 0 && fileTransfer(s.Kind, s.Command, s.PTY) != ""
 }
 
 // Recording is a session's terminal capture.
@@ -401,6 +406,23 @@ func cut(s string, n int) string {
 	}
 	return strings.Clone(strings.ToValidUTF8(s[:n], ""))
 }
+
+// cutCommand shortens a command line to what is kept of it, and returns
+// its full length when that isn't all of it. Each byte that isn't UTF-8
+// becomes U+FFFD, so what the command hid in such bytes still shows.
+func cutCommand(s string) (string, int64) {
+	var b strings.Builder
+	for _, r := range s {
+		if b.Len()+utf8.RuneLen(r) > maxCommand {
+			return b.String(), int64(len(s))
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), 0
+}
+
+// nullBytes is n for a column that is NULL for 0.
+func nullBytes(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: n > 0} }
 
 // Short is a duration as the activity feed says it: 1h2m, 4m12s, 9s.
 func Short(d time.Duration) string {

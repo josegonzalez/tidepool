@@ -54,8 +54,9 @@ type Text struct {
 // Extract reads an asciicast v2 recording and returns its text: output
 // with terminal escapes removed, and, when input is set, the command
 // lines typed, rebuilt from the keystrokes. command, an exec session's
-// command line, is the first command line when set, with its escapes
-// and control characters dropped as output's are. Lines that don't
+// command line, is the first command line when set, as it was written,
+// with each control character as a space, so an escape sequence hides
+// none of it. Lines that don't
 // parse as events are skipped, so a damaged recording indexes what it
 // can, and reading stops once the caps are full.
 func Extract(r io.Reader, input bool, command string) (Text, error) {
@@ -167,19 +168,16 @@ func (c *chunker) done() []Chunk {
 // clean collapses runs of white space to one space and trims the line.
 func clean(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// commandLine is an exec command line as one line of text, read as the
-// screen reads output so escape sequences and control characters, which
-// a client can put in it, are dropped.
+// commandLine is an exec command line as one line of text, as it was
+// written: read as a terminal reads output, an escape sequence in it could
+// hide the text after it from the search. Control characters are spaces.
 func commandLine(command string) string {
-	lines := newChunker(MaxCommands, MaxCommands)
-	term := &screen{out: lines}
-	term.write(0, command)
-	term.flush()
-	var parts []string
-	for _, c := range lines.done() {
-		parts = append(parts, c.Text)
-	}
-	return clean(strings.Join(parts, " "))
+	return clean(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, command))
 }
 
 // Screen states.

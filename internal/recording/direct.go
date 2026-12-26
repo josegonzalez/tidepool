@@ -108,8 +108,13 @@ type DirectStart struct {
 	// Kind is ssh, exec, sftp or mosh.
 	Kind string
 	// Login is the account it logged in to.
-	Login      string
-	Command    string
+	Login   string
+	Command string
+	// CommandBytes is its full length when the agent sent only its start.
+	CommandBytes int64
+	// Transfer is the protocol of a file transfer (scp, sftp or rsync),
+	// used only when the command was cut: a whole one says it itself.
+	Transfer   string
 	PTY        bool
 	StartedAt  time.Time
 	ClientAddr string
@@ -179,7 +184,8 @@ func (s *Service) directServer(ctx context.Context, id string) (directServer, er
 // the same Ref is returned as it is, so a report sent again doesn't make
 // another. A start time outside the server's life is taken as now.
 func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStart) (Session, error) {
-	if !refRE.MatchString(d.Ref) || !slices.Contains(directKinds, d.Kind) {
+	if !refRE.MatchString(d.Ref) || !slices.Contains(directKinds, d.Kind) ||
+		!slices.Contains([]string{"", transferSCP, transferSFTP, transferRsync}, d.Transfer) {
 		return Session{}, ErrDirectInvalid
 	}
 	if sess, err := s.directByRef(ctx, serverID, d.Ref); !errors.Is(err, ErrNotFound) {
@@ -199,8 +205,16 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 	}
 	sess := Session{ID: newID(), TargetKind: pki.KindVM, TargetID: serverID, TargetName: srv.name, OwnerID: srv.ownerID,
 		UserID: srv.ownerID, Username: srv.username, Login: srv.login, Kind: d.Kind, Path: PathDirect,
-		Command: cut(d.Command, maxCommand), PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
-	sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
+		PTY: d.PTY, StartedAt: at, ClientAddr: cut(d.ClientAddr, maxAddr)}
+	sess.Command, sess.CommandBytes = cutCommand(d.Command)
+	sess.CommandBytes = max(sess.CommandBytes, d.CommandBytes)
+	if sess.CommandBytes == 0 {
+		sess.Transfer = fileTransfer(d.Kind, sess.Command, d.PTY)
+	} else {
+		// What was cut off can make it something else than its start
+		// looks like; the agent saw all of it.
+		sess.Transfer = d.Transfer
+	}
 	err = s.o.Feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE target_kind = 'vm' AND target_id = ?
@@ -211,10 +225,10 @@ func (s *Service) StartDirect(ctx context.Context, serverID string, d DirectStar
 			return ErrDirectTooMany
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind,
-			path, command, pty, started_at, client_addr, transfer, agent_ref)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, command, command_bytes, pty, started_at, client_addr, transfer, agent_ref)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sess.ID, sess.TargetKind, sess.TargetID, sess.TargetName, sess.UserID, sess.Login, sess.Kind, PathDirect,
-			nullString(sess.Command), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref); err != nil {
+			nullString(sess.Command), nullBytes(sess.CommandBytes), sess.PTY, at.UTC(), nullString(sess.ClientAddr), nullString(sess.Transfer), d.Ref); err != nil {
 			return err
 		}
 		if err := s.o.Recorder.RecordTx(ctx, tx, audit.Entry{At: at, Action: auditStart, Actor: directActor(sess),
@@ -420,6 +434,12 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 			incomplete = e.Recording == nil || e.Recording.Incomplete || e.Recording.Size != out.Size || e.Recording.SHA256 != out.SHA256
 		}
 	}
+	// An agent that lists files saw a transfer, also when the command it
+	// sent, cut, didn't show one. Of the commands only scp lists files.
+	unnamed := sess.Transfer == "" && sess.Kind == KindExec && (len(e.Files) > 0 || e.FilesIncomplete || e.FilesOmitted > 0)
+	if unnamed {
+		sess.Transfer = transferSCP
+	}
 	var files *fileLog
 	if sess.ListsFiles() {
 		files = &fileLog{incomplete: e.FilesIncomplete, omitted: e.FilesOmitted}
@@ -440,6 +460,11 @@ func (s *Service) EndDirect(ctx context.Context, serverID, id string, e DirectEn
 		}
 		if n, _ := r.RowsAffected(); n == 0 {
 			return ErrDirectEnded
+		}
+		if unnamed {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET transfer = ? WHERE id = ?`, sess.Transfer, sess.ID); err != nil {
+				return err
+			}
 		}
 		if files != nil {
 			if err := saveFiles(ctx, tx, sess.ID, files); err != nil {

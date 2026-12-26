@@ -14,7 +14,7 @@ import (
 // sessionQuery reads sessions with their target's owner, their user's
 // name and their recording.
 const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_name, COALESCE(v.owner_id, ''), s.user_id,
-	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), s.pty, s.started_at, s.ended_at,
+	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), COALESCE(s.command_bytes, 0), s.pty, s.started_at, s.ended_at,
 	COALESCE(s.end_reason, ''), s.exit_status, COALESCE(s.client_addr, ''), s.bytes_in, s.bytes_out,
 	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0),
 	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted,
@@ -41,7 +41,7 @@ func scanSession(sc scanner) (Session, error) {
 	var holdReason, holdBy, holdByName string
 	var after, local, arch sql.NullInt64
 	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
-		&s.Kind, &s.Path, &s.Command, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
+		&s.Kind, &s.Path, &s.Command, &s.CommandBytes, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
 		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted,
 		&ref, &archivedAt, &rehydratedAt, &deletedAt, &hold, &after, &local, &arch, &archErr,
 		&holdReason, &holdBy, &holdByName, &heldAt, &deletingAt)

@@ -158,8 +158,10 @@ func TestRevoked(t *testing.T) {
 type fakeControl struct {
 	mu    sync.Mutex
 	calls []string
-	cast  []byte
-	ends  []gen.AgentSessionEnd
+	// starts are the sessions reported.
+	starts []gen.AgentSessionStart
+	cast   []byte
+	ends   []gen.AgentSessionEnd
 	// fail answers the next request to a path with the prefix.
 	fail map[string]error
 }
@@ -177,6 +179,9 @@ func (f *fakeControl) send(_ context.Context, method, path, ctype string, body [
 	var resp any
 	switch {
 	case path == "/agent/sessions":
+		var in gen.AgentSessionStart
+		_ = json.Unmarshal(body, &in)
+		f.starts = append(f.starts, in)
 		resp = gen.AgentSession{Id: "s-1", RecordingSize: int64(len(f.cast))}
 	case strings.HasPrefix(path, "/agent/recordings/"):
 		f.cast = append(f.cast, body...)
@@ -326,6 +331,39 @@ func TestDirectUploadRetries(t *testing.T) {
 	}
 	if string(fc.cast) != "{}\nxy\n" || len(fc.ends) != 1 || fc.ends[0].Files == nil || len(*fc.ends[0].Files) != 1 {
 		t.Errorf("cast %q ends %+v", fc.cast, fc.ends)
+	}
+}
+
+// TestDirectUploadOfACutCommand: a session whose command was cut is
+// reported with its length and its transfer, and without them to a control server that was
+// rolled back and refuses the fields, instead of being dropped.
+func TestDirectUploadOfACutCommand(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		fail map[string]error
+		want *int64
+	}{
+		"taken":       {nil, new(int64(5000))},
+		"rolled back": {map[string]error{"/agent/sessions": &APIError{Status: 400, Code: "bad_request"}}, nil},
+	} {
+		e := newDirectEnv(t)
+		if err := e.d.openSpool(); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(recording.SpoolEntry{ID: "cut", Kind: recording.KindExec, Login: "ada", StartedAt: time.Now().UTC(),
+			Command: "scp -v", CommandBytes: 5000, Transfer: "scp", End: &recording.SpoolEnd{At: time.Now().UTC(), Reason: recording.EndExit}})
+		if err := os.WriteFile(filepath.Join(e.d.stateDir, spoolDirName, "cut.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fc := &fakeControl{fail: tc.fail}
+		if _, err := e.d.uploadOnce(t.Context(), fc.send); err != nil {
+			t.Fatal(err)
+		}
+		if len(fc.starts) != 1 || len(fc.ends) != 1 || *fc.starts[0].Command != "scp -v" ||
+			(fc.starts[0].Transfer == nil) != (tc.want == nil) || tc.want != nil && *fc.starts[0].Transfer != "scp" ||
+			(fc.starts[0].CommandBytes == nil) != (tc.want == nil) || tc.want != nil && *fc.starts[0].CommandBytes != *tc.want {
+			t.Errorf("%s: starts %+v, %d ends", name, fc.starts, len(fc.ends))
+		}
 	}
 }
 

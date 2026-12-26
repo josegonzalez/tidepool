@@ -449,10 +449,15 @@ func common(a, b string) string {
 // settle has the access being put in place and the revocations under way
 // end before another process takes the agent's place, which wouldn't know
 // of them, and holds back the next plan's until release. It waits at most
-// endFor, as long as a revocation takes.
+// endFor, as long as a revocation takes, and for the revocations first:
+// setting the login shell can take longer than that.
 func (d *directSessions) settle() (release func()) {
-	settled := make(chan struct{})
+	ended, settled := make(chan struct{}), make(chan struct{})
 	go func() {
+		d.applying.Lock()
+		d.ending.Wait()
+		d.applying.Unlock()
+		close(ended)
 		d.setting.Lock()
 		d.applying.Lock()
 		d.ending.Wait()
@@ -461,7 +466,12 @@ func (d *directSessions) settle() (release func()) {
 	select {
 	case <-settled:
 	case <-d.clock.After(endFor):
-		d.log.Warn("agent: restarting before the direct sessions whose access was taken away have ended")
+		select {
+		case <-ended:
+			d.log.Warn("agent: restarting before the login shell for direct access is set; the next agent sets it")
+		default:
+			d.log.Warn("agent: restarting before the direct sessions whose access was taken away have ended")
+		}
 	}
 	return func() {
 		go func() { <-settled; d.applying.Unlock(); d.setting.Unlock() }()
@@ -943,8 +953,21 @@ func (d *directSessions) uploadEntry(ctx context.Context, send requester, e reco
 		in := gen.AgentSessionStart{Ref: e.ID, Kind: gen.AgentSessionStartKind(e.Kind), Login: e.Login, Pty: e.PTY,
 			StartedAt: e.StartedAt, Command: optional(e.Command), ClientAddr: optional(e.ClientAddr),
 			KeyFingerprint: optional(e.KeyFingerprint)}
+		if e.CommandBytes > 0 {
+			in.CommandBytes = &e.CommandBytes
+			if e.Transfer != "" {
+				in.Transfer = new(gen.AgentSessionStartTransfer(e.Transfer))
+			}
+		}
 		b, _ := json.Marshal(in)
 		err := send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusBadRequest && in.CommandBytes != nil {
+			// A control server that was rolled back doesn't know the
+			// fields, and refuses a report with them.
+			in.CommandBytes, in.Transfer = nil, nil
+			b, _ = json.Marshal(in)
+			err = send(ctx, http.MethodPost, "/agent/sessions", "application/json", b, &out)
+		}
 		if dropped(err) {
 			d.log.Warn("agent: the control server won't take a direct session; dropping it", slog.String("session", e.ID),
 				slog.String("error", err.Error()))

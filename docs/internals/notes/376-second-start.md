@@ -10,7 +10,7 @@ The gateway passes on the first such request alone, and refuses any other, also 
 
 The close of a client's channel waits up to a second for the input that came before it to reach a command that has started.
 
-PuTTY's `psftp` and `pscp` depend on a second try: when the server has no `sftp` subsystem they ask for a command on the same channel. Through the gateway they need the server's `sftp` subsystem.
+PuTTY's `psftp` and `pscp`, and WinSCP and FileZilla, which are built on PuTTY's code, depend on a second try: when the server has no `sftp` subsystem they ask for a command or a shell on the same channel. Through the gateway they need the server's `sftp` subsystem.
 
 PRD section updated: §7.11.4.
 

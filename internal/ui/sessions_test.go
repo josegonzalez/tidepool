@@ -64,7 +64,15 @@ func TestServerPageSessions(t *testing.T) {
 	expectPage(t, w, http.StatusOK, `<tr role="row" data-session="s1">`, `href="/sessions/s1">Play`, "1m2s",
 		`<span class="session-live">live</span> 1h0m`, `href="/sessions/s3">Details`, "not recorded", "output&#43;input",
 		"(incomplete)", `data-local="seconds"`)
-	lacks(t, w, `data-empty="sessions"`)
+	lacks(t, w, `data-empty="sessions"`, "Command cut")
+
+	// A command that was cut says so wherever it is shown.
+	if _, err := s.Store.DB().Exec(`UPDATE sessions SET command = 'true;', command_bytes = 5000 WHERE id = 's1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{page, "/sessions", "/sessions/s1"} {
+		expectPage(t, s.send(http.MethodGet, p, nil), http.StatusOK, "Command cut: only its start was kept, of 5000 bytes in all", "true;")
+	}
 
 	// A broken store fails the page.
 	if _, err := s.Store.DB().Exec(`DROP TABLE recordings`); err != nil {
@@ -192,6 +200,8 @@ func TestViewSession(t *testing.T) {
 		"agent channels are never":             {Kind: recording.KindAgent},
 		"its template records no sessions":     {Kind: recording.KindExec, Command: "ls"},
 		"its template records no sessions.":    {Kind: recording.KindExec, Command: "scp -t /tmp", PTY: true},
+		"which its cut command doesn't show":   {Kind: recording.KindExec, Path: recording.PathDirect, Command: "rsync --server", CommandBytes: 5000},
+		"its template records no session":      {Kind: recording.KindExec, Path: recording.PathGateway, Command: "ls", CommandBytes: 5000},
 		"template records no sessions.":        {Kind: recording.KindWeb, PTY: true},
 		"its files are listed, never their co": {Kind: recording.KindExec, Command: "scp -t /tmp", Transfer: "scp"},
 	} {

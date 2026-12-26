@@ -37,11 +37,12 @@ func (s *Service) openForward(ctx context.Context, info gateway.TapInfo) gateway
 	f := &forwardTap{s: s, ctx: ctx, id: newID()}
 	target := info.Target
 	now := s.clk.Now()
+	command, full := cutCommand(info.Command)
 	if _, err := s.st.DB().ExecContext(ctx, `INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login,
-		kind, path, command, started_at, client_addr)
-		VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		kind, path, command, command_bytes, started_at, client_addr)
+		VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM sessions), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.id, target.Agent.Kind, target.Agent.ID, target.Name, info.User.ID, nullString(target.Login), info.Forward,
-		PathGateway, nullString(cut(info.Command, maxCommand)), now.UTC(), nullString(info.ClientIP)); err != nil {
+		PathGateway, nullString(command), nullBytes(full), now.UTC(), nullString(info.ClientIP)); err != nil {
 		s.log.Error("recording: starting a forwarded channel's session; refusing it", slog.String("user", info.User.Username),
 			slog.String("error", err.Error()))
 		f.failed = true

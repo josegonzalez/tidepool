@@ -182,11 +182,18 @@ func TestMoshRefusals(t *testing.T) {
 			m.err = tc.err
 			e, vera, _, _ := moshEnv(t, m, vms.StateRunning)
 			key := e.key(vera)
-			_, errOut, status := run(t, e.mustDial("brave-otter", key), "mosh-server new")
+			// The audit entry keeps the start, and says how long it was.
+			long := "mosh-server new -- " + strings.Repeat("a", 300)
+			_, errOut, status := run(t, e.mustDial("brave-otter", key), long)
 			if status != 1 || errOut != "tidepool: "+tc.msg+"\r\n" {
 				t.Fatalf("status %d, stderr %q", status, errOut)
 			}
 			e.waitAudited("gateway.connect success  vera "+vmID, "gateway.refuse failure "+tc.code+" vera "+vmID)
+			var details string
+			if err := e.st.ReadDB().QueryRow(`SELECT details FROM audit_events WHERE action = 'gateway.refuse'`).Scan(&details); err != nil ||
+				!strings.Contains(details, `"command_bytes":319`) || strings.Contains(details, long) {
+				t.Errorf("details %s, %v", details, err)
+			}
 			eventually(t, "the slot to close", func() bool { return e.gw.Sessions(vera.ID) == 0 })
 		})
 	}

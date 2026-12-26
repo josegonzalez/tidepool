@@ -380,7 +380,8 @@ func (t *tap) start(kind, command string) error {
 	t.owner, t.retention = ti.OwnerID, ti.Retention
 	t.sess = Session{ID: newID(), TargetKind: target.Agent.Kind, TargetID: target.Agent.ID, TargetName: target.Name,
 		OwnerID: ti.OwnerID, UserID: t.info.User.ID, Username: t.info.User.Username, Login: target.Login, Kind: kind,
-		Path: s.sink.path(), Command: cut(command, maxCommand), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
+		Path: s.sink.path(), PTY: t.pty, StartedAt: now, ClientAddr: t.info.ClientIP}
+	t.sess.Command, t.sess.CommandBytes = cutCommand(command)
 	policy := ti.Policy
 	t.targetPolicy = policy
 	transfer := fileTransfer(kind, command, t.pty)
@@ -542,8 +543,8 @@ func (t *tap) create(rec *Recording, now time.Time) (*Cast, string, error) {
 		return nil, "", err
 	}
 	h := Header{Width: t.width, Height: t.height, Timestamp: now.Unix(), Title: t.info.User.Username + " on " + t.info.Target.Name}
-	if t.sess.Command != "" && t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
-		h.Command = t.sess.Command
+	if t.sess.Kind != KindSSH && t.sess.Kind != KindWeb {
+		h.Command, h.CommandBytes = t.sess.Command, t.sess.CommandBytes
 	}
 	if t.term != "" {
 		h.Env = map[string]string{"TERM": t.term}

@@ -346,6 +346,27 @@ func (e AgentSessionStartKind) Valid() bool {
 	}
 }
 
+// Defines values for AgentSessionStartTransfer.
+const (
+	AgentSessionStartTransferRsync AgentSessionStartTransfer = "rsync"
+	AgentSessionStartTransferSCP   AgentSessionStartTransfer = "scp"
+	AgentSessionStartTransferSFTP  AgentSessionStartTransfer = "sftp"
+)
+
+// Valid indicates whether the value is a known member of the AgentSessionStartTransfer enum.
+func (e AgentSessionStartTransfer) Valid() bool {
+	switch e {
+	case AgentSessionStartTransferRsync:
+		return true
+	case AgentSessionStartTransferSCP:
+		return true
+	case AgentSessionStartTransferSFTP:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentStepMessageHome.
 const (
 	AgentStepMessageHomeLocal   AgentStepMessageHome = "local"
@@ -4133,8 +4154,11 @@ type AgentSessionStart struct {
 	// ClientAddr The client's address, from sshd's `SSH_CONNECTION`.
 	ClientAddr *string `json:"client_addr,omitempty"`
 
-	// Command The command line, or a subsystem's name.
+	// Command The command line, at most its first 4 KiB, or a subsystem's name.
 	Command *string `json:"command,omitempty"`
+
+	// CommandBytes The command line's full length in bytes, only when `command` holds its start.
+	CommandBytes *int64 `json:"command_bytes,omitempty"`
 
 	// KeyFingerprint The SHA256 fingerprint of the key the session logged in with, as the server read it from sshd's `SSH_USER_AUTH`. Best effort, since the user can change it; the audit entry marks it unverified.
 	KeyFingerprint *string               `json:"key_fingerprint,omitempty"`
@@ -4147,10 +4171,16 @@ type AgentSessionStart struct {
 	// Ref The agent's own name for the session, unique on its server.
 	Ref       string    `json:"ref"`
 	StartedAt time.Time `json:"started_at"`
+
+	// Transfer The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
+	Transfer *AgentSessionStartTransfer `json:"transfer,omitempty"`
 }
 
 // AgentSessionStartKind defines model for AgentSessionStart.Kind.
 type AgentSessionStartKind string
+
+// AgentSessionStartTransfer The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
+type AgentSessionStartTransfer string
 
 // AgentStepMessage The control stream's `step` message (PRD §7.6.2): a step's progress, for the progress log. At most 8 KiB.
 type AgentStepMessage struct {
@@ -7000,8 +7030,11 @@ type Session struct {
 	BytesOut   int64   `json:"bytes_out"`
 	ClientAddr *string `json:"client_addr,omitempty"`
 
-	// Command An exec session's command line, or a subsystem's name.
+	// Command An exec session's command line, at most its first 4 KiB, or a subsystem's name.
 	Command *string `json:"command,omitempty"`
+
+	// CommandBytes The command line's full length in bytes, only when it was cut and `command` holds its start.
+	CommandBytes *int64 `json:"command_bytes,omitempty"`
 
 	// EndReason Why it ended.
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
@@ -7073,7 +7106,7 @@ type SessionSearch struct {
 	Indexed bool          `json:"indexed"`
 	Matches []SearchMatch `json:"matches"`
 
-	// Truncated The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+	// Truncated The recording had more text than is indexed, the first 1 MiB of output, 64 KiB of command lines and 4 KiB of the command it ran, so the rest isn't searched.
 	Truncated bool `json:"truncated"`
 }
 

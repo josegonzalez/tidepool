@@ -20,7 +20,7 @@
         <label class="caption" for="sessions_q">Query</label>
         <div class="field wide">
           <input id="sessions_q" type="search" name="q" value="{{.Query}}" maxlength="2048" spellcheck="false" autocapitalize="none" class="mono" placeholder='kubectl "rm -rf" user:bob duration:>600'>
-          <span class="muted small">Words and <span class="mono">"phrases"</span> match the terminal output and the commands typed, when the template captured them; <span class="mono">output:</span> and <span class="mono">cmd:</span> look in one. A word can end in <span class="mono">*</span>. Fields such as <span class="mono">user</span>, <span class="mono">server</span>, <span class="mono">template</span>, <span class="mono">kind</span>, <span class="mono">command</span> and <span class="mono">duration</span> (seconds); <span class="mono">AND</span>, <span class="mono">OR</span>, <span class="mono">-</span> and parentheses.</span>
+          <span class="muted small">Words and <span class="mono">"phrases"</span> match the terminal output and the commands typed, when the template captured them; <span class="mono">output:</span> and <span class="mono">cmd:</span> look in one. A word can end in <span class="mono">*</span>. Fields such as <span class="mono">user</span>, <span class="mono">server</span>, <span class="mono">template</span>, <span class="mono">kind</span>, <span class="mono">command</span> and <span class="mono">duration</span> (seconds); <span class="mono">AND</span>, <span class="mono">OR</span>, <span class="mono">-</span> and parentheses. Of a command line over 4 KiB only the start is kept and searched.</span>
         </div>
       </div>
       <div class="form-actions">
@@ -45,6 +45,7 @@
           {{- if .Held}} <span class="session-held" data-held title="Under legal hold: no retention deletes its recording">held</span>{{end}}
           <span class="muted small">{{.Kind}} · <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time> · {{.Duration}} · recording {{.Recording}}</span>
         </div>
+        {{- with .CommandCut}}<p class="session-cut small">Command {{.}}</p>{{end}}
         {{- with .Command}}<p class="found-command mono small">{{.}}</p>{{end}}
         {{- if .Matches}}
         <ol class="found-matches" role="list">
@@ -58,7 +59,7 @@
         </ol>
         {{- end}}
         {{- if .NotIndexed}}<p class="muted small" data-not-indexed>Its text isn't searchable yet: it is indexed when the session ends.</p>{{end}}
-        {{- if .Truncated}}<p class="muted small" data-truncated>Only the start of its text is searched: the first 1 MiB of output and 64 KiB of commands.</p>{{end}}
+        {{- if .Truncated}}<p class="muted small" data-truncated>Only the start of its text is searched: the first 1 MiB of output and 64 KiB of commands, and of a command line the first 4 KiB.</p>{{end}}
       </li>
       {{- end}}
     </ul>

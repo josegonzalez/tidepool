@@ -114,7 +114,7 @@
             {{- range .Sessions}}
             <tr role="row" data-session="{{.ID}}">
               <td role="cell" data-label="User">{{.User}}</td>
-              <td role="cell" data-label="Kind">{{.Kind}}{{with .Command}} <span class="muted mono session-command">{{.}}</span>{{end}}</td>
+              <td role="cell" data-label="Kind">{{.Kind}}{{with .CommandCut}} <span class="session-cut small">Command {{.}}</span>{{end}}{{with .Command}} <span class="muted mono session-command">{{.}}</span>{{end}}</td>
               <td role="cell" data-label="Started"><time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time></td>
               <td role="cell" data-label="Duration">{{if .Live}}<span class="session-live">live</span> {{end}}{{.Duration}}</td>
               <td role="cell" data-label="Recording">{{.Recording}}{{if .Incomplete}} <span class="muted">(incomplete)</span>{{end}}</td>

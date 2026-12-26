@@ -9847,7 +9847,11 @@ components:
           enum: [gateway, direct]
         command:
           type: string
-          description: An exec session's command line, or a subsystem's name.
+          description: An exec session's command line, at most its first 4 KiB, or a subsystem's name.
+        command_bytes:
+          type: integer
+          format: int64
+          description: The command line's full length in bytes, only when it was cut and `command` holds its start.
         pty:
           type: boolean
           description: Whether the session had a terminal.
@@ -9890,7 +9894,7 @@ components:
           description: The recording's text is indexed; it is when its session has ended.
         truncated:
           type: boolean
-          description: The recording had more text than is indexed, the first 1 MiB of output and 64 KiB of command lines, so the rest isn't searched.
+          description: The recording had more text than is indexed, the first 1 MiB of output, 64 KiB of command lines and 4 KiB of the command it ran, so the rest isn't searched.
         matches:
           type: array
           items:
@@ -12002,7 +12006,16 @@ components:
           description: The account the session logged in to.
         command:
           type: string
-          description: The command line, or a subsystem's name.
+          description: The command line, at most its first 4 KiB, or a subsystem's name.
+        command_bytes:
+          type: integer
+          format: int64
+          description: The command line's full length in bytes, only when `command` holds its start.
+        transfer:
+          type: string
+          enum: [scp, sftp, rsync]
+          x-enum-varnames: [AgentSessionStartTransferSCP, AgentSessionStartTransferSFTP, AgentSessionStartTransferRsync]
+          description: The protocol of a file transfer, as the agent told it from the whole command, only when `command` holds its start.
         pty:
           type: boolean
         started_at:

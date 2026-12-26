@@ -226,6 +226,8 @@ func (x *Index) index(ctx context.Context, sess recording.Session, r io.Reader) 
 	if err != nil {
 		return err
 	}
+	// Only the kept start of a long command line can be searched.
+	text.Truncated = text.Truncated || sess.CommandBytes > 0
 	return x.write(ctx, rec.ID, text)
 }
 

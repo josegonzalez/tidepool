@@ -33,10 +33,15 @@ import (
 type SpoolEntry struct {
 	// ID is the session's id on the agent, its Ref on the control
 	// server.
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	Login      string    `json:"login"`
-	Command    string    `json:"command,omitempty"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Login   string `json:"login"`
+	Command string `json:"command,omitempty"`
+	// CommandBytes is its full length when Command holds only its start.
+	CommandBytes int64 `json:"command_bytes,omitempty"`
+	// Transfer is the protocol of a file transfer, told from the whole
+	// command.
+	Transfer   string    `json:"transfer,omitempty"`
 	PTY        bool      `json:"pty"`
 	StartedAt  time.Time `json:"started_at"`
 	ClientAddr string    `json:"client_addr,omitempty"`
@@ -596,7 +601,8 @@ func (sp *Spool) recount() int64 {
 }
 
 func (k *spoolSink) entry(t *tap) SpoolEntry {
-	return SpoolEntry{ID: t.sess.ID, Kind: t.sess.Kind, Login: t.sess.Login, Command: t.sess.Command, PTY: t.sess.PTY,
+	return SpoolEntry{ID: t.sess.ID, Kind: t.sess.Kind, Login: t.sess.Login, Command: t.sess.Command,
+		CommandBytes: t.sess.CommandBytes, Transfer: t.sess.Transfer, PTY: t.sess.PTY,
 		StartedAt: t.sess.StartedAt, ClientAddr: t.sess.ClientAddr, KeyFingerprint: t.info.Key, Recorded: t.sess.Recording != nil,
 		Uptime: t.uptime, Resume: t.resume}
 }
