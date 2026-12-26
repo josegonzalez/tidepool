@@ -82,13 +82,16 @@ func startRealSSHD(t *testing.T) (int, ssh.Signer, string) {
 			t.Logf("sshd's log ends with:\n%s", log[max(0, len(log)-4000):])
 		}
 	})
-	eventually(t, "sshd listening", func() bool {
-		c, err := net.Dial("tcp", "127.0.0.1:22")
-		if err == nil {
-			_ = c.Close()
-		}
-		return err == nil
-	})
+	// sshd listens on its addresses one after the other.
+	for _, addr := range []string{"127.0.0.1:22", "[::1]:22"} {
+		eventually(t, "sshd listening on "+addr, func() bool {
+			c, err := net.Dial("tcp", addr)
+			if err == nil {
+				_ = c.Close()
+			}
+			return err == nil
+		})
+	}
 	u, err := user.Lookup(sshdLogin)
 	if err != nil {
 		t.Fatal(err)

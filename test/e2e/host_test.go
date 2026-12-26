@@ -44,7 +44,13 @@ func (h *host) sh(t *testing.T, script string) string {
 // write writes a file on the host.
 func (h *host) write(t *testing.T, path, data string) {
 	t.Helper()
-	cmd := exec.Command("docker", "exec", "--interactive", h.name, "sh", "-ec", `umask 077; cat > "$0"`, path)
+	args := []string{"exec", "--interactive", h.name, "sh", "-ec", `umask 077; cat > "$0"`, path}
+	if data == "" {
+		// Without standard input: docker exec hung now and then on CI
+		// when its input ended at once, and cat never saw the end.
+		args = []string{"exec", h.name, "sh", "-ec", `umask 077; : > "$0"`, path}
+	}
+	cmd := exec.Command("docker", args...)
 	cmd.Stdin = strings.NewReader(data)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("writing %s: %v\n%s", path, err, out)
