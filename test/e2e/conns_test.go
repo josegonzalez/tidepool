@@ -30,7 +30,7 @@ func stepConnections(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	bin := filepath.Join(dir, "agent.test")
-	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-trimpath", "-o", bin, "../../internal/agent")
+	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + dockerArch(t)}, "go", "test", "-c", "-o", bin, "../../internal/agent")
 	const ends, penalties = "TestEndConnectionsWithSSHD", "TestPenaltiesWithSSHD"
 	for name, c := range map[string]struct {
 		test, env string

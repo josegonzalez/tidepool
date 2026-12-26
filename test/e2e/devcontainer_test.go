@@ -51,7 +51,7 @@ func startDevcontainer(t *testing.T, s *suite) devcontainer {
 	arch := dockerArch(t)
 	dir := t.TempDir()
 	relay := filepath.Join(dir, "relay")
-	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + arch}, "go", "build", "-trimpath", "-o", relay, "./testdata/relay")
+	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + arch}, "go", "build", "-o", relay, "./testdata/relay")
 
 	// The docker CLI, copied out of its image.
 	run(t, "docker", "pull", "--quiet", "--platform", "linux/"+arch, dockerCLIImage)

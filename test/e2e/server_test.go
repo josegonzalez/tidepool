@@ -111,7 +111,7 @@ func build(t *testing.T, dir, goos, goarch string) string {
 		bin += ".exe"
 	}
 	runEnv(t, []string{"CGO_ENABLED=0", "GOOS=" + goos, "GOARCH=" + goarch},
-		"go", "build", "-trimpath", "-ldflags", "-X main.Version="+version, "-o", bin, "../../cmd/tidepool")
+		"go", "build", "-ldflags", "-X main.Version="+version, "-o", bin, "../../cmd/tidepool")
 	return bin
 }
 

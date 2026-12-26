@@ -27,8 +27,14 @@ if ! [[ "$threshold" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   exit 2
 fi
 
+# go test starts packages in the order they are given, and takes each once.
+# Those whose tests take longest go first: one that starts late runs on
+# alone at the end, and leaves most cores idle.
 if [[ $# -eq 0 ]]; then
-  set -- ./...
+  for pkg in internal/providers/tofu internal/vms internal/gateway internal/agent internal/ui commands; do
+    if [[ -d "$pkg" ]]; then set -- "$@" "./$pkg"; fi
+  done
+  set -- "$@" ./...
 fi
 
 raw="$(mktemp)"
