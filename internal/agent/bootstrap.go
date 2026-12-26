@@ -651,8 +651,10 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 			// One at a time with a refresh (§7.19.2).
 			o := b.steps.owner
 			if o != nil {
-				o.secMu.Lock()
-				defer o.secMu.Unlock()
+				if err := o.secMu.lock(ctx); err != nil {
+					return "", fmt.Errorf("waiting for the secrets refresh under way to end: %w", err)
+				}
+				defer o.secMu.unlock()
 			}
 			return b.steps.secrets(ctx, p)
 		}, stepTimeout

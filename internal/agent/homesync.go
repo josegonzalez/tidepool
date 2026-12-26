@@ -514,9 +514,22 @@ type ctxLock struct {
 	c    chan struct{}
 }
 
+func (l *ctxLock) init() { l.once.Do(func() { l.c = make(chan struct{}, 1) }) }
+
+// tryLock takes the lock when it is free, and reports whether it did.
+func (l *ctxLock) tryLock() bool {
+	l.init()
+	select {
+	case l.c <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // lock takes the lock, or returns ctx's error when that ends first.
 func (l *ctxLock) lock(ctx context.Context) error {
-	l.once.Do(func() { l.c = make(chan struct{}, 1) })
+	l.init()
 	select {
 	case l.c <- struct{}{}:
 		return nil

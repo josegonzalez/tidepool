@@ -166,11 +166,13 @@ func TestAgentRefreshesSecrets(t *testing.T) {
 		t.Errorf("asked after the end went out = %+v", ans)
 	}
 	// The bootstrap's secrets step waits for a refresh.
-	a.boot.steps.owner.secMu.Lock()
+	if !a.boot.steps.owner.secMu.tryLock() {
+		t.Error("the last refresh holds the lock on the secrets")
+	}
 	if ans := a.startSecrets(t.Context(), tunnel.Header{Run: 6}); !ans.Busy {
 		t.Errorf("a refresh during the step = %+v", ans)
 	}
-	a.boot.steps.owner.secMu.Unlock()
+	a.boot.steps.owner.secMu.unlock()
 	stop()
 }
 

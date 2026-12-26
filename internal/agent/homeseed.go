@@ -363,7 +363,11 @@ func seedSummary(res homeseed.Result, dryRun bool) string {
 // uid and gid with no other groups, reading the seed on its stdin and
 // printing its result as JSON. An agent that isn't root writes only an
 // account of its own uid.
-func execWriter(self string) homeWriter {
+func execWriter(self string) homeWriter { return execWriterWait(self, writersWait) }
+
+// execWriterWait is execWriter with how long a home-write that was ended
+// is waited for (runHomeWrite).
+func execWriterWait(self string, wait time.Duration) homeWriter {
 	return func(ctx context.Context, a gen.AgentAccount, home string, dryRun bool, allow map[string]bool, r io.Reader) (homeseed.Result, error) {
 		if self == "" {
 			self = DefaultExecutable
@@ -392,7 +396,7 @@ func execWriter(self string) homeWriter {
 			args = append(args, "--allow-fd", "3")
 		}
 		var res homeseed.Result
-		err := runHomeWrite(ctx, self, a, home, args, r, extra, &res)
+		err := runHomeWrite(ctx, wait, self, a, home, args, r, extra, &res)
 		return res, err
 	}
 }
@@ -410,7 +414,7 @@ func execRemover(self string) homeRemover {
 			return nil, err
 		}
 		var res []homeseed.Removal
-		err = runHomeWrite(ctx, self, a, home, []string{HomeWriteCommand, "--into", home, "--remove"}, bytes.NewReader(b), nil, &res)
+		err = runHomeWrite(ctx, writersWait, self, a, home, []string{HomeWriteCommand, "--into", home, "--remove"}, bytes.NewReader(b), nil, &res)
 		return res, err
 	}
 }
@@ -420,8 +424,11 @@ func execRemover(self string) homeRemover {
 var errUnsaid = errors.New("the writer ended without saying what it wrote")
 
 // runHomeWrite runs home-write with the arguments and reads the JSON it
-// prints into res, also when it failed after it printed it.
-func runHomeWrite(ctx context.Context, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
+// prints into res, also when it failed after it printed it. One that
+// hasn't ended wait after ctx did is left: it was killed and can't be
+// collected, as when another process of the owner's traces it, and
+// whoever waited for it would keep the lock on the secrets for as long.
+func runHomeWrite(ctx context.Context, wait time.Duration, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
 	cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "LANG=C.UTF-8"}
@@ -440,7 +447,17 @@ func runHomeWrite(ctx context.Context, self string, a gen.AgentAccount, home str
 	case euid != a.Uid:
 		return fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
 	}
-	if err := cmd.Run(); err != nil {
+	var err error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		err = cmd.Run()
+	}()
+	if waitDone(ctx, ended); !endsWithin(ended, wait) {
+		// Nothing it may still change is looked at.
+		return fmt.Errorf("writing the home: %w: it doesn't end: %w", errUnsaid, ctx.Err())
+	}
+	if err != nil {
 		if json.Unmarshal(out.Bytes(), res) != nil && cmd.Process != nil {
 			err = fmt.Errorf("%w: %w", errUnsaid, err)
 		}
