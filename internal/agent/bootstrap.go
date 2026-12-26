@@ -520,17 +520,24 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	// pending is what a step's success says of the owner's dotfiles:
 	// that the home still waits for them (§7.20.1).
 	var pending *bool
-	report := func(status gen.BootstrapStatus, head, tail string) {
+	// report sends a line: head and tail are the agent's own words, and
+	// printed is what a command printed.
+	report := func(status gen.BootstrapStatus, head, tail, printed string) {
 		// The owner's secrets never leave in a step's line (§7.19),
 		// whichever step printed them: masked before anything is cut.
 		secrets, unread := b.steps.owner.maskValues(p.Account)
 		head, tail = maskSecrets(head, secrets), maskSecrets(tail, secrets)
-		// The owner's own steps left out what their commands printed, and
-		// the secrets step's success is the agent's own words.
-		if unread != nil && tail != "" && !slices.Contains(ownerStepNames, step) &&
-			(step != gen.Secrets || status != gen.BootstrapStatusSucceeded) {
-			tail = leftOut(unread)
+		if printed = maskSecrets(printed, secrets); unread != nil && printed != "" {
+			// It may be what says why the file can't be read, as a mount
+			// that hangs. The agent's log is root's.
+			b.log.Warn("agent: a step's output is left out of the progress log", slog.String("step", string(step)),
+				slog.String("why", unread.Error()), slog.String("output", printed))
+			printed = leftOut(unread)
 		}
+		if tail != "" && printed != "" {
+			tail += "\n"
+		}
+		tail += printed
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
 			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home, DotfilesPending: pending}
@@ -562,7 +569,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	if step == gen.NetworkMount && p.NetworkHome != nil {
 		mountedBefore, _ = b.steps.mounted(p.NetworkHome.Home)
 	}
-	report(gen.BootstrapStatusStarted, "", "")
+	report(gen.BootstrapStatusStarted, "", "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
 	if slices.Contains(ownerStepNames, step) {
 		// The owner's own steps are tried once (§7.20): a script may
@@ -582,7 +589,8 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 				home = b.homeMounted(false)
 			}
 			pending = wait()
-			report(gen.BootstrapStatusSucceeded, "", out)
+			own, printed := splitPrinted(step, out)
+			report(gen.BootstrapStatusSucceeded, "", own, printed)
 			if step == gen.Sshd && b.sshdDone != nil {
 				b.sshdDone()
 			}
@@ -606,22 +614,38 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 				if out, mounted, lerr := b.localHome(ctx, p); lerr == nil {
 					home = b.homeMounted(!mounted)
 					if !mounted {
-						out += "\n" + msg + "\n" + output
+						out += "\n" + msg
+					} else {
+						output = ""
 					}
-					report(gen.BootstrapStatusSucceeded, "", strings.TrimSpace(out))
+					report(gen.BootstrapStatusSucceeded, "", out, output)
 					return nil
 				} else if ctx.Err() == nil {
 					msg += "; making a temporary home failed too: " + lerr.Error()
 				}
 			}
-			report(gen.BootstrapStatusFailed, msg, output)
+			report(gen.BootstrapStatusFailed, msg, "", output)
 			return err
 		}
 		msg, output := details(err)
-		report(gen.BootstrapStatusRetrying, fmt.Sprintf("attempt %d of %d failed: %s", n, attempts, msg), output)
+		report(gen.BootstrapStatusRetrying, fmt.Sprintf("attempt %d of %d failed: %s", n, attempts, msg), "", output)
 		b.sleep(ctx, backoff)
 		backoff = min(backoff*2, maxStepWait)
 	}
+}
+
+// splitPrinted parts what a step that succeeded says into the agent's own
+// words and what a script of the template's printed. The owner's own steps
+// left out what can't be masked themselves.
+func splitPrinted(step gen.BootstrapStep, out string) (own, printed string) {
+	switch {
+	case step == gen.NetworkMount:
+		own, printed, _ = strings.Cut(out, "\n")
+		return own, printed
+	case step == gen.SetupScript && out != setupScriptRan && out != setupScriptRanBefore:
+		return "", out
+	}
+	return out, ""
 }
 
 // stepFunc is the step's work and its time limit.

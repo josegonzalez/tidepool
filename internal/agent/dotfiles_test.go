@@ -116,9 +116,11 @@ func (f *ownerFake) probe(c OwnerCommand, out io.Writer) error {
 		if err != nil {
 			return exitStatus(goneStatus)
 		}
-		if b, rerr := os.ReadFile(f.m.Path(paths[0])); rerr == nil && len(b) <= 65536 {
-			_, _ = out.Write(b)
+		b, rerr := os.ReadFile(f.m.Path(paths[0]))
+		if rerr != nil || len(b) > 65536 {
+			return exitStatus(goneStatus)
 		}
+		_, _ = out.Write(b)
 		return nil
 	case `"$1" read-configuration --workspace-folder "$2" --container-id "$3" --include-merged-configuration 2>/dev/null`:
 		if f.config == "" {
@@ -648,10 +650,10 @@ func TestSecretFilesAreMasked(t *testing.T) {
 	if got := again.secretValues(a); !slices.Equal(got, []string{"//registry/:_authToken=tok_new\n", "//registry/:_authToken=tok_new"}) {
 		t.Errorf("values read again = %q", got)
 	}
-	// Only those that are gone are looked for again, as their home may
-	// not have been mounted yet.
+	// Those that are gone, or hold no text worth masking, are looked at
+	// again: their home may not have been mounted yet, or they come back.
 	probes := len(f.probed())
-	if again.secretValues(a); len(f.probed()) != probes+3 || probes != 6 {
+	if again.secretValues(a); len(f.probed()) != probes+5 || probes != 6 {
 		t.Errorf("the files were read %d times, then %d", probes, len(f.probed())-probes)
 	}
 	m.Write("/home/ada/tiny", "not-tiny")

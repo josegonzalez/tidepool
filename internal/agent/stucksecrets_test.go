@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/homeseed"
+	"github.com/josegonzalez/tidepool/internal/logtest"
 	"github.com/josegonzalez/tidepool/internal/server"
 	"github.com/josegonzalez/tidepool/internal/tunnel"
 )
@@ -213,7 +215,7 @@ func TestReadSecretFiles(t *testing.T) {
 	}
 	o := &ownerSteps{sys: HostSystem{Root: agenttest.New(t).Root}, run: execOwner(t.TempDir())}
 	read, late, err := o.readSecretFiles(t.Context(), me, []string{in("pipe"), in("big"), in("dir"), in("link"), in("none"), in("file/none"), in("file")})
-	if want := map[string]string{in("pipe"): "", in("big"): "", in("dir"): "", in("file"): "its-value"}; !maps.Equal(read, want) || late || err != nil {
+	if want := map[string]string{in("file"): "its-value"}; !maps.Equal(read, want) || late || err != nil {
 		t.Errorf("read %q, %v, %v; want %q", read, late, err, want)
 	}
 	if os.Geteuid() == 0 {
@@ -248,7 +250,7 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 	}
 	b := newBooter(t)
 	b.steps.owner = o
-	b.m.Handle(setupScriptName, func(_ context.Context, out io.Writer, _ []string) error {
+	b.m.Handle("sh", func(_ context.Context, out io.Writer, _ []string) error {
 		_, _ = io.WriteString(out, "first-value and tok_abc")
 		return errors.New("exit status 1")
 	})
@@ -275,8 +277,8 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 		}
 	}
 	const out = "what it printed is left out: the agent couldn't read the secret file /home/ada/.npmrc"
-	stops(errors.New("exit status 1"))
-	try(out, "exit status 1")
+	stops(exitStatus(1))
+	try("what it printed is left out: the server's owner can't read the secret file /home/ada/.npmrc", "give yourself read access to it, or delete it")
 	stops(nil)
 	try("*** and ***")
 
@@ -299,7 +301,9 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 
 	// A bootstrap step's output is left out too.
 	o.files = nil
-	stops(errors.New("exit status 1"))
+	stops(exitStatus(1))
+	logs := &logtest.Buffer{}
+	b.log = slog.New(slog.NewTextHandler(logs, nil))
 	b.plan(t.Context(), testPlan("r1", gen.SetupScript))
 	b.wire.waitFor(t, tunnel.MessageBootstrap, 1)
 	said := false
@@ -311,6 +315,54 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 	}
 	if !said {
 		t.Error("the step doesn't say its output is left out")
+	}
+	// The agent's own log has it.
+	if got := logs.String(); !strings.Contains(got, "*** and tok_abc") {
+		t.Errorf("logged %q", got)
+	}
+}
+
+// TestUnreadSecretFileKeepsTheAgentsWords: what the agent says itself of a
+// step stays while a secret file can't be read, and what the template's
+// script printed is left out.
+func TestUnreadSecretFileKeepsTheAgentsWords(t *testing.T) {
+	t.Parallel()
+	o, _, f := newOwner(t, &gen.AgentDotfiles{})
+	o.stateDir = t.TempDir()
+	if err := o.saveSecretFiles(secretFilesState{UID: ada(false).Uid, Paths: []string{"/home/ada/.npmrc"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.onProbe = func(string) error { return exitStatus(1) }
+	b := newBooter(t)
+	b.steps.owner = o
+	b.m.Exec("/usr/bin/env")
+	b.m.Write(mountInfo, rootMountInfo)
+	b.m.Handle("env", func(_ context.Context, out io.Writer, _ []string) error {
+		b.m.Write(mountInfo, homeMountInfo)
+		_, _ = io.WriteString(out, "tok_abc\n")
+		return nil
+	})
+	b.plan(t.Context(), networkPlan("r1", gen.AgentNetworkHomeUnreachableFail))
+	if r := result(t, b.wire.waitFor(t, tunnel.MessageBootstrap, 1)[0]); !r.Ok {
+		t.Fatalf("result = %+v", r)
+	}
+	last := b.wire.stepMessages(t)
+	got := *last[len(last)-1].Detail
+	if !strings.HasPrefix(got, "mounted the network home at /home/ada\nwhat it printed is left out: ") || strings.Contains(got, "tok_abc") {
+		t.Errorf("the step says %q", got)
+	}
+	for _, c := range []struct {
+		step              gen.BootstrapStep
+		out, own, printed string
+	}{
+		{gen.SetupScript, setupScriptRan, setupScriptRan, ""},
+		{gen.SetupScript, "a\nb", "", "a\nb"},
+		{gen.NetworkMount, "mounted", "mounted", ""},
+		{gen.Account, "made it\nwith sudo", "made it\nwith sudo", ""},
+	} {
+		if own, printed := splitPrinted(c.step, c.out); own != c.own || printed != c.printed {
+			t.Errorf("%s %q = %q, %q", c.step, c.out, own, printed)
+		}
 	}
 }
 

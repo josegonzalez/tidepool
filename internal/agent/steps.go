@@ -594,6 +594,13 @@ func (s steps) unitActive(ctx context.Context, systemctl, unit string) bool {
 	return s.sys.Run(ctx, io.Discard, systemctl, "is-active", "--quiet", unit) == nil
 }
 
+// What the setup_script step says when the script printed nothing, and
+// when it ran before.
+const (
+	setupScriptRan       = "the setup script ran"
+	setupScriptRanBefore = "the setup script already ran on this server"
+)
+
 // setupScript runs the template's setup script as root (§7.20.2), once
 // per server: a file in the state folder records that it ran. The
 // script is written to the state folder, private to the agent, with mode
@@ -601,7 +608,7 @@ func (s steps) unitActive(ctx context.Context, systemctl, unit string) bool {
 func (s steps) setupScript(ctx context.Context, script string) (string, error) {
 	done := filepath.Join(s.stateDir, setupScriptDone)
 	if _, err := os.Stat(done); err == nil {
-		return "the setup script already ran on this server", nil
+		return setupScriptRanBefore, nil
 	}
 	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
 		return "", err
@@ -633,7 +640,7 @@ func (s steps) setupScript(ctx context.Context, script string) (string, error) {
 	if o := out.String(); o != "" {
 		return o, nil
 	}
-	return "the setup script ran", nil
+	return setupScriptRan, nil
 }
 
 // outputError is a failure with the output that explains it, which goes

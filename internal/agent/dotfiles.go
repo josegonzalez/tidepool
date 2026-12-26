@@ -294,8 +294,9 @@ type heldFiles struct {
 	// values is what those written or read since the agent started hold,
 	// when it is text worth masking.
 	values []string
-	// unread are the paths of those still to read. A file that is gone
-	// stays among them, as its home may only not be mounted yet.
+	// unread are the paths of those still to read. One that is gone, or
+	// holds nothing worth masking now, stays among them: its home may only
+	// not be mounted yet, or the file come back.
 	unread []string
 	// late is why the last read was cut short, and again when the next
 	// may start.
@@ -387,15 +388,14 @@ func (o *ownerSteps) time() time.Time {
 	return time.Now()
 }
 
-// printFile prints the file at "$1", nothing for one that can't hold text
-// worth masking, and exits with goneStatus when there is none. It fails
-// when it can't tell.
+// printFile prints the file at "$1", and exits with goneStatus when there
+// is none that can hold text worth masking. It fails when it can't tell.
 const printFile = `if test -f "$1"; then
   n=$(wc -c < "$1") || exit 1
-  test "$n" -le 65536 || exit 0
+  test "$n" -le 65536 || exit 3
   exec cat -- "$1"
 fi
-test ! -e "$1" || exit 0
+test ! -e "$1" || exit 3
 test ! -L "$1" || exit 3
 case $(ls -d -- "$1" 2>&1) in
 *"No such file"* | *"Not a directory"*) exit 3 ;;
@@ -406,8 +406,8 @@ exit 1`
 const goneStatus = 3
 
 // readSecretFiles reads the files as the account, each within
-// readSecretTimeout, and returns what those hold that it could read, by
-// path. A file that is gone is left out. The error is of the first that is
+// readSecretTimeout, and returns the text worth masking they hold, by
+// path. One that is gone or holds none is left out. The error is of the first that is
 // there and couldn't be read, and late is whether one took too long, after
 // which no more are read.
 func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, paths []string) (read map[string]string, late bool, err error) {
@@ -422,19 +422,25 @@ func (o *ownerSteps) readSecretFiles(ctx context.Context, a gen.AgentAccount, pa
 			Env: []string{"PATH=" + ownerPath, "LC_ALL=C"}, Groups: o.groups(a.Login), Reads: true}, &out)
 		late = rerr != nil && (fctx.Err() != nil || errors.Is(rerr, errStays))
 		cancel()
+		why := fmt.Errorf("the agent couldn't read the secret file %s to mask what it holds: %w", p, rerr)
 		var exit interface{ ExitCode() int }
 		switch {
 		case rerr == nil:
-			read[p] = out.String()
+			if maskable(out.Bytes()) {
+				read[p] = out.String()
+			}
 			continue
 		case errors.As(rerr, &exit) && exit.ExitCode() == goneStatus:
 			continue
 		case errors.Is(rerr, errStays):
 		case late:
-			rerr = errors.New("reading it took too long")
+			why = fmt.Errorf("the agent couldn't read the secret file %s to mask what it holds: reading it took too long", p)
+		case exit != nil:
+			why = fmt.Errorf("the server's owner can't read the secret file %s, so the agent can't mask what it holds; "+
+				"give yourself read access to it, or delete it", p)
 		}
 		if err == nil || late {
-			err = fmt.Errorf("the agent couldn't read the secret file %s to mask what it holds: %w", p, rerr)
+			err = why
 		}
 		if late {
 			return read, true, err
@@ -670,6 +676,9 @@ type ownerRun struct {
 	longest int
 	// unread is why the secrets aren't all known, nil when they are.
 	unread error
+	// raw is what the last command printed, as it is: it never leaves the
+	// agent.
+	raw *tail
 	// note is told each command before it runs, when set.
 	note func(what string)
 	res  ownerResult
@@ -746,6 +755,7 @@ func (r *ownerRun) exec(ctx context.Context, what string, c OwnerCommand) bool {
 	}
 	unread := r.unread
 	raw := newTail(maxStepOutput + r.longest)
+	r.raw = raw
 	err := r.o.run(ctx, r.a, c, raw)
 	r.learn()
 	if unread == nil {
@@ -1061,10 +1071,10 @@ func (o *ownerSteps) devcontainer(ctx context.Context, a gen.AgentAccount, plan 
 		res, err := r.end(ctx)
 		return res.text(), failed("its build failed"), err
 	}
-	rec, note := r.record(ctx, cli, docker, plan.Dir, r.out.String())
+	rec, note := r.record(ctx, cli, docker, plan.Dir, r.raw.String())
 	res, err := r.end(ctx)
 	if note != "" {
-		res.done = append(res.done, note)
+		res.done = append(res.done, maskSecrets(note, r.secrets))
 	}
 	return res.text(), rec, err
 }
