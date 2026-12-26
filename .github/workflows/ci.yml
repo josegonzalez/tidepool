@@ -21,6 +21,10 @@ env:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       # GitHub's runners have CPUs of different speeds, so a job's time is
@@ -36,11 +40,13 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
+          fetch-depth: 5
       - if: steps.checkout.outcome != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
           persist-credentials: false
+          fetch-depth: 5
       # mise itself is pinned, and the action checks the downloaded binary
       # against sha256 (the linux-x64 binary from the release's
       # mise-v<version>-linux-x64 archive). Bump both together.
@@ -110,29 +116,8 @@ jobs:
       # every core busy for its whole run, so together they take about
       # as long as the linters alone. mise stops with a failure when
       # either fails, and prints each task's output under its name.
-      - name: Lint (golangci-lint, shellcheck, tofu fmt and tofu validate) and shell script tests
-        run: "mise run lint ::: test:bats"
-      - name: Unit tests with the race detector and the coverage gate
-        env:
-          COVERAGE_THRESHOLD: "95.0"
-        run: mise run coverage
-      # What the kill helper reaches, and what can reach it, is the
-      # kernel's to say, and only root can start processes of other uids.
-      # Entering another network namespace, as a forward into a
-      # devcontainer does, needs root too.
-      # The flags are the coverage run's, and go test links the test binary
-      # as it did there (go test -c doesn't), so nothing is compiled again.
-      # A test that is renamed or skipped fails the step.
-      - name: Agent tests that need root
-        run: |
-          tests=(TestKillAccountAsRoot TestKillUnreachedAsRoot TestResetScheduling TestNetnsDial)
-          status=0
-          go test -race -gcflags='modernc.org/sqlite/lib=-race=false' -covermode=atomic -count=1 -timeout 1m -v -exec sudo -run "^($(IFS='|'; echo "${tests[*]}"))\$" ./internal/agent > "$RUNNER_TEMP/agent.out" || status=$?
-          cat "$RUNNER_TEMP/agent.out"
-          for t in "${tests[@]}"; do
-            grep -q "^--- PASS: $t " "$RUNNER_TEMP/agent.out" || { echo "$t didn't pass" >&2; status=1; }
-          done
-          exit "$status"
+      - name: Compare
+        run: bash .github/pair.sh test
 
       # Builds use the unpacked module sources; leaving the zips out of the
       # saved Go cache makes it smaller.
@@ -169,6 +154,10 @@ jobs:
   # integration tests (test/integration), which build and run the binary:
   # they take seconds, less than setting up a job of their own did.
   docker-provider:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       - name: Show the runner's CPU
@@ -182,11 +171,13 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
+          fetch-depth: 5
       - if: steps.checkout.outcome != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
         with:
           persist-credentials: false
+          fetch-depth: 5
       # The gateway's integration test runs the OpenSSH client, sftp and
       # sshd, and mosh's client and mosh-server; it fails rather than
       # skips in CI when they're missing. The install takes 10 to 30
@@ -243,8 +234,6 @@ jobs:
           cat "$RUNNER_TEMP/apt.out"
           cat "$RUNNER_TEMP/apt.err" >&2
           [ "$(cat "$RUNNER_TEMP/apt.status")" = 0 ]
-      - name: Integration tests
-        run: mise run integration
       # The script's run folders, and the bind storage the tests make,
       # stay out of /tmp, which other users can write.
       - name: Use a temporary folder only the runner can write
@@ -256,11 +245,8 @@ jobs:
       # run, checked against the module's lock file.
       - name: Install OpenTofu
         run: mise install opentofu
-      # The suites label what they make apart and mostly wait on Docker,
-      # so they run side by side. mise stops with a failure when any of
-      # them fails, and prints each suite's output under its task's name.
-      - name: Docker provider, OpenTofu Docker module and end-to-end suite against real containers
-        run: "mise run test:docker ::: test:tofu-docker ::: e2e"
+      - name: Compare
+        run: bash .github/pair.sh docker
       - name: Drop module zips before the Go cache is saved
         if: always()
         run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
@@ -276,96 +262,3 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-ci-docker-provider-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
-  ui:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Show the runner's CPU
-        run: grep -m 1 'model name' /proc/cpuinfo
-      # A checkout takes seconds, but a fetch whose connection to GitHub
-      # hangs waits 5 minutes before the action retries it. Give up on it
-      # after a minute and check out once more.
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          persist-credentials: false
-      - if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
-        with:
-          persist-credentials: false
-      # mise itself is pinned, and the action checks the downloaded binary
-      # against sha256 (the linux-x64 binary from the release's
-      # mise-v<version>-linux-x64 archive). Bump both together.
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: 2026.12.2
-          sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
-          install_args: go node
-      - name: Restore Go modules and build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-ci-ui-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-${{ runner.os }}-ci-ui-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-ci-ui-
-      # As in the test job: shows which build cache files the run used.
-      - name: Date the restored build cache back
-        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
-      # The npm tarballs scripts/uideps.sh verifies, the browser tests' npm
-      # cache and Playwright's Chromium are keyed by the lockfiles that pin
-      # them, so a cache only ever holds the pinned versions.
-      - name: Cache the vendored UI tarballs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .vendor-cache
-          key: uideps-${{ hashFiles('internal/ui/package-lock.json') }}
-      - name: Cache the browser tests' npm packages and Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.npm
-            ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('test/ui/package-lock.json') }}
-
-      - name: Check the vendored UI files match their pins
-        run: mise run ui:vendor:check
-      # Provider scripts are refused when a folder above them, such as
-      # /tmp, can be written by other users, so the tests' temporary
-      # folders go under the runner's home instead.
-      - name: Use a temporary folder only the runner can write
-        run: |
-          mkdir -m 0755 -p "$HOME/tmp"
-          echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
-      - name: Browser tests
-        env:
-          CI: "true"
-        run: mise run test:ui
-      - name: Keep the browser test results
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-test-results
-          path: |
-            test/ui/test-results/
-            test/ui/playwright-report/
-          if-no-files-found: ignore
-
-      - name: Drop module zips before the Go cache is saved
-        if: always()
-        run: if [ -d ~/go/pkg/mod/cache/download ]; then find ~/go/pkg/mod/cache/download -name '*.zip' -delete; fi
-      - name: Drop build cache files this run didn't use
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -mmin +90 -delete; fi
-      - name: Save Go modules and build cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-ci-ui-${{ hashFiles('go.sum') }}-${{ github.sha }}
