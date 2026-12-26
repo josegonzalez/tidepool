@@ -102,6 +102,28 @@ func TestFinalPushEndsAStoppedWorker(t *testing.T) {
 	}
 }
 
+// TestFinalPushEndsTheIntervalsFirst: the interval's push ends before the
+// wait for what writes into the home, not after it.
+func TestFinalPushEndsTheIntervalsFirst(t *testing.T) {
+	t.Parallel()
+	s, _, stopped := stoppedWorker(t, clock.Real{})
+	interval := make(chan error, 1)
+	go func() {
+		_, err := s.pushIfHolder(t.Context(), false)
+		interval <- err
+	}()
+	within(t, "the stopped worker", stopped)
+	s.quiesce = func(context.Context) func(error) {
+		if err := within(t, "the interval's push", interval); !errors.Is(err, errFinalPush) {
+			t.Errorf("the interval's push = %v", err)
+		}
+		return func(error) {}
+	}
+	if !within(t, "the final push", serveFinal(t, s)) {
+		t.Error("the final push failed")
+	}
+}
+
 // TestStalledPushEnds: an interval's push whose worker gets nowhere is
 // ended after pushStall, reported as such, and the next one pushes.
 func TestStalledPushEnds(t *testing.T) {

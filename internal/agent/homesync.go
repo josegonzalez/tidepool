@@ -659,12 +659,17 @@ func (s *syncer) serve(ctx context.Context, st *tunnel.Stream) {
 		release, _ := s.hold(true)
 		defer release()
 	}
+	// Before the writers end too, so that the wait for them doesn't leave
+	// the interval's push going.
+	over := s.ending()
 	pushed := func(error) {}
 	if s.quiesce != nil {
 		pushed = s.quiesce(ctx)
 	}
 	_, err := s.pushIfHolder(ctx, true)
 	pushed(err)
+	// Before the answer, after which other pushes go on.
+	over()
 	if err != nil {
 		s.log.Warn("agent: the control server's sync push failed", slog.String("error", err.Error()))
 	}

@@ -133,8 +133,8 @@ type Engine struct {
 	HTTP *http.Client
 	Now  func() time.Time
 	// Progress, when set, is called as a push gets on: for each piece of
-	// a file it reads or sends, each path it looks at and each answer of
-	// object storage. It can be called from several goroutines.
+	// a file it reads, each piece of a request or an answer of object
+	// storage and each path it looks at. It can be called from several goroutines.
 	Progress func()
 
 	match Matcher
@@ -198,7 +198,8 @@ func (e *Engine) presignAll(ctx context.Context, ops []Op) ([]Signed, error) {
 }
 
 // do makes a presigned request, with body of length size when body
-// isn't nil, and returns the answer when it is a success.
+// isn't nil, and returns the answer when it is a success. What it sends,
+// and what is read of the answer, is progress.
 func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, s.Method, s.URL, body)
 	if err != nil {
@@ -206,6 +207,14 @@ func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (
 	}
 	if body != nil {
 		req.ContentLength = size
+		req.Body = e.moving(req.Body)
+		if again := req.GetBody; again != nil {
+			// What the client sends again on a new connection.
+			req.GetBody = func() (io.ReadCloser, error) {
+				b, err := again()
+				return e.moving(b), err
+			}
+		}
 		if size == 0 {
 			req.Body = http.NoBody
 		}
@@ -227,7 +236,16 @@ func (e *Engine) do(ctx context.Context, s Signed, body io.Reader, size int64) (
 		return nil, &objstore.StatusError{Op: strings.ToLower(s.Method), Status: resp.StatusCode}
 	}
 	e.progress()
+	resp.Body = e.moving(resp.Body)
 	return resp, nil
+}
+
+// moving is a request's or an answer's body whose reads are progress.
+func (e *Engine) moving(b io.ReadCloser) io.ReadCloser {
+	return struct {
+		io.Reader
+		io.Closer
+	}{progressReader{r: b, on: e.progress}, b}
 }
 
 // remoteManifest reads the home's manifest, errNoManifest when it has
@@ -855,7 +873,7 @@ func (e *Engine) send(ctx context.Context, en Entry, s Signed) (string, int64, e
 		return whyChanged, 0, nil
 	}
 	defer func() { _ = f.Close() }()
-	body := &hashingReader{r: io.LimitReader(progressReader{r: f, on: e.progress}, en.Size), h: sha256.New()}
+	body := &hashingReader{r: io.LimitReader(f, en.Size), h: sha256.New()}
 	resp, err := e.do(ctx, s, body, en.Size)
 	if resp != nil {
 		_ = resp.Body.Close()

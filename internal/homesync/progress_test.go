@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,5 +69,82 @@ func TestWorkerSaysItGetsOn(t *testing.T) {
 				t.Errorf("the worker said %d times that it gets on, for %d calls", said, calls)
 			}
 		})
+	}
+}
+
+// slowBody gives a body 512 bytes at a time and says when it was read.
+type slowBody struct {
+	io.ReadCloser
+	read func()
+}
+
+func (b slowBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p[:min(len(p), 512)])
+	b.read()
+	return n, err
+}
+
+// slowManifests is a client's transport over which manifests go in small
+// pieces.
+type slowManifests struct {
+	http.RoundTripper
+	read func(method string)
+}
+
+func (s slowManifests) RoundTrip(r *http.Request) (*http.Response, error) {
+	if path.Base(r.URL.Path) != homesync.ManifestKey {
+		return s.RoundTripper.RoundTrip(r)
+	}
+	r = r.Clone(r.Context())
+	read := func() { s.read(r.Method) }
+	if r.Body != nil {
+		r.Body = slowBody{r.Body, read}
+	}
+	resp, err := s.RoundTripper.RoundTrip(r)
+	if err == nil {
+		resp.Body = slowBody{resp.Body, read}
+	}
+	return resp, err
+}
+
+// TestManifestIsProgress: a push gets on with each piece of the manifest
+// it reads and stores, which can take longer than a push may get nowhere.
+func TestManifestIsProgress(t *testing.T) {
+	t.Parallel()
+	s, src := newStore(t), t.TempDir()
+	for i := range 40 {
+		write(t, src, "f"+strconv.Itoa(i), "x", 0o644)
+	}
+	if _, err := run(t, s, homesync.OpPush, src, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	var mu sync.Mutex
+	// first and last are how often the push had got on as the first and
+	// the last piece of a manifest went.
+	first, last := map[string]int64{}, map[string]int64{}
+	e := s.engine(homesync.Job{Op: homesync.OpPush, Root: src, VMID: "vm1"}, s)
+	e.Progress = func() { calls.Add(1) }
+	base := s.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	e.HTTP = &http.Client{Transport: slowManifests{base, func(method string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, ok := first[method]; !ok {
+			first[method] = calls.Load()
+		}
+		last[method] = calls.Load()
+	}}}
+	if _, err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		if last[method]-first[method] < 5 {
+			t.Errorf("%s of the manifest: %d calls before, %d after", method, first[method], last[method])
+		}
 	}
 }
