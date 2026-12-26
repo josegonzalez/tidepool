@@ -3,6 +3,7 @@ package directsession
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,7 +21,8 @@ import (
 const stopWait = 2 * time.Second
 
 // supervise runs a gateway session's docker exec as the login shell's
-// child, on the shell's own descriptors, and returns its exit status.
+// child, on the shell's own descriptors, or without a terminal with its
+// input copied after the plan's Lead, and returns its exit status.
 // When the client goes away first, as sshd hanging up, ending the
 // session (SIGTERM) or closing the session's output when the gateway
 // closed its channel for a limit, a revocation or a recording that
@@ -41,7 +43,12 @@ func (w *wrapper) supervise(ctx context.Context, p *devcontainer.Plan) int {
 	if err != nil {
 		return w.fail("docker couldn't start to enter the devcontainer: " + err.Error())
 	}
-	cmd := &exec.Cmd{Path: p.Path, Args: p.Argv, Env: p.Env, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+	input, copyInput, err := leadIn(p.Lead, stdin)
+	if err != nil {
+		_ = envFile.Close()
+		return w.fail("docker couldn't start to enter the devcontainer: " + err.Error())
+	}
+	cmd := &exec.Cmd{Path: p.Path, Args: p.Argv, Env: p.Env, Stdin: input, Stdout: stdout, Stderr: stderr,
 		ExtraFiles: []*os.File{envFile}}
 	// A terminal's interrupt and quit reach the docker CLI, which puts
 	// the terminal in raw mode; the shell itself only watches.
@@ -50,6 +57,7 @@ func (w *wrapper) supervise(ctx context.Context, p *devcontainer.Plan) int {
 	defer signal.Stop(sigs)
 	err = cmd.Start()
 	_ = envFile.Close()
+	copyInput(err == nil)
 	if err != nil {
 		return w.fail("docker couldn't start to enter the devcontainer: " + err.Error())
 	}
@@ -87,6 +95,35 @@ func (w *wrapper) supervise(ctx context.Context, p *devcontainer.Plan) int {
 			return end()
 		}
 	}
+}
+
+// leadIn returns the descriptor docker reads lead and then stdin from:
+// stdin itself when there is no lead. The caller calls start once docker
+// was started, or with false when it couldn't be, which closes this
+// side's copy. The copying goes on by itself until stdin ends or docker
+// has ended: nothing waits for it, since the user may keep the input
+// open after the command has ended, and it ends with the login shell.
+func leadIn(lead []byte, stdin *os.File) (input *os.File, start func(bool), err error) {
+	if len(lead) == 0 {
+		return stdin, func(bool) {}, nil
+	}
+	r, to, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	return r, func(started bool) {
+		_ = r.Close()
+		if !started {
+			_ = to.Close()
+			return
+		}
+		go func() {
+			defer func() { _ = to.Close() }()
+			if _, err := to.Write(lead); err == nil {
+				_, _ = io.Copy(to, stdin)
+			}
+		}()
+	}, nil
 }
 
 // ending reports whether a signal that ends the session waits in sigs,

@@ -75,18 +75,18 @@ func TestEnter(t *testing.T) {
 	}
 	// A command reaches the remote user's shell as an argument.
 	p = Enter(t.Context(), o, Request{Kind: KindCommand, Command: "ls; id", Env: env[:3]})
-	if tail := p.Argv[len(p.Argv)-5:]; !slices.Equal(tail, []string{"-c", commandScript, "sh", "/workspaces/api", "ls; id"}) ||
+	if tail := p.Argv[len(p.Argv)-5:]; !slices.Equal(tail, []string{"-c", readLead + commandScript, "sh", "/workspaces/api", "ls; id"}) || string(p.Lead) != "\n" ||
 		slices.Contains(p.Argv, "-t") || p.Notice != "" {
 		t.Errorf("command = %q, %q", p.Argv, p.Notice)
 	}
 	// With a terminal its script's shell stays to lead the session.
 	p = Enter(t.Context(), o, Request{Kind: KindCommand, Command: "ls", TTY: true})
-	if tail := p.Argv[len(p.Argv)-5:]; !slices.Equal(tail, []string{"-c", terminalScript, "sh", "/workspaces/api", "ls"}) {
+	if tail := p.Argv[len(p.Argv)-5:]; !slices.Equal(tail, []string{"-c", terminalScript, "sh", "/workspaces/api", "ls"}) || len(p.Lead) != 0 {
 		t.Errorf("terminal command = %q", p.Argv)
 	}
 	// sftp runs the container's own sftp-server, from its places.
 	p = Enter(t.Context(), o, Request{Kind: KindSFTP, Env: env})
-	if i := slices.Index(p.Argv, sftpScript); i < 0 || !slices.Equal(p.Argv[i+3:], SFTPServers) {
+	if i := slices.Index(p.Argv, readLead+sftpScript); i < 0 || !slices.Equal(p.Argv[i+3:], SFTPServers) {
 		t.Errorf("sftp = %q", p.Argv)
 	}
 	// Another configuration folder, as tests use.

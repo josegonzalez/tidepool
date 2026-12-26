@@ -157,6 +157,9 @@ func stepDevcontainer(t *testing.T, s *suite) {
 		t.Errorf("the session printed %q, want %q\nstderr:\n%s", stdout, want, stderr)
 	}
 
+	// The input and its end, also of one that is empty.
+	checkInput(t, s)
+
 	// A terminal: its size, and a change of it.
 	c := gatewayClient(t, s, s.vm.Name)
 	sess, err := c.NewSession()
