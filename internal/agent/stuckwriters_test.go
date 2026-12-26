@@ -23,11 +23,12 @@ import (
 
 // TestFinalPushEndsWithoutItsWorker: a final push whose worker can't be
 // collected, as one another process of the owner's traces, ends at its
-// limit: its stream is answered and what it refused starts again. No other
-// worker runs beside that one, and once it ended the next does.
+// limit: its stream is answered and what it refused starts again. The next
+// worker runs once that one ended, or after a while without it.
 func TestFinalPushEndsWithoutItsWorker(t *testing.T) {
 	t.Parallel()
-	a := newEnv(t, server.AgentLimits{}).newRunless(t)
+	e := newEnv(t, server.AgentLimits{})
+	a := e.newRunless(t)
 	r := limitRunner{limits: make(chan time.Duration, 4), free: make(chan struct{}, 4)}
 	t.Cleanup(func() { close(r.free) })
 	syncs(t, a, r)
@@ -52,6 +53,13 @@ func TestFinalPushEndsWithoutItsWorker(t *testing.T) {
 	r.free <- struct{}{}
 	if got := finalPushOf(t, t.Context(), a); !got.OK || len(r.limits) != 2 {
 		t.Errorf("the push once the worker ended = %+v, %d workers", got, len(r.limits))
+	}
+	if got := try(); got.OK {
+		t.Errorf("another push whose worker doesn't end = %+v", got)
+	}
+	e.clock.Advance(writersWait)
+	if got := try(); got.OK || !strings.Contains(got.Error, "the sync worker doesn't end") || len(r.limits) != 4 {
+		t.Errorf("the push after a while = %+v, %d workers", got, len(r.limits))
 	}
 }
 

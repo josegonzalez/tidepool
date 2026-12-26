@@ -96,15 +96,16 @@ const inDir = `cd -- "$1" && shift && exec "$@"`
 type OwnerRunner func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error
 
 // execOwner runs commands as execOwnerWait does, with the agent's own
-// wait.
-func execOwner(dir string) OwnerRunner { return execOwnerWait(dir, askedWait) }
+// waits.
+func execOwner(dir string) OwnerRunner { return execOwnerWait(dir, askedWait, writersWait) }
 
 // execOwnerWait runs commands with the account's uid, gid and groups, their
 // output in a file in dir, as runCommand's, so a daemon a script leaves
 // running doesn't hold the command up. A command whose ctx ends is asked
-// to end, and killed when it hasn't after wait (askFirst). An agent that
+// to end, and killed when it hasn't after asked (askFirst). One that is
+// still there stays after its ctx ended is left (runWithin). An agent that
 // isn't root runs only an account of its own uid.
-func execOwnerWait(dir string, wait time.Duration) OwnerRunner {
+func execOwnerWait(dir string, asked, stays time.Duration) OwnerRunner {
 	return func(ctx context.Context, a gen.AgentAccount, c OwnerCommand, out io.Writer) error {
 		if dir != "" {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -131,14 +132,14 @@ func execOwnerWait(dir string, wait time.Duration) OwnerRunner {
 		}
 		cmd.WaitDelay = commandWait
 		setProcessGroup(cmd)
-		askFirst(cmd, wait)
+		askFirst(cmd, asked)
 		switch euid := os.Geteuid(); {
 		case euid == 0:
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(a.Uid), Gid: uint32(a.Gid), Groups: c.Groups} // #nosec G115 -- checked above 0.
 		case euid != a.Uid:
 			return fmt.Errorf("the agent runs as uid %d, so it can't run commands as uid %d", euid, a.Uid)
 		}
-		err = cmd.Run()
+		err = runWithin(ctx, cmd.Run, stays)
 		copyTail(out, f.Name())
 		return err
 	}
@@ -155,7 +156,7 @@ type ownerSteps struct {
 	secretEnv func(uid int) []string
 	// mu holds one dotfiles run at a time: the step's, or one the owner
 	// asked for.
-	mu sync.Mutex
+	mu ctxLock
 	// secMu holds one fetch of the server's secrets at a time: the
 	// bootstrap's secrets step, or a refresh the owner asked for
 	// (§7.19.2).
@@ -808,8 +809,13 @@ func (b *booter) dotfiles(ctx context.Context, p gen.AgentBootstrap) (string, er
 	o := b.steps.owner
 	if o != nil {
 		// One run at a time: the step waits for one the owner asked for.
-		o.mu.Lock()
-		defer o.mu.Unlock()
+		if err := o.mu.lock(ctx); errors.Is(err, context.Canceled) {
+			return "", err
+		} else if err != nil {
+			b.dotUnread.Store(true)
+			return "another run of the dotfiles is under way and hasn't ended in time, so the dotfiles didn't run", nil
+		}
+		defer o.mu.unlock()
 	}
 	res, err := o.runDotfiles(ctx, p.Account, nil)
 	if err != nil {
@@ -1039,10 +1045,10 @@ func (r *ownerRun) remoteEnv(ctx context.Context, docker string, rec *devcontain
 func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.DotfilesAnswer {
 	o := a.boot.steps.owner
 	if h.Probe {
-		if !o.mu.TryLock() {
+		if !o.mu.tryLock() {
 			return tunnel.DotfilesAnswer{Busy: true}
 		}
-		o.mu.Unlock()
+		o.mu.unlock()
 		// A run whose end is being sent, or that no tunnel took yet,
 		// isn't over for the control server: the end goes out now, and
 		// the next answer names the run and how it ended, as the end
@@ -1072,7 +1078,7 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 		return tunnel.DotfilesAnswer{Error: err.Error()}
 	}
 	// One at a time, the bootstrap's step among them.
-	if !o.mu.TryLock() {
+	if !o.mu.tryLock() {
 		ended()
 		return tunnel.DotfilesAnswer{Busy: true}
 	}
@@ -1084,7 +1090,7 @@ func (a *Agent) startDotfiles(_ context.Context, h tunnel.Header) tunnel.Dotfile
 		// dotMu.
 		a.dotMu.Lock()
 		a.dotEnd, a.dotLast = end, last
-		o.mu.Unlock()
+		o.mu.unlock()
 		a.dotMu.Unlock()
 		a.sendDotfilesEnd()
 	})

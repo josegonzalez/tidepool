@@ -483,7 +483,8 @@ const outputKeep = 64 << 10
 // up nor dies writing to a closed pipe; the end of the file is copied to
 // out once the command exits, and the file removed (the child keeps
 // writing to it unlinked). tty, when it isn't nil, is the command's
-// terminal, which it reads from.
+// terminal, which it reads from. A command that is still there writersWait
+// after ctx ended is left (runWithin).
 func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, name string, args ...string) error {
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -509,7 +510,7 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, na
 		cmd.Stdin = tty
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty = false, true, true
 	}
-	err = cmd.Run()
+	err = runWithin(ctx, cmd.Run, writersWait)
 	copyTail(out, f.Name())
 	return err
 }

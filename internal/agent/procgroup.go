@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
 	"time"
@@ -39,6 +42,34 @@ func askFirst(cmd *exec.Cmd, wait time.Duration) {
 		err := kill()
 		groupEnds(group, killedWait)
 		return err
+	}
+}
+
+// errStays is a command that hasn't ended long after its context did: it
+// was killed and can't be collected, as when another process of the
+// owner's traces it. It runs nothing any more.
+var errStays = errors.New("the process was killed and doesn't end")
+
+// runWithin runs a command, the Run or Wait of a Cmd whose Cancel ends it
+// with ctx, and returns errStays when it hasn't ended wait after ctx did:
+// whoever waited for it would keep what they hold for as long as its
+// tracer likes. Nothing that the command or its Cmd may still change is to
+// be looked at then.
+func runWithin(ctx context.Context, run func() error, wait time.Duration) error {
+	ended := make(chan error, 1)
+	go func() { ended <- run() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+	}
+	late := time.NewTimer(wait)
+	defer late.Stop()
+	select {
+	case err := <-ended:
+		return err
+	case <-late.C:
+		return fmt.Errorf("%w: %w", errStays, ctx.Err())
 	}
 }
 

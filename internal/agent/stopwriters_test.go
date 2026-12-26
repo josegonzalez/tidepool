@@ -84,7 +84,7 @@ func TestStopEndsADotfilesRun(t *testing.T) {
 	e := newEnv(t, server.AgentLimits{})
 	a := e.newRunless(t)
 	dir := t.TempDir()
-	exe := execOwnerWait(t.TempDir(), 100*time.Millisecond)
+	exe := execOwnerWait(t.TempDir(), 100*time.Millisecond, writersWait)
 	a.boot.steps.owner.run = func(ctx context.Context, acct gen.AgentAccount, c OwnerCommand, out io.Writer) error {
 		acct.Uid, acct.Gid, c.Dir = os.Geteuid(), os.Getegid(), dir
 		return exe(ctx, acct, c, out)
@@ -551,7 +551,7 @@ func TestOwnerCommandsAreAskedFirst(t *testing.T) {
 	var out strings.Builder
 	ran := make(chan error, 1)
 	go func() {
-		ran <- execOwnerWait(t.TempDir(), time.Hour)(ctx, me, OwnerCommand{Dir: dir, Name: "/bin/sh", Env: []string{"PATH=" + ownerPath},
+		ran <- execOwnerWait(t.TempDir(), time.Hour, writersWait)(ctx, me, OwnerCommand{Dir: dir, Name: "/bin/sh", Env: []string{"PATH=" + ownerPath},
 			Args: []string{"-c", `trap 'echo tidied; exit 0' TERM; : > ready; while :; do sleep 0.05; done`}}, &out)
 	}()
 	eventually(t, "the command", func() bool { _, err := os.Stat(ready); return err == nil })

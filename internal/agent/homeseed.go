@@ -425,9 +425,7 @@ var errUnsaid = errors.New("the writer ended without saying what it wrote")
 
 // runHomeWrite runs home-write with the arguments and reads the JSON it
 // prints into res, also when it failed after it printed it. One that
-// hasn't ended wait after ctx did is left: it was killed and can't be
-// collected, as when another process of the owner's traces it, and
-// whoever waited for it would keep the lock on the secrets for as long.
+// hasn't ended wait after ctx did is left (runWithin).
 func runHomeWrite(ctx context.Context, wait time.Duration, self string, a gen.AgentAccount, home string, args []string, in io.Reader, extra []*os.File, res any) error {
 	cmd := exec.CommandContext(ctx, self, args...) // #nosec G204 -- the agent's own binary, without a shell.
 	cmd.Dir = "/"
@@ -447,15 +445,9 @@ func runHomeWrite(ctx context.Context, wait time.Duration, self string, a gen.Ag
 	case euid != a.Uid:
 		return fmt.Errorf("the agent runs as uid %d, so it can't write uid %d's home", euid, a.Uid)
 	}
-	var err error
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		err = cmd.Run()
-	}()
-	if waitDone(ctx, ended); !endsWithin(ended, wait) {
-		// Nothing it may still change is looked at.
-		return fmt.Errorf("writing the home: %w: it doesn't end: %w", errUnsaid, ctx.Err())
+	err := runWithin(ctx, cmd.Run, wait)
+	if errors.Is(err, errStays) {
+		return fmt.Errorf("writing the home: %w: %w", errUnsaid, err)
 	}
 	if err != nil {
 		if json.Unmarshal(out.Bytes(), res) != nil && cmd.Process != nil {
