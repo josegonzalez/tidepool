@@ -447,6 +447,10 @@ func (c *conn) setSudo(sudo bool) {
 	if c.reg.sudo && !sudo {
 		c.reg.notice = fmt.Sprintf("your account on host %q should have sudo, but sudo isn't installed there", c.reg.target.Name)
 	}
+	if !sudo && c.reg.hadSudo {
+		// Another connection's shell may have got it meanwhile.
+		return
+	}
 	c.reg.sudo, c.reg.noSudo = c.reg.sudo && sudo, c.reg.sudo && !sudo
 	if !sudo {
 		c.reg.grant.sudo = ""
