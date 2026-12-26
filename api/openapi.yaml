@@ -15340,7 +15340,7 @@ components:
             $ref: "#/components/schemas/HostLabel"
     HostAccess:
       type: object
-      description: The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+      description: The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
       additionalProperties: false
       required: [logins, any_login, can_request, can_request_any]
       properties:

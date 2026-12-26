@@ -94,7 +94,7 @@ func (c *AccessRequestCommand) Run(args []string) int {
 			return c.OutputJSON(out)
 		}
 		c.Success(printable(fmt.Sprintf("Asked for %s on %s; the request is %s", accessLogin(out.Login, out.Sudo), requestHosts(out), out.Id)))
-		c.Ui.Output("Tidepool doesn't tell approvers yet, so ask one to run: " + c.AppName() + " access approve " + out.Id)
+		c.Ui.Output("Tidepool doesn't tell approvers yet, so ask one to look at it with: " + c.AppName() + " access show " + out.Id)
 		return nil
 	})
 }
@@ -107,14 +107,14 @@ func accessLogin(login string, sudo bool) string {
 	return login
 }
 
-// requestHosts names the hosts of a request.
+// requestHosts names the hosts of a request that its reader is shown.
 func requestHosts(r gen.AccessRequest) string {
 	names := make([]string, len(r.Hosts), len(r.Hosts)+1)
 	for i, h := range r.Hosts {
 		names[i] = h.Name
 	}
 	if r.HiddenHosts > 0 {
-		names = append(names, fmt.Sprintf("%d more you can't approve for", r.HiddenHosts))
+		names = append(names, fmt.Sprintf("%d more that you aren't shown", r.HiddenHosts))
 	}
 	return strings.Join(names, ", ")
 }

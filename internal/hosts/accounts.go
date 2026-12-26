@@ -38,18 +38,34 @@ var ErrAccountTaken = errors.New("hosts: the host has another account made with 
 // that an agent was asked for and hasn't confirmed isn't among them, since
 // the host may have an account of its own with that login.
 func madeLogins(ctx context.Context, q querier, hostID string) (map[string]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT login, user_id FROM host_accounts WHERE host_id = ? AND made_at IS NOT NULL`, hostID)
+	all, err := allMadeLogins(ctx, q, `made_at IS NOT NULL AND host_id = ?`, hostID)
+	if err != nil {
+		return nil, err
+	}
+	if all[hostID] == nil {
+		return map[string]string{}, nil
+	}
+	return all[hostID], nil
+}
+
+// allMadeLogins is madeLogins by the id of the host, for the accounts for
+// which where holds.
+func allMadeLogins(ctx context.Context, q querier, where string, args ...any) (map[string]map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT host_id, login, user_id FROM host_accounts WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := map[string]string{}
+	out := map[string]map[string]string{}
 	for rows.Next() {
-		var login, user string
-		if err := rows.Scan(&login, &user); err != nil {
+		var host, login, user string
+		if err := rows.Scan(&host, &login, &user); err != nil {
 			return nil, err
 		}
-		out[login] = user
+		if out[host] == nil {
+			out[host] = map[string]string{}
+		}
+		out[host][login] = user
 	}
 	return out, rows.Err()
 }

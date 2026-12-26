@@ -74,7 +74,8 @@ func TestCallerLogins(t *testing.T) {
 	check("an admin", e.users["u1"], " | @self+own+sudo *", "ada+own+sudo * | ", "ada+own | ")
 	plain := e.users["u1"]
 	plain.Admin = false
-	check("an admin's plain token", plain, " | ", " | ", " | ")
+	// The gateway lets them in all the same, but they can't ask as an admin.
+	check("an admin's plain token", plain, " | ", "ada+own+sudo * | ", "ada+own | ")
 	check("someone gone", Caller{UserID: "gone"}, " | ")
 	bob := e.users["bob"]
 	bob.Perms.HostLogins = []permissions.HostLogin{{Logins: []string{"@self"}, Sudo: true}}

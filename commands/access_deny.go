@@ -37,7 +37,7 @@ func (c *AccessDenyCommand) Arguments() []command.Argument {
 // FlagSet returns the command's flags.
 func (c *AccessDenyCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
-	f.StringVar(&c.reason, "reason", "", "why, for the requester (required)")
+	f.StringVar(&c.reason, "reason", "", "why, for the requester and the audit log (required)")
 	return f
 }
 
@@ -47,6 +47,6 @@ func (c *AccessDenyCommand) Run(args []string) int {
 		if c.reason == "" {
 			return command.NewUsageError("--reason is required")
 		}
-		return c.decideAccess(arguments["request"].StringValue(), "deny", c.reason)
+		return c.decideAccess(arguments["request"].StringValue(), "deny", c.reason, nil)
 	})
 }

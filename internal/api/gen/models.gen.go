@@ -4780,7 +4780,7 @@ type HomeRestore struct {
 
 // Host defines model for Host.
 type Host struct {
-	// Access The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+	// Access The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
 	Access *HostAccess `json:"access,omitempty"`
 
 	// Address An agentless host's address.
@@ -4844,7 +4844,7 @@ type HostMode string
 // HostState defines model for Host.State.
 type HostState string
 
-// HostAccess The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts.
+// HostAccess The caller's logins on the host now, and those they may ask for (PRD §7.35.6), given for live hosts. The logins are those the gateway allows, whatever the API token's scope; what can be asked for goes by the token.
 type HostAccess struct {
 	// AnyLogin Whether they may use any account of the host, as an admin.
 	AnyLogin bool `json:"any_login"`

@@ -34,31 +34,57 @@ type CallerLogin struct {
 }
 
 // CallerLogins returns what the caller may log in as, and ask for, on
-// each of the hosts, which they can see.
+// each of the hosts, which they can see. It is empty for one that is
+// deregistered. The gateway goes by the user, so the logins are an admin's
+// whatever their API token may do; asking goes by the token.
 func (s *Service) CallerLogins(ctx context.Context, by Caller, hs []Host) ([]CallerLogins, error) {
 	out := make([]CallerLogins, len(hs))
-	c, err := s.whole(ctx, by)
-	if err != nil || c.UserID == "" {
-		return out, err
-	}
 	rd := newReads()
-	return out, s.st.ReadTx(ctx, func(tx *sql.Tx) error {
-		for i, h := range hs {
-			r, err := s.readHost(ctx, tx, rd, h.ID)
-			if err != nil {
+	if err := s.people(ctx, rd, by.UserID); err != nil {
+		return nil, err
+	}
+	c := rd.users[by.UserID]
+	if c.UserID == "" || len(hs) == 0 {
+		return out, nil
+	}
+	// A list reads each thing for all of its hosts at once.
+	host, args := "", []any{}
+	if len(hs) == 1 {
+		host, args = ` AND host_id = ?`, []any{hs[0].ID}
+	}
+	profiles := map[string]Profile{}
+	var made map[string]map[string]string
+	var grants map[string][]Grant
+	now := s.clock.Now()
+	err := s.st.ReadTx(ctx, func(tx *sql.Tx) (err error) {
+		for _, h := range hs {
+			if _, ok := profiles[h.ProfileID]; ok || h.State != StateActive {
+				continue
+			}
+			if profiles[h.ProfileID], err = s.hostProfile(ctx, tx, h); err != nil {
 				return err
 			}
-			grants, err := grantsFor(ctx, tx, c.UserID, r.Host)
-			if err != nil {
-				return err
-			}
-			out[i] = callerLogins(c, r, grants, s.clock.Now())
 		}
-		return nil
+		if made, err = allMadeLogins(ctx, tx, `made_at IS NOT NULL`+host, args...); err != nil {
+			return err
+		}
+		grants, err = userGrants(ctx, tx, `g.user_id = ? AND g.expires_at > ?`+host, append([]any{c.UserID, now.UTC()}, args...)...)
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	for i, h := range hs {
+		if h.State == StateActive {
+			out[i] = callerLogins(c, by.Admin, hostRead{h, profiles[h.ProfileID], made[h.ID]}, covering(grants[h.ID], h), now)
+		}
+	}
+	return out, nil
 }
 
-func callerLogins(c Caller, h hostRead, grants []Grant, now time.Time) CallerLogins {
+// callerLogins works them out for one host. asAdmin is whether the caller
+// acts as an admin, if they are one.
+func callerLogins(c Caller, asAdmin bool, h hostRead, grants []Grant, now time.Time) CallerLogins {
 	a := accessOf(c, h.Host, h.profile, h.made, grants, now)
 	var out CallerLogins
 	if a.Denied == "" {
@@ -75,6 +101,7 @@ func callerLogins(c Caller, h hostRead, grants []Grant, now time.Time) CallerLog
 	}
 	// What they have without a grant needs no asking.
 	standing := accessOf(c, h.Host, h.profile, h.made, nil, now)
+	c.Admin = c.Admin && asAdmin
 	ask := func(login string, sudo bool) bool {
 		return lapsed(c, h, Request{Login: login, Sudo: sudo}) == ""
 	}

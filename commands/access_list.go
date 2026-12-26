@@ -54,7 +54,7 @@ func (c *AccessListCommand) Run(args []string) int {
 			if r.CanDecide {
 				state += ", you can decide"
 			}
-			rows = append(rows, []string{r.Id, r.Username, accessLogin(r.Login, r.Sudo), printable(requestHosts(r)), requestDuration(r), state, printable(r.Reason)})
+			rows = append(rows, []string{r.Id, r.Username, accessLogin(r.Login, r.Sudo), printable(requestHosts(r)), requestDuration(r), state, reasonText(r.Reason)})
 		}
 		return c.OutputTable([]string{"ID", "User", "Login", "Hosts", "For", "State", "Reason"}, rows)
 	})
