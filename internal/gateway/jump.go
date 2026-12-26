@@ -187,7 +187,8 @@ func (ss *session) rejectPreHop(ctx context.Context, nc ssh.NewChannel, msg stri
 // startJump admits the nested connection of a ProxyJump to host and
 // serves it, or refuses the channel.
 func (s *Server) startJump(ctx context.Context, outer *session, nc ssh.NewChannel, host string) {
-	raw := &chanConn{local: outer.c.raw.LocalAddr(), remote: outer.c.raw.RemoteAddr()}
+	raw := &chanConn{local: outer.c.raw.LocalAddr(), remote: outer.c.raw.RemoteAddr(),
+		released: make(chan struct{})}
 	c, r := s.admitJump(outer.c, raw)
 	if r != nil {
 		s.audit(ctx, outer.c, &outer.user, auditRefuse, Target{}, r.Code, map[string]any{"requested": requested(host),
@@ -201,35 +202,21 @@ func (s *Server) startJump(ctx context.Context, outer *session, nc ssh.NewChanne
 		s.wg.Done()
 		return
 	}
-	// The channel is fully closed once the client answered its close, or
-	// the outer connection closed: its requests end then.
-	released := make(chan struct{})
 	go func() {
 		ssh.DiscardRequests(reqs)
-		close(released)
+		close(raw.released)
 	}()
 	// A connection the gateway closed meanwhile closes the channel.
 	raw.set(ch)
 	go func() {
+		defer s.wg.Done()
 		s.serveJump(ctx, outer, c, host)
-		s.releaseJump(outer, c, released)
+		// It counts until its channel is fully closed, so what a client
+		// that doesn't answer the close leaves behind stays within its
+		// user's MaxPerUser (release).
+		<-raw.released
+		s.forget(c)
 	}()
-}
-
-// releaseJump stops counting a nested connection that closed, once its
-// channel is fully closed, so what a client that doesn't answer the close
-// leaves behind stays within its user's MaxPerUser. A close the client
-// doesn't answer within RefusalTimeout closes the outer connection.
-func (s *Server) releaseJump(outer *session, c *conn, released <-chan struct{}) {
-	defer s.wg.Done()
-	defer s.forget(c)
-	t := s.clock.AfterFunc(s.lim.RefusalTimeout, func() {
-		s.log.Warn("gateway: a ProxyJump's client didn't close its channel; closing its connection",
-			slog.String("user", outer.user.Username), slog.String("client_ip", outer.c.ip))
-		s.closeSoon(outer.c)
-	})
-	defer t.Stop()
-	<-released
 }
 
 // admitJump counts a nested connection as its user's, and its goroutine
@@ -440,6 +427,10 @@ func jumpDetails(details map[string]any) map[string]any {
 // as it is set.
 type chanConn struct {
 	local, remote net.Addr
+	// released is closed once the channel is fully closed: the client
+	// answered its close, or the connection it is on closed. Its requests
+	// end then.
+	released chan struct{}
 
 	mu     sync.Mutex
 	ch     ssh.Channel
