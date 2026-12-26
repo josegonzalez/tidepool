@@ -119,7 +119,7 @@ else
 fi
 '''
 
-# The integration, Docker and end-to-end suites compile as `build` does,
+# The integration, Docker, end-to-end and browser suites compile as `build` does,
 # without cgo, so that they and the binaries they build share the compiled
 # packages.
 [tasks.integration]
@@ -145,6 +145,7 @@ run = "go test -count=1 -parallel 12 -tags e2e -timeout 15m ./test/e2e/..."
 [tasks."test:ui"]
 description = "Run the browser tests in test/ui against a freshly built server"
 dir = "test/ui"
+env = { CGO_ENABLED = "0" }
 run = [
   "npm ci --prefer-offline --no-audit --no-fund",
   "npx playwright install chromium --only-shell",
