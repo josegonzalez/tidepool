@@ -725,5 +725,8 @@ func TestFailedFilesDontKeepOldSecrets(t *testing.T) {
 		t.Errorf("the variables after a refresh that was ended = %q", env)
 	}
 	h.seeder.write = write
-	h.has(h.refresh(), "fetched 2 secrets: 1 environment variables, 1 files written")
+	h.refresh()
+	if h.read(".new") != secretValue || !strings.Contains(vars(), "LATE") {
+		t.Error("the next refresh didn't write the secrets")
+	}
 }
