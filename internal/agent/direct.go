@@ -96,6 +96,9 @@ type directSessions struct {
 	// homeNotice, when set, is the line written into each new direct
 	// session, "" for none, as a temporary home's warning (§7.9.6).
 	homeNotice func() string
+	// agentSocket makes a socket for the owner's SSH agent in their
+	// devcontainer (containerSockets.open).
+	agentSocket func(ctx context.Context, uid int, r directsession.AgentRequest) (directsession.AgentAccepted, *os.File, error)
 	// shellOutput, when set, keeps what a usermod that failed printed, and
 	// drops it for "".
 	shellOutput func(a gen.AgentAccount, printed string)
@@ -860,7 +863,7 @@ func (d *directSessions) run(ctx context.Context) {
 				return nil
 			}
 			return []directsession.Account{{Login: c.Login, UID: c.UID}}
-		}, Notice: d.homeNotice, Logger: d.log, Clock: d.clock})
+		}, Notice: d.homeNotice, AgentSocket: d.agentSocket, Logger: d.log, Clock: d.clock})
 	if err == nil {
 		err = srv.Listen()
 	}

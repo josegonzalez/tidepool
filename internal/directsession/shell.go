@@ -157,6 +157,7 @@ func Shell(ctx context.Context, o ShellOptions) int {
 		return w.fail(refused)
 	}
 	if p != nil {
+		defer w.endAgent(ctx)
 		return w.supervise(ctx, p)
 	}
 	err := run(sh, argv, env)

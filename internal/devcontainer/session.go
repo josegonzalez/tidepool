@@ -164,8 +164,12 @@ const (
 	// NoticeSkipped names the variables that couldn't follow a session
 	// into the container.
 	NoticeSkipped = "these variables hold a line break, aren't UTF-8 or are too long to pass into the devcontainer: %s"
-	// NoticeAgent says agent forwarding stops at the server.
-	NoticeAgent = "agent forwarding reaches the server but not the devcontainer; connect to <server>~host to use it there"
+	// NoticeAgent says agent forwarding stops at the server, NoticeAgentEnv
+	// that the devcontainer names another agent, and NoticeAgentFailed why
+	// a forwarded one didn't get there.
+	NoticeAgent       = "agent forwarding reaches the server but not the devcontainer; connect to <server>~host to use it there"
+	NoticeAgentEnv    = "the devcontainer's remoteEnv sets SSH_AUTH_SOCK, so your forwarded agent isn't used in it"
+	NoticeAgentFailed = "your forwarded agent doesn't reach the devcontainer in this session: %s"
 )
 
 // Options configures Enter.
@@ -459,7 +463,7 @@ func Passable(value string) bool {
 // CleanupArgs are docker's arguments, after its name, that end what the
 // plan's session left running in the container, as its remote user.
 func (p Plan) CleanupArgs() []string {
-	return append(DockerArgs(p.ConfigDir), "exec", "-u", p.User, "--", p.Container, "/bin/sh", "-c", cleanupScript, "sh", p.Token)
+	return p.scriptArgs(cleanupScript, p.Token)
 }
 
 // Cleanup ends what the plan's session left running in the container

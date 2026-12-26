@@ -28,7 +28,11 @@ const SocketPath = "/run/tidepool-agent/sessions.sock"
 // Resume in place of Hello to a restarted agent, which answers Accept
 // with how much it holds.
 const (
-	FrameHello  byte = 'H'
+	FrameHello byte = 'H'
+	// FrameAgent, in place of a Hello, asks for a socket in the owner's
+	// devcontainer for the session's SSH agent (AgentRequest). An Accept
+	// answers it with an AgentAccepted, and the socket's listener.
+	FrameAgent  byte = 'G'
 	FrameResume byte = 'U'
 	FrameInput  byte = 'i'
 	FrameOutput byte = 'o'
@@ -110,6 +114,25 @@ type Accepted struct {
 type Resume struct {
 	ID    string `json:"id"`
 	Token string `json:"token"`
+}
+
+// AgentRequest asks for an agent socket in the container with the id, for
+// the user with the uid and gid there.
+type AgentRequest struct {
+	Container string `json:"container"`
+	UID       int    `json:"uid"`
+	GID       int    `json:"gid"`
+}
+
+// AgentAccepted is the socket the agent made: its path in the container,
+// and a process of the container with the container's control groups, by
+// which its processes are told from others (devcontainer.InCgroups). Off
+// says that agents don't reach devcontainers here, and there is no socket.
+type AgentAccepted struct {
+	Off     bool     `json:"off,omitempty"`
+	Path    string   `json:"path,omitempty"`
+	PID     int      `json:"pid,omitempty"`
+	Cgroups []string `json:"cgroups,omitempty"`
 }
 
 // Ack says the agent saved the session's first Frames frames: every frame

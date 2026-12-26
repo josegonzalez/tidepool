@@ -46,6 +46,10 @@ const (
 	// such as VS Code's Remote-SSH or Ansible.
 	helloBurst = 64
 	helloEvery = 100 * time.Millisecond
+	// socketBurst agent sockets may be made at once for an account, and
+	// then one each socketEvery.
+	socketBurst = 32
+	socketEvery = 500 * time.Millisecond
 	// endIncomplete ends a session that can't be recorded any more, or whose
 	// agent stopped and that can't be resumed: its recording is incomplete
 	// (recording.EndRecordingFailed).
@@ -100,8 +104,13 @@ type ServerOptions struct {
 	// session that starts a shell or a command, "" for none, as a
 	// temporary home's warning (§7.9.6). It isn't recorded.
 	Notice func() string
-	Logger *slog.Logger
-	Clock  clock.Clock
+	// AgentSocket makes a socket for a forwarded SSH agent in the
+	// devcontainer of the account with the uid, and returns its listener,
+	// which the caller closes. What its error says reaches the user. None
+	// is made when it is nil.
+	AgentSocket func(ctx context.Context, uid int, r AgentRequest) (AgentAccepted, *os.File, error)
+	Logger      *slog.Logger
+	Clock       clock.Clock
 	// peer reads the user at the other end of a connection; peerUID
 	// but in tests.
 	peer func(*net.UnixConn) (int, error)
@@ -124,6 +133,8 @@ type Server struct {
 	wg    sync.WaitGroup
 	// starts is each account's bucket of sessions it may start.
 	starts map[int]*bucket
+	// sockets is each account's bucket of agent sockets it may have made.
+	sockets map[int]*bucket
 }
 
 // bucket is a token bucket of sessions an account may start.
@@ -136,16 +147,20 @@ type bucket struct {
 
 // allow takes a session from uid's bucket, and reports whether there was
 // one.
-func (s *Server) allow(uid int) bool {
+func (s *Server) allow(uid int) bool { return s.take(s.starts, uid, helloBurst, helloEvery) }
+
+// take takes one from uid's bucket in buckets, which holds burst and gets
+// one more each every, and reports whether there was one.
+func (s *Server) take(buckets map[int]*bucket, uid int, burst float64, every time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.o.Clock.Now()
-	b := s.starts[uid]
+	b := buckets[uid]
 	if b == nil {
-		b = &bucket{tokens: helloBurst, at: now, long: make(chan struct{}, longHellos)}
-		s.starts[uid] = b
+		b = &bucket{tokens: burst, at: now, long: make(chan struct{}, longHellos)}
+		buckets[uid] = b
 	}
-	b.tokens = min(helloBurst, b.tokens+float64(now.Sub(b.at))/float64(helloEvery))
+	b.tokens = min(burst, b.tokens+float64(now.Sub(b.at))/float64(every))
 	b.at = now
 	if b.tokens < 1 {
 		return false
@@ -171,7 +186,8 @@ func NewServer(o ServerOptions) (*Server, error) {
 	if o.Clock == nil {
 		o.Clock = clock.New()
 	}
-	s := &Server{endWait: endTimeout, o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{}}
+	s := &Server{endWait: endTimeout, o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{},
+		sockets: map[int]*bucket{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -542,6 +558,10 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 			s.resume(ctx, c, acct, b)
 			return
 		}
+	}
+	if err == nil && typ == FrameAgent {
+		s.agentSocket(ctx, c, acct, n)
+		return
 	}
 	if err != nil || typ != FrameHello {
 		s.refuse(c, msgBadStart)
