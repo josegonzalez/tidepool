@@ -39,6 +39,13 @@ type Op struct {
 	HomeBytes int64 `json:"home_bytes,omitempty"`
 }
 
+// Finishes reports whether op stores the manifest or deletes a blob, as a
+// push does last. One that arrives late can undo part of the next push,
+// where a blob's PUT can't.
+func (op Op) Finishes() bool {
+	return op.Op == objstore.OpDelete || op.Op == objstore.OpPut && op.Key == ManifestKey
+}
+
 // Signed is a presigned request, and the headers it must carry.
 type Signed struct {
 	Method  string            `json:"method"`
@@ -99,6 +106,8 @@ type Job struct {
 	// OnProgress, on the agent's side, is called each time the worker
 	// gets on.
 	OnProgress func() `json:"-"`
+	// Now is the clock of the agent, time.Now when nil.
+	Now func() time.Time `json:"-"`
 }
 
 // Result is what a restore or push did.

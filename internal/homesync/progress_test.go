@@ -3,6 +3,7 @@ package homesync_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"path"
@@ -146,5 +147,44 @@ func TestManifestIsProgress(t *testing.T) {
 		if last[method]-first[method] < 5 {
 			t.Errorf("%s of the manifest: %d calls before, %d after", method, first[method], last[method])
 		}
+	}
+}
+
+// drive runs the agent's side of a push against a worker that says lines.
+func drive(job homesync.Job, lines string) error {
+	job.Op = homesync.OpPush
+	_, err := homesync.Drive(context.Background(), job, io.Discard, strings.NewReader(lines), nil)
+	return err
+}
+
+// TestTooMuchProgressEndsAPush: a worker that floods the agent with
+// progress ends its push, and one that says it as often as it may doesn't,
+// also when much of it comes at once.
+func TestTooMuchProgressEndsAPush(t *testing.T) {
+	t.Parallel()
+	const line, result = `{"progress":true}` + "\n", `{"result":{"files":1}}` + "\n"
+	at := time.Now()
+	stands := func() time.Time { return at }
+	if err := drive(homesync.Job{Now: stands}, strings.Repeat(line, 101)+result); err == nil || !strings.Contains(err.Error(), "too often") {
+		t.Errorf("a flood: %v", err)
+	}
+	if err := drive(homesync.Job{Now: stands}, strings.Repeat(line, 100)+result); err != nil {
+		t.Errorf("many at once: %v", err)
+	}
+	goes := func() time.Time { at = at.Add(10 * time.Second); return at }
+	if err := drive(homesync.Job{Now: goes}, strings.Repeat(line, 1000)+result); err != nil {
+		t.Errorf("a long push: %v", err)
+	}
+}
+
+// TestWorkerErrorIsCut: a worker can't fill the agent's log with its error.
+func TestWorkerErrorIsCut(t *testing.T) {
+	t.Parallel()
+	b, _ := json.Marshal(map[string]string{"error": strings.Repeat("\u00e9", 1<<20)})
+	if err := drive(homesync.Job{}, string(b)+"\n"); err == nil || len(err.Error()) != 2048 {
+		t.Errorf("an error of %d bytes", len(err.Error()))
+	}
+	if err := drive(homesync.Job{}, `{"error":"no room"}`+"\n"); err == nil || err.Error() != "no room" {
+		t.Errorf("a short error: %v", err)
 	}
 }

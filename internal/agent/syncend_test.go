@@ -223,3 +223,108 @@ func TestLongPushGoesOn(t *testing.T) {
 		t.Errorf("the final push = %v", err)
 	}
 }
+
+// finishingRunner is a worker that asks for a URL for op, says so, and
+// then ends when the test lets it, or when it is killed. refused gets the
+// answer when it asks for another URL.
+type finishingRunner struct {
+	op      homesync.Op
+	asked   chan struct{}
+	finish  chan struct{}
+	refused chan error
+}
+
+func (r finishingRunner) Run(ctx context.Context, job homesync.Job, _, _ int, b homesync.Broker) (homesync.Result, error) {
+	if job.Final {
+		return homesync.Result{}, nil
+	}
+	if _, err := b.Presign(ctx, []homesync.Op{r.op}); err != nil {
+		return homesync.Result{}, err
+	}
+	close(r.asked)
+	select {
+	case <-r.finish:
+	case <-ctx.Done():
+		return homesync.Result{}, ctx.Err()
+	}
+	_, err := b.Presign(ctx, []homesync.Op{{Op: objstore.OpDelete, Key: "blobs/x"}})
+	r.refused <- err
+	return homesync.Result{}, nil
+}
+
+// TestFinishingWorkerGetsAMoment: a worker that is storing its manifest or
+// deleting files when a final push ends its push may finish that, gets no
+// further URL, and is killed after finishWait; any other is killed at once.
+func TestFinishingWorkerGetsAMoment(t *testing.T) {
+	t.Parallel()
+	manifest := homesync.Op{Op: objstore.OpPut, Key: homesync.ManifestKey}
+	for name, tc := range map[string]struct {
+		op homesync.Op
+		// finishes is whether it ends by itself, and killed whether
+		// it is killed.
+		finishes, killed bool
+	}{
+		"manifest":      {manifest, true, false},
+		"delete":        {homesync.Op{Op: objstore.OpDelete, Key: "blobs/x"}, true, false},
+		"manifest hung": {manifest, false, true},
+		"file":          {homesync.Op{Op: objstore.OpPut, Key: "blobs/x"}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clock.NewFake(time.Now())
+			r := finishingRunner{op: tc.op, asked: make(chan struct{}), finish: make(chan struct{}), refused: make(chan error, 1)}
+			s, _ := newSyncer(r, clk)
+			c := writerLease()
+			c.presign = func(gen.AgentSyncPresignRequest) (gen.AgentSyncPresign, error) {
+				return gen.AgentSyncPresign{}, nil
+			}
+			s.configure(t.Context(), testSyncPlan("/home/ada"), func(ctx context.Context, method, path string, body, out any) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return c.req(ctx, method, path, body, out)
+			}, "vm-1")
+			s.stop()
+			interval := make(chan error, 1)
+			go func() {
+				_, err := s.pushIfHolder(t.Context(), false)
+				interval <- err
+			}()
+			within(t, "the worker's question", r.asked)
+			final := make(chan error, 1)
+			go func() {
+				_, err := s.pushIfHolder(t.Context(), true)
+				final <- err
+			}()
+			if tc.finishes {
+				eventually(t, "the final push", func() bool {
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					return s.finals > 0
+				})
+				close(r.finish)
+				if err := within(t, "the URL after the end", r.refused); err == nil {
+					t.Error("the worker got another URL")
+				}
+			}
+			var err error
+			eventually(t, "the interval's push", func() bool {
+				if tc.killed && tc.op.Finishes() {
+					clk.Advance(finishWait)
+				}
+				select {
+				case err = <-interval:
+					return true
+				default:
+					return false
+				}
+			})
+			if tc.killed != errors.Is(err, errFinalPush) || !tc.killed && err != nil {
+				t.Errorf("the interval's push = %v", err)
+			}
+			if err := within(t, "the final push", final); err != nil {
+				t.Errorf("the final push = %v", err)
+			}
+		})
+	}
+}

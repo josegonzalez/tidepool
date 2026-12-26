@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -197,6 +199,11 @@ const maxPushHold = 10 * time.Minute
 // owner stopped the worker or a connection hangs, before it is ended. It
 // has no other limit: the first push of a large home may take hours.
 const pushStall = 10 * time.Minute
+
+// finishWait is how long a worker that is storing its manifest or deleting
+// files may go on once its push is ended. A request it was killed in could
+// reach object storage after the next push, and undo part of it.
+const finishWait = 5 * time.Second
 
 var (
 	// errFinalPush ended an interval's push for a final one.
@@ -450,19 +457,43 @@ func (s *syncer) run(ctx context.Context, op string, final bool, vmID string, pl
 	return res, err
 }
 
-// work runs the worker, with push held, and returns ctx's error when it
-// hasn't ended soon after ctx did, as a killed one that another process
-// of the owner's traces, which the agent can't collect: nothing waits for
-// it past its limit but the next worker, for a while (unlockPush).
+// work runs the worker, with push held, and kills it once ctx ends, or
+// finishWait later when it is storing its manifest or deleting files, but
+// for a final push, whose ctx is its limit. It gets no URL after ctx ended.
+// work returns ctx's error when the worker hasn't ended soon after it was
+// killed, as one that another process of the owner's traces, which the
+// agent can't collect: nothing waits for it past its limit but the next
+// worker, for a while (unlockPush).
 func (s *syncer) work(ctx context.Context, job homesync.Job, uid, gid int, broker homesync.Broker) (homesync.Result, error) {
 	var res homesync.Result
 	var err error
+	var finishing atomic.Bool
+	asked := homesync.BrokerFunc(func(_ context.Context, ops []homesync.Op) ([]homesync.Signed, error) {
+		finishing.Store(slices.ContainsFunc(ops, homesync.Op.Finishes))
+		return broker.Presign(ctx, ops)
+	})
+	wctx := ctx
+	if !job.Final {
+		wctx = context.WithoutCancel(ctx)
+	}
+	wctx, kill := context.WithCancel(wctx)
+	defer kill()
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		res, err = s.runner.Run(ctx, job, uid, gid, broker)
+		res, err = s.runner.Run(wctx, job, uid, gid, asked)
 	}()
-	if waitDone(ctx, ended); !endsWithin(ended, killedWait) {
+	waitDone(ctx, ended)
+	if finishing.Load() && !job.Final {
+		late := s.clock.NewTimer(finishWait)
+		defer late.Stop()
+		select {
+		case <-ended:
+		case <-late.C():
+		}
+	}
+	kill()
+	if !endsWithin(ended, killedWait) {
 		s.left = ended
 		return homesync.Result{}, fmt.Errorf("the sync worker doesn't end: %w", ctx.Err())
 	}
