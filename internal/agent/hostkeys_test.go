@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -98,6 +99,8 @@ func TestSSHDKeyFiles(t *testing.T) {
 		"a public key":        {settings: "hostkey /srv/ssh/public\n", want: []string{ecdsaPub}},
 		"none readable":       {settings: "HostKey /srv/ssh/gone\nHostKey /srv/ssh/broken\n"},
 		"sshd can't say":      {broken: true, fails: true},
+		"the agent's own":     {settings: "hostkey /srv/ssh/key\nhostkey " + filepath.Join(s.stateDir, checkKeyName) + "\n", want: []string{otherEd}},
+		"only the agent's":    {settings: "hostkey " + filepath.Join(s.stateDir, checkKeyName) + "\n", fails: true},
 		"sshd names no files": {settings: "port 22\n", fails: true},
 	} {
 		settings, broken = c.settings, c.broken

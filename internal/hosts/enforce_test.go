@@ -319,7 +319,7 @@ func TestConfirmAcceptsKeys(t *testing.T) {
 			t.Errorf("naming %s = %v", name, err)
 		}
 	}
-	if en := e.enforcement("h1"); en.Problem != ProblemUnconfirmed {
+	if en := e.enforcement("h1"); en.Problem != ProblemUnconfirmed || en.KeysAccepted {
 		t.Errorf("after refusals = %+v", en)
 	}
 	if h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", seen("h1")); err != nil || h.ConfirmedAt.IsZero() {
@@ -333,10 +333,10 @@ func TestConfirmAcceptsKeys(t *testing.T) {
 		t.Errorf("again with keys accepted already = %v", err)
 	}
 	report("h2", one)
-	if en := e.enforcement("h1"); len(en.HostKeys) != 2 {
+	if en := e.enforcement("h1"); len(en.HostKeys) != 2 || !en.KeysAccepted {
 		t.Errorf("after another host's report, pinned %q", en.HostKeys)
 	}
-	if en := e.enforcement("h2"); len(en.HostKeys) != 0 {
+	if en := e.enforcement("h2"); len(en.HostKeys) != 0 || en.KeysAccepted {
 		t.Errorf("the copy has pinned %q", en.HostKeys)
 	}
 	// The copy's takes the code for the other host.
@@ -349,17 +349,68 @@ func TestConfirmAcceptsKeys(t *testing.T) {
 	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h2", c); err != nil {
 		t.Errorf("with it = %v", err)
 	}
-	// A key reported since is accepted by confirming again.
+	// A key reported since is accepted by confirming again, which answers
+	// with the host as it is then.
 	third := hostKeyLine(t)
 	report("h1", one, two, third)
 	if ds, err := e.svc.keys.Decisions(ctx, "h1"); err != nil || len(ds) != 1 {
 		t.Fatalf("after a new key: %+v, %v", ds, err)
 	}
-	if _, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", seen("h1")); err != nil {
-		t.Error(err)
+	if en := e.enforcement("h1"); en.KeysAccepted {
+		t.Errorf("with a key nobody accepted = %+v", en)
 	}
-	if ds, err := e.svc.keys.Decisions(ctx, "h1"); err != nil || len(ds) != 0 {
-		t.Errorf("after confirming again: %+v, %v", ds, err)
+	// The host's first key waits now that the pinned ones are gone.
+	report("h1", third)
+	if _, err := e.st.DB().Exec(`DELETE FROM host_keys WHERE target_id = 'h1'`); err != nil {
+		t.Fatal(err)
+	}
+	e.agentHost("h3", "web3", web.ID, nil)
+	report("h3", third)
+	report("h1", third)
+	if h, err := e.svc.ConfirmEnforcement(ctx, admin, "h1", seen("h1")); err != nil || h.KeyState != hostkeys.StatePinned {
+		t.Errorf("confirming again = %+v, %v", h, err)
+	}
+	if en := e.enforcement("h1"); !en.KeysAccepted {
+		t.Errorf("after confirming again = %+v", en)
+	}
+}
+
+// TestDeregisteredCopy: a user who reports the key of an admin's host and
+// has their own deregistered, by themselves or by an admin, doesn't put the
+// other on hold.
+func TestDeregisteredCopy(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]Caller{"by the user": {UserID: "u1"}, "by an admin": admin} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			web := e.profile("web", `{"enforcement": "direct_allowed"}`)
+			e.agentHost("victim", "victim", web.ID, nil)
+			e.agentHost("mine", "mine", web.ID, nil)
+			if _, err := e.st.DB().Exec(`UPDATE hosts SET enrolled_by_admin = id = 'victim', enrolled_by = 'u1', agent_enrolled_by = 'u1'`); err != nil {
+				t.Fatal(err)
+			}
+			if !c.Admin {
+				c.Perms = permissions.Permissions{EnrollHosts: []permissions.EnrollHosts{{Profiles: []string{web.ID}}}}
+			}
+			key := hostKeyLine(t)
+			report := func(id string) {
+				t.Helper()
+				e.clock.Advance(hostkeys.ReportInterval)
+				if err := e.svc.keys.Report(t.Context(), pki.Identity{Kind: pki.KindHost, ID: id}, []string{key}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report("victim")
+			report("mine")
+			if _, err := e.svc.Deregister(t.Context(), c, "mine", false); err != nil {
+				t.Fatal(err)
+			}
+			report("victim")
+			if en := e.enforcement("victim"); len(en.HostKeys) != 1 {
+				t.Errorf("the host has pinned %q", en.HostKeys)
+			}
+		})
 	}
 }
 

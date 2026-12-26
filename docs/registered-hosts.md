@@ -113,11 +113,11 @@ Tidepool can't compare a key it doesn't know. Another host can report the key of
 - an agentless host that has no key pinned and was never connected to, or whose key of that type you didn't paste. Paste all of an agentless host's keys when you register it.
 - a host with an agent that hasn't reported its keys yet, as right after it enrolled.
 
-After you upgrade to a version with host key checks, no host has reported its keys. Wait for the reports and accept them before you grant logins on the hosts.
+After you upgrade to a version with host key checks, no host has reported its keys. Wait for the reports and accept them before you grant logins on the hosts. A host you confirmed for `gateway_only` before the upgrade is closed as soon as its agent has reported its keys, which nobody has seen: run `tidepool hosts confirm-gateway-only` for it again to check and accept them. `tidepool hosts show` says for which confirmed hosts no admin has done that.
 
 ### Deregistered hosts
 
-Deregistering a host doesn't change its sshd, which goes on trusting Tidepool's SSH CA. Remove the CA from it: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or the `TrustedUserCAKeys` line in `sshd_config`, and reload sshd. Until then another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again, its keys wait until an admin accepts them.
+Deregistering a host doesn't change its sshd, which goes on trusting Tidepool's SSH CA. Remove the CA from it: stop the agent, delete `/etc/ssh/sshd_config.d/10-tidepool.conf` or the `TrustedUserCAKeys` line in `sshd_config`, and reload sshd. Until then another host that shows its key could reach it, so Tidepool goes on comparing keys with those of deregistered hosts. When the same machine is enrolled again as a new host, its keys wait until an admin accepts them, unless an admin enrolls it and another user had before. Keys that are pinned already stay pinned when another host with them is deregistered.
 
 ## Your own account on a host
 

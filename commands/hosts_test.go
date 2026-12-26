@@ -118,7 +118,7 @@ func testHostsCLI(t *testing.T, veraFile string) {
 	}
 	fail(t, "hosts", "confirm-gateway-only", "nas", "--yes")
 	fail(t, "hosts", "confirm-gateway-only", "nothing", "--yes")
-	if r := runCLI(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only"); r.code != 0 || !strings.Contains(r.stderr, closedWarning) {
+	if r := runCLI(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only"); r.code != 0 || !strings.Contains(r.stderr, closedWarning) || !strings.Contains(r.stderr, "No admin has accepted") {
 		t.Errorf("hosts enroll-token --confirm-gateway-only = %+v", r)
 	}
 	fail(t, "hosts", "enroll-token", "--profile", "web-servers", "--confirm-gateway-only", "--token-file", veraFile)

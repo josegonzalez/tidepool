@@ -4628,6 +4628,9 @@ type HostEnforcement struct {
 	// Error What the agent said, for `failed`. Admins only.
 	Error *string `json:"error,omitempty"`
 
+	// HostKeysAccepted Whether an admin accepted all the host's pinned SSH host keys (PRD §7.11.7). While false, another host that reports one of them can put this host on hold, and nobody gets in to a closed one then. False when none is pinned.
+	HostKeysAccepted bool `json:"host_keys_accepted"`
+
 	// InForce Whether the gateway is the only way in to the host's sshd on port 22, as its agent last said. Connections made before stay open.
 	InForce bool `json:"in_force"`
 

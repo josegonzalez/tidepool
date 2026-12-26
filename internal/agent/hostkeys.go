@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -162,7 +163,8 @@ func (r *hostKeyReporter) use(files []string) {
 
 // sshdKeyFiles asks sshd which host keys it uses and returns their files.
 // A registered host's sshd is its operator's, whose keys can be anywhere,
-// and one left in /etc/ssh, as by an image, needn't be used.
+// and one left in /etc/ssh, as by an image, needn't be used. The key that
+// runSSHD may give sshd for the question isn't one of them.
 func (s steps) sshdKeyFiles(ctx context.Context) ([]string, error) {
 	sshd, err := s.sys.LookPath("sshd")
 	if err != nil {
@@ -174,7 +176,7 @@ func (s steps) sshdKeyFiles(ctx context.Context) ([]string, error) {
 	}
 	var out []string
 	for line := range strings.Lines(conf) {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "HostKey") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "HostKey") && v != filepath.Join(s.stateDir, checkKeyName) {
 			out = append(out, v)
 		}
 	}

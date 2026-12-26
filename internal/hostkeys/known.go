@@ -205,16 +205,18 @@ func knownKeys(ctx context.Context, q querier, fps []string) (map[string][]Known
 // Between any other two hosts neither has it: the first to report a key
 // needn't be the one that owns it, and whoever is root on a host needn't
 // be the admin who enrolled it. A deregistered host may be the machine the
-// key belongs to, still trusting the SSH CA, so an admin decides whoever
-// enrolled either. A server never loses its keys: a certificate for one is
+// key belongs to, still trusting the SSH CA, so it ranks as a live one,
+// but has nothing left to lose. A server never loses its keys: a certificate for one is
 // of no use anywhere else (vms.Principal).
 func judge(m machine, others []Known) (hold bool, rivals []Known) {
 	for _, k := range others {
 		switch {
 		case k.Kind != pki.KindHost:
 			hold = hold || !m.byAdmin
-		case k.decided || k.Deregistered:
+		case k.decided:
 			hold = true
+		case k.Deregistered:
+			hold = hold || !m.byAdmin || k.ByAdmin
 		case m.byAdmin == k.ByAdmin:
 			hold = true
 			rivals = append(rivals, k)
@@ -225,6 +227,16 @@ func judge(m machine, others []Known) (hold bool, rivals []Known) {
 		}
 	}
 	return hold, rivals
+}
+
+// speaking are the entries of ks that count when a host reports the keys,
+// of which it has those of pinned pinned already. A deregistered host counts
+// only for a key that isn't: were it otherwise, whoever reports another
+// host's key and then has their own deregistered would take that host's pin.
+// While its host was live it was judged already.
+func speaking(ks []Known, pinned []Key) []Known {
+	fps := fingerprints(pinned)
+	return slices.DeleteFunc(ks, func(k Known) bool { return k.Deregistered && slices.Contains(fps, k.Fingerprint) })
 }
 
 // contest holds back the keys that agents reported for the rivals which

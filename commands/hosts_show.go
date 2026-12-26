@@ -54,6 +54,9 @@ func hostText(h gen.Host) string {
 			if by := h.Enforcement.ConfirmedByName; by != nil {
 				out += " by " + *by
 			}
+			if h.Mode == gen.HostModeAgent && !h.Enforcement.HostKeysAccepted {
+				out += "; no admin has accepted its SSH host keys, so another host can put it on hold, and nobody could log in while it is closed (tidepool hosts confirm-gateway-only " + h.Name + ")"
+			}
 		}
 	}
 	return printable(out)

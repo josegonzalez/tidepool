@@ -279,8 +279,11 @@ func TestNeedsAttentionRegisteredHosts(t *testing.T) {
 	expectPage(t, post("nope/deregister", url.Values{}), http.StatusNotFound, "That item is no longer on the list")
 	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention?done=gone", nil, "X-Test-User", "ada"), http.StatusOK, "The host is deregistered,")
 
-	// Its key still waits when another host reports it. An admin who
-	// dismissed one before is told why others wait.
+	// The key of one that an admin had enrolled still waits when another host
+	// reports it. An admin who dismissed one before is told why others wait.
+	if _, err := s.Store.DB().Exec(`UPDATE hosts SET enrolled_by_admin = 1 WHERE id = 'u'`); err != nil {
+		t.Fatal(err)
+	}
 	v := host("v", "agent")
 	if err := s.keys.Report(s.Ctx, v, []string{was}); err != nil {
 		t.Fatal(err)

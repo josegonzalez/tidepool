@@ -61,6 +61,9 @@ type Enforcement struct {
 	ConfirmedBy string
 	// HostKeys are the host's pinned keys, in authorized_keys form.
 	HostKeys []string
+	// KeysAccepted says that an admin accepted them all, so no other
+	// host's report can put them on hold.
+	KeysAccepted bool
 }
 
 // ready reports whether nothing keeps the gateway from being the only way
@@ -83,11 +86,12 @@ func (s *Service) Enforcements(ctx context.Context, hs []Host) ([]Enforcement, e
 				}
 				profiles[h.ProfileID] = p
 			}
-			keys, err := pinnedKeys(ctx, tx, h.ID)
+			keys, accepted, err := pinnedKeys(ctx, tx, h.ID)
 			if err != nil {
 				return err
 			}
 			out[i] = enforcementOf(h, p, keys, s.clock.Now())
+			out[i].KeysAccepted = accepted
 		}
 		return nil
 	})
@@ -97,23 +101,25 @@ func (s *Service) Enforcements(ctx context.Context, hs []Host) ([]Enforcement, e
 	return out, nil
 }
 
-// pinnedKeys are the host's pinned SSH host keys (§7.11.7), in order.
-func pinnedKeys(ctx context.Context, q querier, id string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT public_key FROM host_keys WHERE target_kind = ? AND target_id = ? AND state = 'pinned'
-		ORDER BY public_key`, pki.KindHost, id)
+// pinnedKeys are the host's pinned SSH host keys (§7.11.7), in order, and
+// whether there are some and an admin accepted them all.
+func pinnedKeys(ctx context.Context, q querier, id string) (out []string, accepted bool, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT public_key, coalesce(decided_by, '') <> ? FROM host_keys WHERE target_kind = ? AND target_id = ?
+		AND state = 'pinned' ORDER BY public_key`, hostkeys.SourceAgent, pki.KindHost, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []string{}
+	out, accepted = []string{}, true
 	for rows.Next() {
 		var k string
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
+		var decided bool
+		if err := rows.Scan(&k, &decided); err != nil {
+			return nil, false, err
 		}
-		out = append(out, k)
+		out, accepted = append(out, k), accepted && decided
 	}
-	return out, rows.Err()
+	return out, accepted && len(out) > 0, rows.Err()
 }
 
 func enforcementOf(h Host, p Profile, keys []string, now time.Time) Enforcement {
@@ -258,7 +264,7 @@ func (s *Service) closedTx(ctx context.Context, tx *sql.Tx, h Host) (bool, error
 	if err != nil {
 		return false, err
 	}
-	keys, err := pinnedKeys(ctx, tx, h.ID)
+	keys, _, err := pinnedKeys(ctx, tx, h.ID)
 	if err != nil {
 		return false, err
 	}
@@ -293,10 +299,11 @@ func (s *Service) ConfirmEnforcement(ctx context.Context, c Caller, id string, k
 			return err
 		}
 		if !h.ConfirmedAt.IsZero() {
-			if accepted {
-				return nil
+			if !accepted {
+				return errUnchanged
 			}
-			return errUnchanged
+			h, err = getHost(ctx, tx, h.ID)
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET enforce_confirmed_at = ?, enforce_confirmed_by = ? WHERE id = ?`,
 			s.clock.Now().UTC(), c.UserID, h.ID); err != nil {

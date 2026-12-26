@@ -107,7 +107,7 @@ func HostJSON(h hosts.Host, e *hosts.Enforcement, admin bool) gen.Host {
 	}
 	if e != nil {
 		out.Enforcement = &gen.HostEnforcement{InForce: e.InForce, Closed: e.Closed, Stale: e.Stale, ChangedAt: optTime(e.ChangedAt),
-			ReportedAt: optTime(e.ReportedAt), ConfirmedAt: optTime(e.ConfirmedAt), ConfirmedByName: optional(e.ConfirmedBy)}
+			ReportedAt: optTime(e.ReportedAt), HostKeysAccepted: e.KeysAccepted, ConfirmedAt: optTime(e.ConfirmedAt), ConfirmedByName: optional(e.ConfirmedBy)}
 		if e.Policy != "" {
 			p := gen.HostEnforcementPolicy(e.Policy)
 			out.Enforcement.Policy = &p

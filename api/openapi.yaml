@@ -14941,7 +14941,7 @@ components:
     HostEnforcement:
       type: object
       description: How users log in to the host (PRD §7.35.4), given for live hosts.
-      required: [in_force, closed, stale]
+      required: [in_force, closed, stale, host_keys_accepted]
       additionalProperties: false
       properties:
         policy:
@@ -14982,6 +14982,9 @@ components:
         stale:
           type: boolean
           description: Whether the agent wasn't seen for 90 seconds, so the host may be otherwise by now.
+        host_keys_accepted:
+          type: boolean
+          description: Whether an admin accepted all the host's pinned SSH host keys (PRD §7.11.7). While false, another host that reports one of them can put this host on hold, and nobody gets in to a closed one then. False when none is pinned.
         confirmed_at:
           type: string
           format: date-time

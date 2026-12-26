@@ -134,14 +134,93 @@ func TestPastedSharedKey(t *testing.T) {
 	}
 }
 
+// TestDeregisteredHostPins: a host keeps its pinned key when another that
+// reported it is deregistered, whoever does that, and also when the other
+// was an admin's or reported it while it was live only.
+func TestDeregisteredHostPins(t *testing.T) {
+	t.Parallel()
+	for name, accepted := range map[string]bool{"on its agent's word": false, "accepted": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			k := edKey(t)
+			v, h := e.host("v", true, false), e.host("h", false, false)
+			e.report(v, k)
+			if accepted {
+				if _, err := e.accept(v, k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.report(h, k)
+			e.is(h, pendingKey(k))
+			e.exec(`UPDATE hosts SET deregistered_at = ? WHERE id = 'h'`, start)
+			n := len(e.audited())
+			for range 2 {
+				e.clock.Advance(ReportInterval)
+				e.report(v, k)
+				e.is(v, pinnedKey(k))
+			}
+			if held, err := e.svc.Held(e.ctx, v, Fingerprint(k)); err != nil || held {
+				t.Errorf("Held = %v, %v", held, err)
+			}
+			if got := e.audited(); len(got) != n {
+				t.Errorf("audited %q", got[n:])
+			}
+			// Nor does its count against an admin's host change by who
+			// enrolled it, once the key is pinned.
+			e.exec(`UPDATE hosts SET enrolled_by_admin = 1 WHERE id = 'h'`)
+			e.clock.Advance(ReportInterval)
+			e.report(v, k)
+			e.is(v, pinnedKey(k))
+			// Another key with it changes nothing for the pinned one.
+			more := ecKey(t)
+			e.clock.Advance(ReportInterval)
+			e.report(v, k, more)
+			e.is(v, pinnedKey(k), pinnedKey(more))
+		})
+	}
+}
+
+// TestDeregisteredHostRank: a key first pinned is held for a deregistered
+// host as for a live one.
+func TestDeregisteredHostRank(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		old, again, accepted, pinned bool
+	}{
+		{old: false, again: false},
+		{old: true, again: false},
+		{old: true, again: true},
+		{old: false, again: true, pinned: true},
+		{old: false, again: true, accepted: true},
+	} {
+		e := newEnv(t)
+		k := edKey(t)
+		old := e.host("old", c.old, false)
+		e.report(old, k)
+		if c.accepted {
+			if _, err := e.accept(old, k); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.exec(`UPDATE hosts SET deregistered_at = ? WHERE id = 'old'`, start)
+		again := e.host("again", c.again, false)
+		e.report(again, k)
+		want := pendingKey(k)
+		if c.pinned {
+			want = pinnedKey(k)
+		}
+		e.is(again, want)
+	}
+}
+
 // TestDeregisteredHostsKeys: a deregistered host's sshd may trust the CA
-// still, so its key waits for an admin, whoever enrolled the host that
-// reports it, also when it is the same machine.
+// still, so its key waits for an admin, also when it is the same machine.
 func TestDeregisteredHostsKeys(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	k := edKey(t)
-	old := e.host("old", false, false)
+	old := e.host("old", true, false)
 	e.report(old, k)
 	e.exec(`UPDATE hosts SET deregistered_at = ? WHERE id = 'old'`, start)
 	again := e.host("again", true, false)

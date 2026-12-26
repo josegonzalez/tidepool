@@ -447,7 +447,7 @@ func settled(ctx context.Context, q querier, id pki.Identity, pinned []Key) (boo
 		return false, err
 	}
 	others, err := known(ctx, q, id.Kind, id.ID, agentPins(pinned))
-	hold, rivals := judge(m, others)
+	hold, rivals := judge(m, speaking(others, pinned))
 	return !hold && !slices.ContainsFunc(rivals, Known.agentPinned), err
 }
 
@@ -483,6 +483,7 @@ func (s *Service) reportTx(ctx context.Context, tx *sql.Tx, id pki.Identity, byF
 		if others, err = known(ctx, tx, id.Kind, id.ID, asked); err != nil {
 			return err
 		}
+		others = speaking(others, pinned)
 		hold, rivals = judge(m, others)
 	}
 	mine, err := agentKeys(ctx, tx, id)
