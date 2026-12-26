@@ -98,8 +98,8 @@ func (ss *session) jumps(ctx context.Context, in <-chan ssh.NewChannel) <-chan s
 	go func() {
 		defer close(out)
 		for nc := range in {
-			if ss.c.cut.Load() {
-				_ = nc.Reject(ssh.Prohibited, cutRefused)
+			if why := ss.c.refusesNew(); why != "" {
+				_ = nc.Reject(ssh.Prohibited, why)
 				continue
 			}
 			if host, ok := jumpHost(nc); ok && ss.jump(ctx, nc, host) {

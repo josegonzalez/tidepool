@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
@@ -41,8 +42,8 @@ type Access struct {
 	Host Host
 	// Settings are the host's profile's in effect.
 	Settings config.HostProfileSettings
-	// Logins are the logins the user's permission sets grant on the
-	// host, sorted: accounts it has, and Own.
+	// Logins are the logins the user's permission sets and grants give on
+	// the host, sorted: accounts it has, and Own.
 	Logins []string
 	// Own is the user's own account there, "" when they may not use it,
 	// and Sudo whether it gets sudo. An admin has it without a set that
@@ -58,7 +59,61 @@ type Access struct {
 	made map[string]string
 	// Denied is why there are no logins, whatever the user's sets grant.
 	Denied Denied
+	// granted are the grants that give the logins standing access doesn't,
+	// by login, the last to end of each, and grantedSudo the one that
+	// gives Sudo then.
+	granted     map[string]lease
+	grantedSudo lease
+	// lapsed are the logins of the grants that ended on a profile that
+	// lets open sessions go on, by the grant's id.
+	lapsed map[string]string
 }
+
+// lease is a grant's id and when it ends on the host.
+type lease struct {
+	id    string
+	until time.Time
+}
+
+func (l lease) last(g Grant, end time.Time) lease {
+	if l.until.After(end) {
+		return l
+	}
+	return lease{g.ID, end}
+}
+
+// Ends returns when the user loses the login because a grant ends, or
+// sudo with it when they use it, and false when neither depends on one.
+func (a Access) Ends(login string, sudo bool) (time.Time, bool) {
+	l, ok := a.granted[login]
+	if s := a.grantedSudo.until; sudo && a.IsOwn(login) && !s.IsZero() && (!ok || s.Before(l.until)) {
+		return s, true
+	}
+	return l.until, ok
+}
+
+// Grants returns the ids of the grants that give the user the login, and
+// sudo with it: "" for each that doesn't depend on one.
+func (a Access) Grants(login string) (forLogin, forSudo string) {
+	if a.IsOwn(login) {
+		forSudo = a.grantedSudo.id
+	}
+	return a.granted[login].id, forSudo
+}
+
+// Continues reports whether the sessions the user opened as login with
+// the grant go on, though it ended, or gave them sudo with it: nothing new
+// may be opened then, and sudo is gone, or a session left open would have
+// root with no end. Anything else that takes the login away, such as the
+// grant's revocation or a changed profile, ends them.
+func (a Access) Continues(grant, login string) bool {
+	l, ok := a.lapsed[grant]
+	return ok && l == login
+}
+
+// Lasts reports whether sessions opened with the grant go on, as any
+// login.
+func (a Access) Lasts(grant string) bool { return a.Continues(grant, a.lapsed[grant]) }
 
 // Allows reports whether the user may log in to the host as login.
 func (a Access) Allows(login string) bool {
@@ -126,7 +181,11 @@ func (s *Service) access(ctx context.Context, userID string, find func(q querier
 		if err != nil {
 			return err
 		}
-		a = accessOf(c, h, p, made)
+		grants, err := grantsFor(ctx, tx, c.UserID, h)
+		if err != nil {
+			return err
+		}
+		a = accessOf(c, h, p, made, grants, s.clock.Now())
 		return nil
 	})
 	return a, err
@@ -147,46 +206,86 @@ func (s *Service) hostProfile(ctx context.Context, q querier, h Host) (Profile, 
 }
 
 // accessOf works out what the caller may do on the host with the profile
-// p, and the accounts made there, by login.
-func accessOf(c Caller, h Host, p Profile, made map[string]string) Access {
-	a := Access{Host: h, Settings: p.Settings, made: made}
-	mapped := p.Settings.LoginMode == LoginMapped || p.Settings.LoginMode == LoginBoth
-	own := (p.Settings.LoginMode == LoginCreated || p.Settings.LoginMode == LoginBoth) && h.Mode == ModeAgent
-	switch {
-	case len(p.Problems) > 0:
+// p at now, with the accounts made there, by login, and the caller's
+// grants for the host. A grant only ever adds a login or sudo, and only
+// what the profile allows.
+func accessOf(c Caller, h Host, p Profile, made map[string]string, grants []Grant, now time.Time) Access {
+	a := Access{Host: h, Settings: p.Settings, made: made, granted: map[string]lease{}, lapsed: map[string]string{}}
+	if len(p.Problems) > 0 {
 		// Settings that don't validate decide nothing.
 		a.Settings, a.Denied = config.HostProfileSettings{}, DeniedProfile
 		return a
-	case !p.Settings.StandingAccess:
-		a.Denied = DeniedStanding
-		return a
-	case !mapped && !own:
+	}
+	mapped := p.Settings.LoginMode == LoginMapped || p.Settings.LoginMode == LoginBoth
+	own := (p.Settings.LoginMode == LoginCreated || p.Settings.LoginMode == LoginBoth) && h.Mode == ModeAgent
+	if !mapped && !own && (p.Settings.StandingAccess || slices.ContainsFunc(grants, func(g Grant) bool { return g.active(p.Settings, now) })) {
 		a.Denied = DeniedAgent
 		return a
-	}
-	a.AnyLogin = c.Admin && mapped
-	granted, self, sudo := c.Perms.LoginsOn(h.LabelMap())
-	for _, l := range granted {
-		if _, taken := made[l]; mapped && !taken {
-			a.Logins = append(a.Logins, l)
-		}
 	}
 	// A login another user's account has there, as after an account was
 	// renamed, is theirs.
 	by, taken := made[c.Login]
-	if own && (self || c.Admin) && permissions.ValidLogin(c.Login) && c.UID > 0 && c.GID > 0 && (!taken || by == c.UserID) {
-		a.Own, a.Sudo = c.Login, p.Settings.Sudo && (sudo || c.Admin)
-		if self {
-			a.Logins = append(a.Logins, a.Own)
+	own = own && permissions.ValidLogin(c.Login) && c.UID > 0 && c.GID > 0 && (!taken || by == c.UserID)
+	if p.Settings.StandingAccess {
+		a.AnyLogin = c.Admin && mapped
+		granted, self, sudo := c.Perms.LoginsOn(h.LabelMap())
+		for _, l := range granted {
+			if _, taken := made[l]; mapped && !taken {
+				a.Logins = append(a.Logins, l)
+			}
+		}
+		if own && (self || c.Admin) {
+			a.Own, a.Sudo = c.Login, p.Settings.Sudo && (sudo || c.Admin)
+			if self {
+				a.Logins = append(a.Logins, a.Own)
+			}
 		}
 	}
+	a.addGrants(c, grants, mapped, own, now)
 	slices.Sort(a.Logins)
 	a.Logins = slices.Compact(a.Logins)
+	if len(a.Logins) == 0 && !p.Settings.StandingAccess {
+		// The grants name only logins the profile no longer allows.
+		a.Denied = DeniedStanding
+	}
 	return a
 }
 
-// Reachable lists the live hosts on which the user's permission sets
-// grant a login now, ordered by name, at most limit.
+// addGrants adds the logins of the active grants, where the profile
+// allows mapped logins and the user's own account, and notes the grants
+// they depend on, and the logins of those that lapsed.
+func (a *Access) addGrants(c Caller, grants []Grant, mapped, own bool, now time.Time) {
+	standing, sudo := *a, a.Sudo
+	for _, g := range grants {
+		login, self := g.Login, g.Login == permissions.Self
+		if self {
+			login = c.Login
+		}
+		if _, taken := a.made[login]; self && !own || !self && (!mapped || taken || !permissions.ValidLogin(login)) {
+			continue
+		}
+		if !g.active(a.Settings, now) {
+			if g.lapsed(a.Settings, now) {
+				a.lapsed[g.ID] = login
+			}
+			continue
+		}
+		has, end := standing.Allows(login), g.end(a.Settings)
+		if self {
+			has, a.Own = standing.IsOwn(login), login
+			if g.Sudo && a.Settings.Sudo && !sudo {
+				a.Sudo, a.grantedSudo = true, a.grantedSudo.last(g, end)
+			}
+		}
+		if !has {
+			a.granted[login] = a.granted[login].last(g, end)
+		}
+		a.Logins = append(a.Logins, login)
+	}
+}
+
+// Reachable lists the live hosts on which the user's permission sets or
+// grants give a login now, ordered by name, at most limit.
 func (s *Service) Reachable(ctx context.Context, userID string, limit int) ([]Access, error) {
 	c, ok, err := s.creator(ctx, userID)
 	if err != nil || !ok {
@@ -210,7 +309,11 @@ func (s *Service) Reachable(ctx context.Context, userID string, limit int) ([]Ac
 		if err != nil {
 			return nil, err
 		}
-		if a := accessOf(c, h, p, made); len(a.Logins) > 0 {
+		grants, err := grantsFor(ctx, s.st.ReadDB(), c.UserID, h)
+		if err != nil {
+			return nil, err
+		}
+		if a := accessOf(c, h, p, made, grants, s.clock.Now()); len(a.Logins) > 0 {
 			if out = append(out, a); len(out) == limit {
 				break
 			}

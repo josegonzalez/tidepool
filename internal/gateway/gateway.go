@@ -259,6 +259,10 @@ type Options struct {
 	// *Refusal when they have none there or it can't
 	// (GuestAccounts.Ensure).
 	HostAccount func(ctx context.Context, u auth.User, t Target) (sudo bool, err error)
+	// HostDone, when set, is told the registered host of a connection to
+	// a user's own account that went on after its grant ended, once it
+	// closed, so that the account is ended too (GuestAccounts.Check).
+	HostDone func(hostID string)
 	// LiveChanged, when set, is told the server whose live sessions or
 	// join requests changed (§7.17.2), for its page to show them
 	// (vms.Service.SessionsChanged). It may be called with the gateway's

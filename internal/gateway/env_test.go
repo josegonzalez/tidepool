@@ -179,7 +179,7 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	if ec.jump != nil {
 		jump = ec.jump(jump)
 	}
-	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostAccount: o.HostAccount, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
+	o = Options{Hosts: o.Hosts, DialHost: o.DialHost, HostAccount: o.HostAccount, HostDone: o.HostDone, HostKey: e.keyring.GatewayHostKey(), CA: e.keyring, Users: e.auth, Resolve: Connector(co), Jump: jump,
 		Dial: ec.dial, ContainerDial: ec.containerDial, HostKeys: e.keys, Recorder: e.rec, Limits: ec.limits, Tap: ec.tap, Mosh: ec.mosh,
 		Policy: ec.policy, Permissions: ec.perms, Activity: ec.activity, Notice: ec.notice, LiveChanged: ec.liveChanged, Sharing: e.auth, Clock: e.clock, Logger: log}
 	if !ec.noGuests {

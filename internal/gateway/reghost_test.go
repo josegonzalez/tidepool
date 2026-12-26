@@ -110,8 +110,9 @@ func newHostEnv(t *testing.T, mods ...func(*envConfig)) *hostEnv {
 				}})
 			h.svc.SetTokens(enroll.New(enroll.Options{Store: e.st, Recorder: e.rec, Clock: e.clock, Hosts: h.svc}))
 			co.Hosts, o.Hosts = h.svc, h.svc
-			h.accounts = NewGuestAccounts(GuestOptions{Store: HostGuests{h.svc}, Agent: h.agent.do, Clock: e.clock, FullEvery: 2})
-			o.HostAccount = h.accounts.EnsureHost
+			h.accounts = NewGuestAccounts(GuestOptions{Store: HostGuests{Service: h.svc,
+				Open: func(userID, hostID string) []string { return h.gw.GrantsInUse(userID, hostID) }}, Agent: h.agent.do, Clock: e.clock, FullEvery: 2})
+			o.HostAccount, o.HostDone = h.accounts.EnsureHost, h.accounts.Check
 			d := hosts.Dialer{
 				Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
 					var out []netip.Addr

@@ -548,7 +548,9 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	// The users' own accounts on registered hosts (§7.35.3) work the same
 	// way. An access that lapses by itself, as an auth proxy's admin
 	// role, is noticed within the hour, or as it closes a connection.
-	hostAccounts := gateway.NewGuestAccounts(gateway.GuestOptions{Store: gateway.HostGuests{Service: hostSvc},
+	var gw *gateway.Server
+	hostAccounts := gateway.NewGuestAccounts(gateway.GuestOptions{
+		Store: gateway.HostGuests{Service: hostSvc, Open: func(userID, hostID string) []string { return gw.GrantsInUse(userID, hostID) }},
 		Agent: gateway.TunnelGuests(tunnels, pki.KindHost), FullEvery: 60, Clock: c.clock, Logger: logger})
 	defer hostAccounts.Wait()
 	dial := gateway.TunnelDialer(tunnels, c.sshPort)
@@ -566,13 +568,13 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		return err
 	}
 	defer moshSvc.Close()
-	gw, _ := gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
+	gw, _ = gateway.New(gateway.Options{HostKey: keyring.GatewayHostKey(), CA: keyring, Users: authSvc,
 		Resolve: gateway.Connector(connect), Jump: gateway.Jumper(connect), Dial: dial, HostKeys: hostKeys,
 		ContainerDial: gateway.TunnelContainerDialer(tunnels),
 		Allow:         gateway.RequireProxySignIn(authSvc.ProxySignInStale), Recorder: rec, Tap: sessions, Mosh: moshSvc,
 		Policy: gateway.PolicyByKind(gateway.ServerPolicy(vmSvc, tplSvc), hostSvc, mgr.Current), Activity: vmSvc, Permissions: authSvc.Permissions,
 		Notice: gateway.ServerNotice(vmSvc), LiveChanged: vmSvc.SessionsChanged, Sharing: authSvc, Guest: guests.Ensure,
-		Hosts: hostSvc, DialHost: dialHost, HostAccount: hostAccounts.EnsureHost,
+		Hosts: hostSvc, DialHost: dialHost, HostAccount: hostAccounts.EnsureHost, HostDone: hostAccounts.Check,
 		Clock: c.clock, Logger: logger})
 	// Non-interactive jobs (§7.31): each runs its command on its own
 	// server through the gateway, as the user who started it. The jobs a
@@ -827,6 +829,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 		c.queueHook(queue)
 	}
 	go gw.RunHostSweep(runCtx)
+	go hostSvc.RunGrants(runCtx)
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- queue.Run(runCtx) }()
 	auditDone := make(chan struct{})

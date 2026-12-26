@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -166,6 +167,10 @@ func (ss *session) run(ctx context.Context) {
 		// The user's own account, which the host's agent made (§7.35.3).
 		details["own_account"], details["sudo"] = true, h.sudo
 	}
+	if h, ok := ss.c.hostOf(); ok && (h.grant.login != "" || h.grant.sudo != "") {
+		// Let in by a grant rather than standing access (§7.35.6).
+		details["grant_id"] = cmp.Or(h.grant.login, h.grant.sudo)
+	}
 	if t.Host {
 		// The server itself, not its devcontainer (§7.20.3).
 		details["host"] = true
@@ -203,8 +208,8 @@ func (ss *session) run(ctx context.Context) {
 		if !ok {
 			break
 		}
-		if ss.c.cut.Load() {
-			_ = nc.Reject(ssh.Prohibited, cutRefused)
+		if why := ss.c.refusesNew(); why != "" {
+			_ = nc.Reject(ssh.Prohibited, why)
 			continue
 		}
 		if ss.forwardChannel(ctx, client, t, nc, &wg) {

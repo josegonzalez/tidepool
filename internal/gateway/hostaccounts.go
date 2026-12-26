@@ -10,7 +10,12 @@ import (
 
 // HostGuests is the GuestStore of registered hosts (PRD §7.35.3): the
 // accounts their agents make for the users who may have one there.
-type HostGuests struct{ *hosts.Service }
+type HostGuests struct {
+	*hosts.Service
+	// Open, when set, are the grants of the user's own account that their
+	// open connections to a host were let in with (Server.GrantsInUse).
+	Open func(userID, hostID string) []string
+}
 
 // GuestAccess implements GuestStore. Whoever can't see the host, and who
 // is gone or disabled, has no account on it.
@@ -19,7 +24,21 @@ func (h HostGuests) GuestAccess(ctx context.Context, userID, hostID string) (Gue
 	if errors.Is(err, hosts.ErrNotFound) {
 		return GuestAccess{}, nil
 	}
-	return GuestAccess{Connect: a.Own != "", Sudo: a.Sudo}, err
+	if err != nil {
+		return GuestAccess{}, err
+	}
+	out := GuestAccess{Connect: a.Own != "", Sudo: a.Sudo}
+	if h.Open == nil || a.Own != "" {
+		return out, nil
+	}
+	// An account whose grant ended stays while its sessions go on, without
+	// sudo.
+	for _, g := range h.Open(userID, hostID) {
+		if a.Lasts(g) {
+			return GuestAccess{Connect: true}, nil
+		}
+	}
+	return out, nil
 }
 
 // RecordGuest implements GuestStore.
