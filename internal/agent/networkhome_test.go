@@ -116,7 +116,7 @@ func TestNetworkMountStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "mounted the network home at /home/ada; the home is new\nmounted\n" || !isNew {
+	if out.own != "mounted the network home at /home/ada; the home is new" || out.printed != "mounted\n" || !isNew {
 		t.Errorf("out = %q, new %v", out, isNew)
 	}
 	got := runs()
@@ -151,7 +151,7 @@ func TestNetworkMountStep(t *testing.T) {
 	}
 	// A home mounted already isn't mounted again.
 	out, isNew, err = s.networkMount(t.Context(), ada(false), testNetworkHome(gen.AgentNetworkHomeUnreachableFail), "vm1")
-	if err != nil || isNew || out != "the network home is already mounted at /home/ada" || len(runs()) != 1 {
+	if err != nil || isNew || out.String() != "the network home is already mounted at /home/ada" || len(runs()) != 1 {
 		t.Errorf("again = %q, %v, %v", out, isNew, err)
 	}
 }
@@ -161,7 +161,7 @@ func TestNetworkMountStepExistingHome(t *testing.T) {
 	s, m := newSteps(t)
 	fakeScripts(t, m, false, false)
 	out, isNew, err := s.networkMount(t.Context(), ada(false), testNetworkHome(gen.AgentNetworkHomeUnreachableFail), "vm1")
-	if err != nil || isNew || out != "mounted the network home at /home/ada\nmounted\n" {
+	if err != nil || isNew || out.String() != "mounted the network home at /home/ada\nmounted\n" {
 		t.Errorf("out = %q, %v, %v", out, isNew, err)
 	}
 }

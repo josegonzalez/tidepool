@@ -316,9 +316,24 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 	if !said {
 		t.Error("the step doesn't say its output is left out")
 	}
-	// The agent's own log has it.
-	if got := logs.String(); !strings.Contains(got, "*** and tok_abc") {
+	// A file that only root reads has it, and the log says where.
+	file := filepath.Join(b.steps.stateDir, leftOutName(gen.SetupScript))
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "*** and tok_abc" || info.Mode().Perm() != 0o600 { // #nosec G304 -- the test's own file.
+		t.Errorf("the file has %q, mode %v", got, info.Mode())
+	}
+	if got := logs.String(); strings.Contains(got, "tok_abc") || !strings.Contains(got, file) {
 		t.Errorf("logged %q", got)
+	}
+	// It goes when the step runs again.
+	stops(nil)
+	b.plan(t.Context(), testPlan("r2", gen.SetupScript))
+	b.wire.waitFor(t, tunnel.MessageBootstrap, 2)
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the file after the next run = %v", err)
 	}
 }
 
@@ -350,19 +365,6 @@ func TestUnreadSecretFileKeepsTheAgentsWords(t *testing.T) {
 	got := *last[len(last)-1].Detail
 	if !strings.HasPrefix(got, "mounted the network home at /home/ada\nwhat it printed is left out: ") || strings.Contains(got, "tok_abc") {
 		t.Errorf("the step says %q", got)
-	}
-	for _, c := range []struct {
-		step              gen.BootstrapStep
-		out, own, printed string
-	}{
-		{gen.SetupScript, setupScriptRan, setupScriptRan, ""},
-		{gen.SetupScript, "a\nb", "", "a\nb"},
-		{gen.NetworkMount, "mounted", "mounted", ""},
-		{gen.Account, "made it\nwith sudo", "made it\nwith sudo", ""},
-	} {
-		if own, printed := splitPrinted(c.step, c.out); own != c.own || printed != c.printed {
-			t.Errorf("%s %q = %q, %q", c.step, c.out, own, printed)
-		}
 	}
 }
 

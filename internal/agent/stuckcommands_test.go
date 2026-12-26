@@ -119,7 +119,7 @@ func TestDotfilesStepWaitsWithinItsLimit(t *testing.T) {
 		c := make(chan answer, 1)
 		go func() {
 			out, err := step(ctx)
-			c <- answer{out, err}
+			c <- answer{out.own, err}
 		}()
 		return within(t, "the step", c)
 	}

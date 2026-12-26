@@ -212,14 +212,14 @@ func TestSetupScriptStep(t *testing.T) {
 		return m.Run(ctx, out, name, args...)
 	}}
 	out, err := s.setupScript(t.Context(), "echo hi\n")
-	if err != nil || out != "the setup script ran" || script != "echo hi\n" || mode != 0o700 {
+	if err != nil || out.own != "the setup script ran" || script != "echo hi\n" || mode != 0o700 {
 		t.Fatalf("setup = %q %v, script %q %v", out, err, script, mode)
 	}
 	if _, err := os.Stat(filepath.Join(s.stateDir, setupScriptName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the script is left: %v", err)
 	}
 	// It runs once per server.
-	if out, err := s.setupScript(t.Context(), "echo hi\n"); err != nil || out != "the setup script already ran on this server" {
+	if out, err := s.setupScript(t.Context(), "echo hi\n"); err != nil || out.own != "the setup script already ran on this server" {
 		t.Errorf("again = %q %v", out, err)
 	}
 	if n := strings.Count(strings.Join(m.Ran(), "\n"), "sh /"); n != 1 {
@@ -253,7 +253,7 @@ func TestSetupScriptStepOutput(t *testing.T) {
 		_, _ = io.WriteString(out, "installed go\n")
 		return nil
 	}}
-	if out, err := s2.setupScript(t.Context(), "x"); err != nil || out != "installed go\n" {
+	if out, err := s2.setupScript(t.Context(), "x"); err != nil || out.own != "" || out.printed != "installed go\n" {
 		t.Errorf("output = %q %v", out, err)
 	}
 	// Out of time.

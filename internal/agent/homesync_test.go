@@ -398,7 +398,7 @@ func TestSyncRestoreStepFunc(t *testing.T) {
 	t.Parallel()
 	b := &booter{syncRestore: func(context.Context) (string, error) { return "ok", nil }}
 	f, timeout := b.stepFunc(gen.SyncRestore, gen.AgentBootstrap{})
-	if msg, _ := f(t.Context()); msg != "ok" || timeout != syncRestoreTimeout {
+	if msg, _ := f(t.Context()); msg.String() != "ok" || timeout != syncRestoreTimeout {
 		t.Errorf("step = %q %s", msg, timeout)
 	}
 }

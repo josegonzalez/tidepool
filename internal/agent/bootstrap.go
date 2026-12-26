@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -529,15 +531,11 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 		head, tail = maskSecrets(head, secrets), maskSecrets(tail, secrets)
 		if printed = maskSecrets(printed, secrets); unread != nil && printed != "" {
 			// It may be what says why the file can't be read, as a mount
-			// that hangs. The agent's log is root's.
-			b.log.Warn("agent: a step's output is left out of the progress log", slog.String("step", string(step)),
-				slog.String("why", unread.Error()), slog.String("output", printed))
+			// that hangs.
+			b.keepLeftOut(step, printed, unread)
 			printed = leftOut(unread)
 		}
-		if tail != "" && printed != "" {
-			tail += "\n"
-		}
-		tail += printed
+		tail = stepSaid{own: tail, printed: printed}.String()
 		head, tail = keepStart(head, maxReportedError), keepEnd(tail, maxStepOutput)
 		b.out.sendRaw(tunnel.MessageStep, fit(tunnel.MaxStepBody, head, tail, func(d string) any {
 			return gen.AgentStepMessage{Run: run, Step: step, Status: status, Detail: &d, Home: home, DotfilesPending: pending}
@@ -569,6 +567,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	if step == gen.NetworkMount && p.NetworkHome != nil {
 		mountedBefore, _ = b.steps.mounted(p.NetworkHome.Home)
 	}
+	_ = os.Remove(filepath.Join(b.steps.stateDir, leftOutName(step)))
 	report(gen.BootstrapStatusStarted, "", "", "")
 	attempts := min(max(p.Attempts, 1), maxStepAttempts)
 	if slices.Contains(ownerStepNames, step) {
@@ -589,8 +588,7 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 				home = b.homeMounted(false)
 			}
 			pending = wait()
-			own, printed := splitPrinted(step, out)
-			report(gen.BootstrapStatusSucceeded, "", own, printed)
+			report(gen.BootstrapStatusSucceeded, "", out.own, out.printed)
 			if step == gen.Sshd && b.sshdDone != nil {
 				b.sshdDone()
 			}
@@ -634,22 +632,46 @@ func (b *booter) step(ctx context.Context, run string, step gen.BootstrapStep, p
 	}
 }
 
-// splitPrinted parts what a step that succeeded says into the agent's own
-// words and what a script of the template's printed. The owner's own steps
-// left out what can't be masked themselves.
-func splitPrinted(step gen.BootstrapStep, out string) (own, printed string) {
-	switch {
-	case step == gen.NetworkMount:
-		own, printed, _ = strings.Cut(out, "\n")
-		return own, printed
-	case step == gen.SetupScript && out != setupScriptRan && out != setupScriptRanBefore:
-		return "", out
+// stepSaid is what a step that succeeded says: the agent's own words, and
+// what a command or script printed, which may hold a secret.
+type stepSaid struct{ own, printed string }
+
+// String is both, the agent's own words first.
+func (s stepSaid) String() string {
+	if s.own != "" && s.printed != "" {
+		return s.own + "\n" + s.printed
 	}
-	return out, ""
+	return s.own + s.printed
+}
+
+// ownWords is the work of a step that says only the agent's own words. The
+// owner's own steps are among them, as they leave out what can't be masked
+// themselves.
+func ownWords(fn func(context.Context) (string, error)) func(context.Context) (stepSaid, error) {
+	return func(ctx context.Context) (stepSaid, error) {
+		out, err := fn(ctx)
+		return stepSaid{own: out}, err
+	}
+}
+
+// leftOutName is the file in the state folder that gets what a command of
+// the step printed when it is left out of the progress log.
+func leftOutName(step gen.BootstrapStep) string { return "left-out-" + string(step) + ".txt" }
+
+// keepLeftOut writes what a command of the step printed to a file only the
+// agent's user may read, in the last one's place. The log, which others may
+// read, only says where.
+func (b *booter) keepLeftOut(step gen.BootstrapStep, printed string, unread error) {
+	p := filepath.Join(b.steps.stateDir, leftOutName(step))
+	attrs := []any{slog.String("step", string(step)), slog.String("why", unread.Error()), slog.String("file", p)}
+	if err := replacePrivate(p, []byte(printed)); err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	b.log.Warn("agent: a step's output is left out of the progress log", attrs...)
 }
 
 // stepFunc is the step's work and its time limit.
-func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(context.Context) (string, error), time.Duration) {
+func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(context.Context) (stepSaid, error), time.Duration) {
 	switch step {
 	case gen.Sshd:
 		timeout := stepTimeout
@@ -657,9 +679,9 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 			// Installing sshd has a limit of its own (§7.6.1).
 			timeout += sshdInstallTimeout
 		}
-		return func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, sshCAKeys(p)) }, timeout
+		return ownWords(func(ctx context.Context) (string, error) { return b.steps.sshd(ctx, sshCAKeys(p)) }), timeout
 	case gen.SetupScript:
-		return func(ctx context.Context) (string, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
+		return func(ctx context.Context) (stepSaid, error) { return b.steps.setupScript(ctx, p.SetupScript) }, setupScriptTimeout
 	case gen.Account:
 		run := ""
 		if p.Run != nil {
@@ -671,13 +693,13 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 			// Installing the login shell has a limit of its own (§7.9.2).
 			timeout += shellInstallTimeout
 		}
-		return func(ctx context.Context) (string, error) { return b.steps.account(ctx, p.Account) }, timeout
+		return func(ctx context.Context) (stepSaid, error) { return b.steps.accountStep(ctx, p.Account) }, timeout
 	case gen.NetworkMount:
-		return func(ctx context.Context) (string, error) { return b.networkMount(ctx, p) }, stepTimeout
+		return func(ctx context.Context) (stepSaid, error) { return b.networkMount(ctx, p) }, stepTimeout
 	case gen.HomeSeed:
-		return func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }, homeSeedTimeout
+		return ownWords(func(ctx context.Context) (string, error) { return b.homeSeed(ctx, p) }), homeSeedTimeout
 	case gen.Secrets:
-		return func(ctx context.Context) (string, error) {
+		return ownWords(func(ctx context.Context) (string, error) {
 			// One at a time with a refresh (§7.19.2).
 			o := b.steps.owner
 			if o != nil {
@@ -687,27 +709,27 @@ func (b *booter) stepFunc(step gen.BootstrapStep, p gen.AgentBootstrap) (func(co
 				defer o.secMu.unlock()
 			}
 			return b.steps.secrets(ctx, p)
-		}, stepTimeout
+		}), stepTimeout
 	case gen.StepDotfiles:
-		return func(ctx context.Context) (string, error) { return b.dotfiles(ctx, p) }, dotfilesTimeout
+		return ownWords(func(ctx context.Context) (string, error) { return b.dotfiles(ctx, p) }), dotfilesTimeout
 	case gen.StepRepo:
-		return func(ctx context.Context) (string, error) { return b.steps.owner.repo(ctx, p.Account, p.Repo) }, repoTimeout
+		return ownWords(func(ctx context.Context) (string, error) { return b.steps.owner.repo(ctx, p.Account, p.Repo) }), repoTimeout
 	case gen.StepDevcontainer:
-		return func(ctx context.Context) (string, error) { return b.steps.devcontainer(ctx, p.Account, p.Repo) },
+		return ownWords(func(ctx context.Context) (string, error) { return b.steps.devcontainer(ctx, p.Account, p.Repo) }),
 			devcontainerTimeout
 	case gen.Mounts:
 		var vols []gen.AgentVolume
 		if p.Volumes != nil {
 			vols = *p.Volumes
 		}
-		return func(ctx context.Context) (string, error) { return b.steps.mounts(ctx, p.Account, vols) }, stepTimeout
+		return ownWords(func(ctx context.Context) (string, error) { return b.steps.mounts(ctx, p.Account, vols) }), stepTimeout
 	case gen.SyncRestore:
 		if b.syncRestore != nil {
-			return b.syncRestore, syncRestoreTimeout
+			return ownWords(b.syncRestore), syncRestoreTimeout
 		}
 	}
-	return func(context.Context) (string, error) {
-		return "", fmt.Errorf("the agent doesn't know the step %q", step)
+	return func(context.Context) (stepSaid, error) {
+		return stepSaid{}, fmt.Errorf("the agent doesn't know the step %q", step)
 	}, stepTimeout
 }
 
