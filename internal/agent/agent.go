@@ -312,7 +312,7 @@ func New(o Options) (*Agent, error) {
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
-	a.direct.homeNotice = a.homes.notice
+	a.direct.homeNotice, a.direct.shellOutput = a.homes.notice, a.boot.keepLoginShellOutput
 	a.boot.homes, a.boot.homeNotice = a.homes, a.direct.notice
 	a.up = newUpgrader(o)
 	a.up.keys = a.trust.keys
@@ -396,6 +396,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.sync.stop()
 	defer end()
 	for ctx.Err() == nil {
+		a.dropOldLeftOut()
 		id, err := a.identity(ctx)
 		if err == nil {
 			err = a.session(ctx, id)

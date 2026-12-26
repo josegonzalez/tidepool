@@ -96,6 +96,9 @@ type directSessions struct {
 	// homeNotice, when set, is the line written into each new direct
 	// session, "" for none, as a temporary home's warning (§7.9.6).
 	homeNotice func() string
+	// shellOutput, when set, keeps what a usermod that failed printed, and
+	// drops it for "".
+	shellOutput func(a gen.AgentAccount, printed string)
 
 	mu  sync.Mutex
 	cfg directConfig
@@ -343,6 +346,13 @@ func (d *directSessions) placeNow() error {
 		ctx, cancel := context.WithTimeout(context.Background(), stepTimeout)
 		err = shell.ensure(ctx, w.cfg.Login)
 		cancel()
+		if d.shellOutput != nil {
+			printed := ""
+			if err != nil {
+				_, printed = details(err)
+			}
+			d.shellOutput(gen.AgentAccount{Login: w.cfg.Login, Uid: w.cfg.UID}, printed)
+		}
 	}
 	d.applying.Lock()
 	defer d.applying.Unlock()

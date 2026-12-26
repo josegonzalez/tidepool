@@ -471,10 +471,13 @@ func (o *ownerSteps) seenValues(uid int) []string {
 // valuesSince are the account's secrets now and those a command started
 // with, which it may print either of, with maskValues' error.
 func (o *ownerSteps) valuesSince(a gen.AgentAccount, start []string) ([]string, error) {
-	out := slices.Clone(start)
 	values, unread := o.maskValues(a)
+	out, has := slices.Clone(start), map[string]bool{}
+	for _, v := range start {
+		has[v] = true
+	}
 	for _, v := range values {
-		if !slices.Contains(out, v) {
+		if !has[v] {
 			out = append(out, v)
 		}
 	}

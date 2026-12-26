@@ -214,7 +214,7 @@ func TestReadSecretFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := &ownerSteps{sys: HostSystem{Root: agenttest.New(t).Root}, run: execOwner(t.TempDir())}
-	read, late, err := o.readSecretFiles(t.Context(), me, []string{in("pipe"), in("big"), in("dir"), in("link"), in("none"), in("file/none"), in("file")})
+	read, _, late, err := o.readSecretFiles(t.Context(), me, []string{in("pipe"), in("big"), in("dir"), in("link"), in("none"), in("file/none"), in("file")})
 	if want := map[string]string{in("file"): "its-value"}; !maps.Equal(read, want) || late || err != nil {
 		t.Errorf("read %q, %v, %v; want %q", read, late, err, want)
 	}
@@ -222,7 +222,7 @@ func TestReadSecretFiles(t *testing.T) {
 		return // root reads everything
 	}
 	for _, name := range []string{"closed", "hidden/file"} {
-		read, late, err := o.readSecretFiles(t.Context(), me, []string{in(name), in("file")})
+		read, _, late, err := o.readSecretFiles(t.Context(), me, []string{in(name), in("file")})
 		if want := map[string]string{in("file"): "its-value"}; !maps.Equal(read, want) || late || err == nil || !strings.Contains(err.Error(), in(name)) {
 			t.Errorf("%s: read %q, %v, %v; want %q", name, read, late, err, want)
 		}
@@ -317,7 +317,7 @@ func TestUnreadSecretFileLeavesTheOutputOut(t *testing.T) {
 		t.Error("the step doesn't say its output is left out")
 	}
 	// A file that only root reads has it, and the log says where.
-	file := filepath.Join(b.steps.stateDir, leftOutName(gen.SetupScript))
+	file := filepath.Join(b.steps.stateDir, leftOutName(string(gen.SetupScript)))
 	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)

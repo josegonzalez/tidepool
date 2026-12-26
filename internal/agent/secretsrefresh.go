@@ -101,7 +101,7 @@ func (a *Agent) secretsRefresh(ctx context.Context, run int64) ([]byte, tunnel.D
 	// Nothing in it is a value, but what a store or a command said is
 	// masked as a dotfiles run's is, the new values among the secrets.
 	if acct := a.account.Load(); acct != nil {
-		detail = maskSecrets(detail, a.boot.steps.owner.secretValues(*acct))
+		detail = a.boot.masker(*acct, nil).own(detail)
 	}
 	end := fit(tunnel.MaxSecretsBody, keepStart(detail, maxStepOutput), "", func(d string) any {
 		return gen.AgentSecretsMessage{Run: run, Status: status, Detail: &d}
