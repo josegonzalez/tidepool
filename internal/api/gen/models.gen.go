@@ -4260,7 +4260,7 @@ type AgentHostTrustMessage struct {
 	// MatchCa The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
 	MatchCa string `json:"match_ca"`
 
-	// Warning What in a following sshd's settings may keep the gateway out for a while, such as its penalties for failed logins, with the line to add; or empty.
+	// Warning That a following sshd may not have read its settings as they are now, what in them may keep the gateway out for a while, such as its penalties for failed logins, with the line to add, or why the profile's `gateway_sshd` has no effect; or empty.
 	Warning string `json:"warning"`
 }
 
@@ -5424,7 +5424,7 @@ type Host struct {
 	// ProfileName Empty for a deregistered host whose profile was deleted since.
 	ProfileName string `json:"profile_name"`
 
-	// SshdWarning What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4). Absent for nothing. Admins only.
+	// SshdWarning That its sshd may not have read its settings as they are now, or what in them may keep the gateway out for a while, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4), as its agent last said while ca_trust was ok. Absent for nothing. Admins only.
 	SshdWarning *string   `json:"sshd_warning,omitempty"`
 	State       HostState `json:"state"`
 	UpdatedAt   time.Time `json:"updated_at"`

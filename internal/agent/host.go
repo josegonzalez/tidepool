@@ -405,6 +405,9 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	}
 	a.hostSettings.Lock()
 	defer a.hostSettings.Unlock()
+	report := func(string) {}
+	seen := s.seeStart()
+	defer func() { a.lookEnd(tctx, s, seen, report) }()
 	dropped, err := s.dropUnknown(tctx)
 	if err != nil {
 		a.log.Error("agent: couldn't take a setting that an installed sshd doesn't know out of sshd's settings", slog.String("error", err.Error()))
@@ -438,7 +441,30 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 		// The reason is in the log already.
 		warning = strings.TrimPrefix(warning+"; "+why, "; ")
 	}
-	a.reportTrust(matchCA, warning, err)
+	report = func(unread string) {
+		if p.GatewaySshd && why == "" {
+			// The gateway's own sshd reads the settings each time.
+			unread = ""
+		}
+		say := warning
+		if unread != "" {
+			if unread != a.unread {
+				a.log.Warn("agent: " + unread)
+			}
+			// First, since the control server keeps only so much. It asks for
+			// the reload with more care.
+			say = strings.TrimSuffix(unread+"; "+strings.Replace(warning, exemptUnread+exemptReload, exemptUnread, 1), "; ")
+		}
+		a.unread = unread
+		if err == nil {
+			a.reportTrust(matchCA, say, nil)
+		}
+	}
+	if err == nil {
+		report(a.unread)
+	} else {
+		a.reportTrust(matchCA, warning, err)
+	}
 	defer a.enforce(tctx, s, id, p, err == nil && matchCA == "")
 	if err != nil {
 		msg, output := details(err)
@@ -454,6 +480,26 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	}
 	soon = a.applyNames(tctx, s, id)
 	return a.applyDirect(tctx, s, id, p.Direct) || soon
+}
+
+// lookEnd reports at a plan's end, after the steps that may have sshd read
+// its settings, whether that of an open host may not have. What a closed
+// host's hasn't read, onlyInForce reports.
+func (a *Agent) lookEnd(ctx context.Context, s steps, start sshdSeen, report func(unread string)) {
+	runs, err := s.seeEnd(start)
+	if err != nil && !a.unseen {
+		a.log.Warn("agent: couldn't note which settings sshd has read", slog.String("error", err.Error()))
+	}
+	a.unseen = err != nil
+	closed, err := s.closed()
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	unread := ""
+	if len(runs) > 0 && !closed {
+		unread = s.unreadWarning(ctx, runs)
+	}
+	report(unread)
 }
 
 // maxWhy is the most that hostSSHD says of a reason.
@@ -482,7 +528,7 @@ func (a *Agent) hostSSHD(ctx context.Context, on bool) string {
 // reportTrust tells the control server what keeps sshd from following
 // the SSH CA's keys, or that nothing does, but for the logins of a Match
 // block that names the file matchCA, and warning, what may keep the
-// gateway out of a host whose sshd follows them: once on each tunnel, since the
+// gateway out of a host whose sshd's settings follow them: once on each tunnel, since the
 // control server may have missed what changed without one, and when it
 // changes, so an admin sees that a rotation doesn't reach the host.
 func (a *Agent) reportTrust(matchCA, warning string, err error) {

@@ -352,6 +352,8 @@ Since OpenSSH 9.8, sshd turns an address away for a while after failed logins fr
 
 If you have a `PerSourcePenaltyExemptList` of your own, the agent leaves it alone and sets none. When yours leaves out 127.0.0.1, or the agent can't set its own, `tidepool hosts show` has a `Warning` for admins with the line to add. Add it and reload sshd. The warning goes away once sshd has read it. If you want 127.0.0.1 to stay out of the list, the warning stays too, and failed logins there can keep the gateway out for a while.
 
+The same `Warning` says when sshd may not have read its settings as they are now, as after someone changed a file and didn't reload sshd. Logins through Tidepool may then fail although the host's CA trust is `ok`. The agent doesn't reload sshd for this, since the changed settings may keep you or the gateway out. Check them first with `sshd -t`, and that they still let you and the gateway in. Then reload sshd. The warning goes away within 5 minutes. If it stays, reload sshd once more, and if that doesn't help, restart it.
+
 An sshd before 9.8 doesn't start with this setting. The agent takes it out within 5 minutes when it finds one installed, but doesn't start sshd. So keep another way in to the machine open, such as a console, when you install an older sshd, and start sshd again once the setting is gone.
 
 > **Warning:** Keep console access to your hosts. If a host loses its pinned key or its trust in the CA after it was closed, passwords and keys stay off and the gateway can't get in either.

@@ -191,6 +191,10 @@ type Agent struct {
 	enforceSaid string
 	// warned is the warning about sshd's settings that was logged last.
 	warned string
+	// unread is the last plan's unreadWarning.
+	unread string
+	// unseen is that the last plan couldn't keep what sshd has read.
+	unseen bool
 	// hostSettings is held while the settings of a host's sshd change.
 	hostSettings sync.Mutex
 	// namesSaid is what was logged last of certificates that name the host,
