@@ -255,6 +255,12 @@ func (s steps) hostExempt(ctx context.Context) (did, warning string) {
 // without any of them has started over since (sshdToldNote).
 const sshdWarnedName = "sshd-warned"
 
+// exemptUnread and exemptReload end readExemption's warning.
+const (
+	exemptUnread = "sshd's settings exempt the gateway now, but the running sshd hasn't read them"
+	exemptReload = "; reload sshd"
+)
+
 // readExemption has sshd read the settings that end hostExempt's warning,
 // as someone may have changed them without a reload, and keeps a warning
 // while it hasn't. When the agent can't have it reload, an sshd that
@@ -279,7 +285,7 @@ func (s steps) readExemption(ctx context.Context) (did, warning string) {
 		}
 		if unread {
 			return "", "failed logins on this machine can keep the gateway out for a while, and with it everyone who uses it, by sshd's PerSourcePenalties: " +
-				"sshd's settings exempt the gateway now, but the running sshd hasn't read them; reload sshd"
+				exemptUnread + exemptReload
 		}
 	}
 	if err := os.Remove(filepath.Join(s.stateDir, sshdWarnedName)); err != nil {

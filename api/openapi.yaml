@@ -13033,7 +13033,7 @@ components:
           description: The other file of CA keys that a Match block of a following sshd names for the logins it matches, or empty.
         warning:
           type: string
-          description: What in a following sshd's settings may keep the gateway out for a while, such as its penalties for failed logins, with the line to add; or empty.
+          description: That a following sshd may not have read its settings as they are now, what in them may keep the gateway out for a while, such as its penalties for failed logins, with the line to add, or why the profile's `gateway_sshd` has no effect; or empty.
     AgentHostEnforcementMessage:
       type: object
       description: |
@@ -16158,7 +16158,7 @@ components:
           description: The file that Match block names, while ca_trust is ok. Admins only.
         sshd_warning:
           type: string
-          description: What in its sshd's settings may keep the gateway out for a while, as its agent last said while ca_trust was ok, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4). Absent for nothing. Admins only.
+          description: That its sshd may not have read its settings as they are now, or what in them may keep the gateway out for a while, with the line to add (PRD §7.35.1), or why its profile's `gateway_sshd` has no effect (§7.35.4), as its agent last said while ca_trust was ok. Absent for nothing. Admins only.
         certificate_names:
           type: string
           enum: [host, login]
