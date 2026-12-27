@@ -22,6 +22,9 @@
     <a id="hosts-enroll" class="btn" href="/hosts/enroll">Enroll host</a>
     {{- end}}
   </div>
+  {{- with .Notice}}
+  <p class="notice" role="status">{{.}}</p>
+  {{- end}}
   {{- if .Failed}}
   <p class="form-error" role="alert">The hosts can't be read right now. The server log has the reason under request {{.RequestID}}. <a href="{{.Failed}}">Try again</a></p>
   {{- else if .None}}

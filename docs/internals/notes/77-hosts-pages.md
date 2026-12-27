@@ -18,9 +18,10 @@ What a host's agent and the gateway report as errors is shown to admins only, as
 
 A join token is shown once and a page sent again makes no other. The CA certificate and the command beside it aren't secret and stay on the page when it is left.
 
+Deregistering is a page of its own, `/hosts/{id}/deregister`. The page has no single "force": that the gateway is the only way in, and that the machine is registered twice, are refused and confirmed one at a time, so whoever confirms the first still learns of the second. `hosts.DeregisterOptions` has `Closed` for it. The second confirmation carries a code for the hosts that were named, so one registered meanwhile is asked about again. The code is an HMAC with a key made from the session secret, as preview cookies have, since a plain hash would let an enroller check a guess at a host they can't see. The API and the CLI keep `force` for both.
+
 Not there yet:
 
-- Deregistering waits for #76, which decides what it removes from the host.
 - A token to enroll a host again, the list of join tokens, and pasting another key for a host that is registered are in the CLI and the API only.
 - Relays, stored credentials and discovery sources have no marks, since the features don't exist yet.
 - The pages don't reload by themselves.

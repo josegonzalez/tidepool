@@ -289,10 +289,10 @@ func (u *UI) registerHost(w http.ResponseWriter, r *http.Request) {
 
 // portOf reads a port from a form, 0 for one that isn't a number, which no
 // host may have.
-func portOf(s string) (int, error) {
+func portOf(name, s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 || n > 65535 {
-		return 0, &hosts.InvalidError{Problems: []string{"port: must be 1-65535"}}
+		return 0, &hosts.InvalidError{Problems: []string{name + ": must be 1-65535"}}
 	}
 	return n, nil
 }
@@ -302,7 +302,7 @@ func (u *UI) register(r *http.Request, c hosts.Caller, d *registerView, profile,
 	if err != nil {
 		return hosts.Registered{}, err
 	}
-	port, err := portOf(d.Port)
+	port, err := portOf("port", d.Port)
 	if err != nil {
 		return hosts.Registered{}, err
 	}
@@ -326,7 +326,10 @@ type hostEditView struct {
 	Address, Port        string
 	WasProfile, WasNames string
 	WasAddress, WasPort  string
-	CertNames            []option
+	// Direct is where users reach a host with an agent past the gateway.
+	DirectAddress, DirectPort       string
+	WasDirectAddress, WasDirectPort string
+	CertNames                       []option
 }
 
 // showHostEdit renders the edit page, with why a form on it failed when
@@ -367,6 +370,9 @@ func (u *UI) showHostEdit(w http.ResponseWriter, r *http.Request, c hosts.Caller
 		if d.Agentless = h.Mode == hosts.ModeAgentless; d.Agentless {
 			d.Address, d.Port = h.Address, strconv.Itoa(h.Port)
 			d.WasAddress, d.WasPort = d.Address, d.Port
+		} else {
+			d.DirectAddress, d.DirectPort = h.DirectAddress, strconv.Itoa(h.DirectPort)
+			d.WasDirectAddress, d.WasDirectPort = d.DirectAddress, d.DirectPort
 		}
 	}
 	status := http.StatusOK
@@ -380,7 +386,13 @@ func (u *UI) showHostEdit(w http.ResponseWriter, r *http.Request, c hosts.Caller
 			// What the first page showed, not what is there now: only what was
 			// changed on the form is saved.
 			d.WasProfile, d.WasNames, d.WasAddress, d.WasPort = f.Get("was_profile"), f.Get("was_certificate_names"), f.Get("was_address"), f.Get("was_port")
+			d.WasDirectAddress, d.WasDirectPort = f.Get("was_direct_address"), f.Get("was_direct_port")
 			d.Address, d.Port = f.Get("address"), f.Get("port")
+			d.DirectAddress, d.DirectPort = f.Get("direct_address"), f.Get("direct_port")
+			if errors.Is(formErr, errDirectCleared) {
+				// Saving again sets the address again, as the message says.
+				d.WasDirectAddress, d.WasDirectPort = h.DirectAddress, strconv.Itoa(h.DirectPort)
+			}
 			pick(d.Profiles, f.Get("profile"))
 			pick(d.CertNames, f.Get("certificate_names"))
 		}
@@ -446,6 +458,10 @@ func (u *UI) saveHostLabels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// errDirectCleared is a new port for a direct address that another admin
+// took away since the page was made.
+var errDirectCleared = errors.New("ui: the host's direct address was taken away")
+
 func (u *UI) saveHostSettings(w http.ResponseWriter, r *http.Request) {
 	u.saveHostEdit(w, r, "settings", func(c hosts.Caller, id string, f url.Values) error {
 		var ch hosts.HostChange
@@ -457,12 +473,29 @@ func (u *UI) saveHostSettings(w http.ResponseWriter, r *http.Request) {
 			return &v
 		}
 		ch.Profile, ch.Address, ch.CertNames = changed("profile"), changed("address"), changed("certificate_names")
-		if p := changed("port"); p != nil {
-			n, err := portOf(*p)
+		ch.DirectAddress = changed("direct_address")
+		noAddress := strings.TrimSpace(f.Get("direct_address")) == ""
+		for name, to := range map[string]**int{"port": &ch.Port, "direct_port": &ch.DirectPort} {
+			if name == "direct_port" && noAddress && (ch.DirectAddress != nil || strings.TrimSpace(f.Get(name)) == "") {
+				// The port goes with the address.
+				continue
+			}
+			if p := changed(name); p != nil {
+				n, err := portOf(name, *p)
+				if err != nil {
+					return err
+				}
+				*to = &n
+			}
+		}
+		if ch.DirectPort != nil && ch.DirectAddress == nil && !noAddress {
+			h, err := u.hosts.Host(r.Context(), c, id)
 			if err != nil {
 				return err
 			}
-			ch.Port = &n
+			if h.State == hosts.StateActive && h.DirectAddress == "" {
+				return errDirectCleared
+			}
 		}
 		_, err := u.hosts.Update(r.Context(), c, id, ch)
 		return err

@@ -1,10 +1,9 @@
 {{/* A registered host's page (hosts.go, PRD §14.7): its health, what an
      admin has to decide (its SSH host keys, and that the gateway may become
      the only way in), the viewer's logins with Connect and the ssh command,
-     and the sessions they may see; beside them its labels and details.
-     Deregistering joins the header's actions with #76, which says what the
-     clean-up removes. What a host's agent says is quoted, apart from
-     Tidepool's own words. */}}
+     and the sessions they may see; beside them its labels and details. A
+     deregistered host's page says what its agent undid instead. What a
+     host's agent says is quoted, apart from Tidepool's own words. */}}
 {{define "head" -}}
   <link rel="stylesheet" href="{{asset "pages/panel.css"}}">
   <link rel="stylesheet" href="{{asset "pages/admin.css"}}">
@@ -34,6 +33,9 @@
         {{- end}}
         {{- with .EditHref}}
         <a id="host-edit" class="btn" href="{{.}}">Edit</a>
+        {{- end}}
+        {{- with .DeregisterHref}}
+        <a id="host-deregister" class="btn btn-danger" href="{{.}}">Deregister</a>
         {{- end}}
       </div>
       {{- end}}
@@ -126,6 +128,29 @@
         {{- end}}
       </section>
       {{- end}}
+      {{- with .Cleanup}}
+      <section class="card" aria-labelledby="cleanup-heading" data-host-cleanup>
+        <div class="card-head"><h2 id="cleanup-heading">Clean-up</h2></div>
+        <div class="card-body">
+          {{- if .Pending}}
+          <p>Its agent hasn't said yet that it removed what it set up on the host. It does that once it reaches the control server.{{if .RemoveHomes}} The homes of its accounts are to go too.{{end}}</p>
+          {{- if .Accounts}}
+          <p>Accounts it made there:</p>
+          <ul class="host-cleanup">{{range .Accounts}}<li class="mono">{{.}}</li>{{end}}</ul>
+          {{- end}}
+          {{- else}}
+          <p>{{if .Removed}}Its agent reported {{.At}} that it removed:{{else}}Its agent reported {{.At}} that it {{if .Left}}removed nothing{{else}}found nothing to remove{{end}}.{{end}}</p>
+          {{- with .Removed}}
+          <ul class="host-cleanup">{{range .}}<li><q>{{.}}</q></li>{{end}}</ul>
+          {{- end}}
+          {{- with .Left}}
+          <p>It left, for you to look at:</p>
+          <ul class="host-cleanup" data-host-left>{{range .}}<li><q>{{.}}</q></li>{{end}}</ul>
+          {{- end}}
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
       {{- if .ShowSessions}}
       {{template "sessions-card" .Sessions}}
       {{- end}}
@@ -154,6 +179,9 @@
           {{- with .WaysIn}}
           <dt class="muted">Ways in</dt><dd>{{.}}</dd>
           {{- end}}
+          {{- with .Direct}}
+          <dt class="muted">Direct logins</dt><dd class="wrap">{{.}}</dd>
+          {{- end}}
           {{- with .Recording}}
           <dt class="muted">Recording</dt><dd>{{.}}</dd>
           {{- end}}
@@ -165,7 +193,7 @@
       {{- with .SSHD}}
       <section class="card side-card" aria-labelledby="sshd-heading">
         <h2 id="sshd-heading" class="caption">Its sshd</h2>
-        <p class="muted small host-side-note">Without an agent, its <code>sshd_config</code> needs a <code>TrustedUserCAKeys</code> file with the keys <code>tidepool keys list</code> prints, and these lines above any Match block. Reload sshd after.</p>
+        <p class="muted small host-side-note">{{if $.Page.Gone}}It has no agent, so its sshd trusts Tidepool's SSH CA until you take these lines out of its settings and reload it.{{else}}Without an agent, its <code>sshd_config</code> needs a <code>TrustedUserCAKeys</code> file with the keys <code>tidepool keys list</code> prints, and these lines above any Match block. Reload sshd after.{{end}}</p>
         <pre class="host-lines">{{range .}}{{.}}
 {{end}}</pre>
       </section>

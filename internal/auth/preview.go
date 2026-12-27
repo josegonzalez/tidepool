@@ -80,9 +80,15 @@ func (s *Service) TrackPreviewGrant(ctx context.Context, g PreviewGrant) (contex
 
 // PreviewKey returns the key that signs preview cookies and tickets,
 // made from the session secret, so it changes when that does.
-func (s *Service) PreviewKey() []byte {
+func (s *Service) PreviewKey() []byte { return s.derivedKey("tidepool preview key v1") }
+
+// FormKey returns the key of the codes that forms send back to confirm what
+// a page showed, made from the session secret likewise.
+func (s *Service) FormKey() []byte { return s.derivedKey("tidepool form key v1") }
+
+func (s *Service) derivedKey(purpose string) []byte {
 	m := hmac.New(sha256.New, s.sessionSecret())
-	m.Write([]byte("tidepool preview key v1"))
+	m.Write([]byte(purpose))
 	return m.Sum(nil)
 }
 

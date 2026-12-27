@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -616,6 +617,68 @@ func TestWaysIn(t *testing.T) {
 		}
 	}
 	if ws := hostWarnings(agent, hosts.Enforcement{Problem: hosts.ProblemFailed, Error: "x\ny"}, hostView{}, true); len(ws) != 1 || ws[0].Said != "x y" {
+		t.Errorf("warnings = %+v", ws)
+	}
+}
+
+// TestHostDirect sets where users reach a host themselves.
+func TestHostDirect(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	id := s.host(`{"enforcement": "direct_allowed"}`, true)
+	page := "/hosts/" + id
+	hasNot(t, s.asAda(page), "Direct logins")
+	has(t, s.asAda(page+"/edit"), `name="direct_address" value=""`, `name="direct_port" value="22"`)
+	save := func(address, port string) *httptest.ResponseRecorder {
+		return s.send(http.MethodPost, page+"/settings", url.Values{"profile": {"p"}, "was_profile": {"p"}, "direct_address": {address}, "was_direct_address": {""},
+			"direct_port": {port}, "was_direct_port": {"22"}}, asAdmin...)
+	}
+	expectPage(t, save("127.0.0.1", "22"), http.StatusBadRequest, "direct_address", `name="direct_address" value="127.0.0.1"`, `name="was_direct_port" value="22"`)
+	expectPage(t, save("web1.example.com", "0"), http.StatusBadRequest, "direct_port: must be 1-65535")
+	expectRedirect(t, save("web1.example.com", "2022"), page+"?done=settings")
+	has(t, s.asAda(page), "Direct logins", "none at web1.example.com:2022: this Tidepool issues no certificates for them")
+	has(t, s.asAda(page+"/edit"), `value="web1.example.com"`, `value="2022"`)
+
+	h := hosts.Host{Mode: hosts.ModeAgent, DirectAddress: "web1.example.com", DirectPort: 2022}
+	for reason, want := range map[string]string{
+		"":                  "at web1.example.com:2022, with the entry tidepool ssh-config writes. The host itself records them, and whoever logs in with a shell can avoid that.",
+		hosts.DirectWaiting: "none at web1.example.com:2022: its agent hasn't said that its sshd takes them; it may not be connected, or be too old",
+		hosts.DirectProfile: "none at web1.example.com:2022: its profile allows logins only through the gateway",
+	} {
+		if got := directText(h, hosts.Direct{Reason: reason}); got != want {
+			t.Errorf("directText(%q) = %q, want %q", reason, got, want)
+		}
+	}
+	for reason, want := range map[string]string{hosts.DirectNoAddress: "none: no admin has set an address for them", hosts.DirectProfile: "", hosts.DirectAgentless: "", hosts.DirectOff: ""} {
+		if got := directText(hosts.Host{}, hosts.Direct{Reason: reason}); got != want {
+			t.Errorf("without an address, directText(%q) = %q, want %q", reason, got, want)
+		}
+	}
+
+	// Another admin took the address away: a new port says so, and is saved
+	// with the address the second time.
+	f := url.Values{"direct_address": {"web1.example.com"}, "was_direct_address": {"web1.example.com"}, "direct_port": {"2023"}, "was_direct_port": {"2022"},
+		"profile": {"p"}, "was_profile": {"p"}}
+	s.exec(`UPDATE hosts SET direct_address = '', direct_port = 22`)
+	expectPage(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), http.StatusConflict, "another admin took the direct address away",
+		`name="was_direct_address" value=""`, `name="was_direct_port" value="22"`, `value="web1.example.com"`, `value="2023"`)
+	f.Set("was_direct_address", "")
+	f.Set("was_direct_port", "22")
+	expectRedirect(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), page+"?done=settings")
+	has(t, s.asAda(page), "none at web1.example.com:2023")
+	// Without an address the port doesn't matter.
+	f = url.Values{"direct_address": {""}, "was_direct_address": {"web1.example.com"}, "direct_port": {""}, "was_direct_port": {"2023"}}
+	expectRedirect(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), page+"?done=settings")
+	has(t, s.asAda(page+"/edit"), `name="direct_address" value=""`, `name="direct_port" value="22"`)
+	// A new port alone isn't dropped unsaid.
+	f = url.Values{"direct_address": {""}, "was_direct_address": {""}, "direct_port": {"2600"}, "was_direct_port": {"22"},
+		"profile": {"p"}, "was_profile": {"p"}}
+	expectPage(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), http.StatusBadRequest, "direct_port: needs a direct_address", `value="2600"`)
+	f.Set("direct_port", "")
+	expectRedirect(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), page+"?done=settings")
+
+	failed := hosts.Enforcement{Direct: hosts.Direct{Reason: hosts.DirectFailed, Error: "old\nsshd"}}
+	if ws := hostWarnings(h, failed, hostView{}, true); len(ws) != 1 || ws[0].Said != "old sshd" {
 		t.Errorf("warnings = %+v", ws)
 	}
 }

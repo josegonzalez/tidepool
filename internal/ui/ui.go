@@ -176,12 +176,15 @@ type Options struct {
 
 // UI serves the web UI's pages and static files.
 type UI struct {
-	logger    *slog.Logger
-	feed      *activity.Feed
-	viewerFn  activity.ViewerFunc
-	clientIP  func(*http.Request) string
-	clock     clock.Clock
-	auth      *auth.Service
+	logger   *slog.Logger
+	feed     *activity.Feed
+	viewerFn activity.ViewerFunc
+	clientIP func(*http.Request) string
+	clock    clock.Clock
+	auth     *auth.Service
+	// formKey is the key of the codes that forms confirm with, nil without
+	// auth.
+	formKey   func() []byte
 	templates *templates.Service
 	providers *providers.Service
 	audit     *audit.Recorder
@@ -257,6 +260,10 @@ func newUI(o Options, load func() (*builtFiles, error)) (*UI, error) {
 	}
 	if u.reconcile != nil && (u.templates == nil || u.providers == nil) {
 		u.reconcile = nil
+	}
+	u.formKey = func() []byte { return nil }
+	if u.auth != nil {
+		u.formKey = u.auth.FormKey
 	}
 	if u.cfg == nil {
 		defaults := config.Default()

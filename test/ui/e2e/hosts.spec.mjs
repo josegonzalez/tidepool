@@ -180,6 +180,23 @@ test("hosts are registered, found, decided on and connected to", async ({ page, 
   await expect(member.page.locator("[data-host-asks]")).toContainText("root");
   await expect(member.page.getByRole("link", { name: "Connect" })).toHaveCount(0);
 
+  // Deregistered, the page says what is left to do.
+  await page.goto(db);
+  await page.getByRole("link", { name: "Deregister" }).click();
+  await shoot(page, "host-deregister");
+  // The longer name the button gets for a second confirmation fits a phone.
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.getByRole("button", { name: "Deregister" }).evaluate((el) => (el.textContent = "Deregister it all the same"));
+  for (const el of [page.getByRole("link", { name: "Cancel" }), page.getByRole("button", { name: "Deregister" })]) {
+    const box = await el.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+  }
+  await page.setViewportSize(desktop);
+  await page.getByRole("button", { name: "Deregister" }).click();
+  await expect(page.getByRole("status")).toContainText("The host is deregistered");
+  await expect(page.getByText("until you take these lines out")).toBeVisible();
+
   // A join token is shown once.
   await page.goto("/hosts/enroll");
   await page.getByLabel("Profile", { exact: true }).selectOption(profile);

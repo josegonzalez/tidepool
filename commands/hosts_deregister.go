@@ -181,6 +181,9 @@ func cleanupText(h gen.Host) string {
 	out := "Its agent removed what it set up on the host:"
 	if len(c.Removed) == 0 {
 		out = "Its agent found nothing to remove on the host."
+		if len(c.Left) > 0 {
+			out = "Its agent removed nothing on the host."
+		}
 	}
 	for _, it := range c.Removed {
 		out += "\n  " + it
