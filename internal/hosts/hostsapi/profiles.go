@@ -108,7 +108,7 @@ func (a *api) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 			"You %s %d times in the last hour, the most allowed; try again later.", often.What, often.Most))
 		return
 	}
-	if writeKeysErr(w, err) || writeHostErr(w, err) {
+	if writeKeysErr(w, err) || writeDirectErr(w, err) || writeHostErr(w, err) {
 		return
 	}
 	if se, ok := errors.AsType[*specError](err); ok {

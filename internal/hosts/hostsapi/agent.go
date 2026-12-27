@@ -67,9 +67,15 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 		case prefix != "":
 			name = &prefix
 		}
+		direct, err := agentDirectPlan(svc, r, id)
+		if err != nil {
+			log.Error("hosts: reading an agent's plan", slog.String("host", id), slog.String("error", err.Error()))
+			server.WriteError(w, http.StatusInternalServerError, "internal_error", "The server failed; the request ID names it in the server log.")
+			return
+		}
 		keys, bundle := trust()
 		server.WriteJSON(w, http.StatusOK, gen.AgentHostPlan{SshCaKeys: keys, CaBundle: string(bundle),
-			Enforcement: enforce, GatewaySshd: gatewaySSHD, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own, CertificateName: name,
+			Enforcement: enforce, GatewaySshd: gatewaySSHD, HostKeys: hostKeys, LoginMode: gen.AgentHostPlanLoginMode(mode), OwnLogins: own, CertificateName: name, Direct: direct,
 			Heartbeat: gen.AgentHeartbeatPlan{IntervalSeconds: int(hosts.HeartbeatEvery / time.Second),
 				Signals: []gen.AgentHeartbeatPlanSignals{}, Processes: []string{}}})
 	}
@@ -77,10 +83,11 @@ func AgentPlan(svc *hosts.Service, trust func() (sshCAKeys []string, caBundle []
 
 // MountAgent returns the function that adds POST /agent/host-names, which a
 // host's agent sends once it had sshd take certificates that name the host
-// (§7.35.3), or before it no longer does. Its access rule (an Agent rule) is
-// in internal/auth's route policy.
+// (§7.35.3), or before it no longer does, and POST /agent/host-direct, for
+// those of direct logins (§7.35.4). Their access rules (Agent rules) are in internal/auth's route policy.
 func MountAgent(svc *hosts.Service, log *slog.Logger) func(chi.Router) {
 	return func(r chi.Router) {
+		r.Post("/agent/host-direct", agentDirect(svc, log))
 		r.Post("/agent/host-names", func(w http.ResponseWriter, r *http.Request) {
 			agent, _ := enrollapi.AgentFrom(r.Context())
 			if agent.Identity.Kind != pki.KindHost {

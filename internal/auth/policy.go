@@ -219,6 +219,7 @@ var DefaultRules = map[string]Rule{
 	"POST /api/hosts/{id}/deregister":                       {Scope: ScopeVMControl},
 	"PATCH /api/admin/hosts/{id}":                           ruleAdmin,
 	"POST /api/admin/hosts/{id}/confirm-gateway-only":       ruleAdmin,
+	"POST /api/hosts/{id}/direct-certificates":              {Scope: ScopeVMControl},
 	"GET /api/hosts/{id}/host-keys":                         ruleRead,
 	"POST /api/hosts/{id}/host-keys":                        ruleAdmin,
 	"POST /api/admin/hosts/{id}/host-keys/{key_id}/accept":  ruleAdmin,
@@ -589,6 +590,7 @@ var DefaultRules = map[string]Rule{
 	"POST /agent/identity-token":            {Agent: true},
 	"POST /agent/store-session":             {Agent: true},
 	"POST /agent/host-names":                {Agent: true},
+	"POST /agent/host-direct":               {Agent: true},
 	// The tunnel (§7.6.2, #37).
 	"GET /agent/tunnel": {Agent: true},
 	// Agent binaries (§7.6.4, #40): cloud-init downloads one without

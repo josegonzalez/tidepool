@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -57,6 +58,14 @@ func TestSignUserCert(t *testing.T) {
 	e.clock.Advance(pki.UserCertLifetime)
 	if err := checker.CheckCert("tidepool:vm1:jose", c); err == nil {
 		t.Error("the certificate is still valid after its lifetime")
+	}
+
+	// One that ends before its time does, and never later.
+	for after, want := range map[time.Duration]time.Duration{time.Minute: time.Minute, 2 * pki.UserCertLifetime: pki.UserCertLifetime} {
+		now := e.clock.Now()
+		if c, err := p.SignUserCert(pki.UserCertRequest{Key: key, Principal: "x", Until: now.Add(after)}); err != nil || c.ValidBefore != uint64(now.Add(want).Unix()) {
+			t.Errorf("until %v = %+v, %v", after, c, err)
+		}
 	}
 
 	for _, bad := range []pki.UserCertRequest{{Principal: "x"}, {Key: key}} {

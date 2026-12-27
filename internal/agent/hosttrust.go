@@ -540,6 +540,11 @@ type sshdConf struct {
 	// certificates log in, or in a Match block undoes names, the agent's
 	// command for that.
 	principals, names string
+	// force is the first ForceCommand but none.
+	force string
+	// rootCommands is set when a setting, wherever it stands, lets root in
+	// only for set commands.
+	rootCommands bool
 }
 
 // scanSSHD reads conf, and the files it includes, into c. inMatch is set
@@ -576,6 +581,12 @@ func (s steps) scanSSHD(conf []byte, c *sshdConf, inMatch bool, depth int) error
 			if c.principals == "" && !none && (c.names == "" || strings.Join(args, " ") != c.names) {
 				c.principals = fmt.Sprintf("%s (in %s)", strings.Join(words, " "), cmp.Or(c.in, SSHDConfig))
 			}
+		case "forcecommand":
+			if c.force == "" && !strings.EqualFold(args[0], "none") {
+				c.force = fmt.Sprintf("%s (in %s)", strings.Join(words, " "), cmp.Or(c.in, SSHDConfig))
+			}
+		case "permitrootlogin":
+			c.rootCommands = c.rootCommands || strings.EqualFold(args[0], "forced-commands-only")
 		case "persourcepenaltyexemptlist":
 			if c.exempt == "" {
 				c.exempt = args[0]

@@ -61,7 +61,8 @@ func nameDirectives(command string) string {
 }
 
 // isNameLine reports whether a line of the agent's settings is one of
-// nameDirectives', for whichever host.
+// nameDirectives', for whichever host, or directLine, which must never stay
+// without them.
 func isNameLine(line string) bool {
 	w := sshdWords(line)
 	switch {
@@ -70,11 +71,11 @@ func isNameLine(line string) bool {
 	case len(w) == 2 && strings.EqualFold(w[0], nameUserSetting):
 		return w[1] == nameUser
 	}
-	return false
+	return isDirectLine(line)
 }
 
-// nameLines are the lines of nameDirectives in the agent's settings, "" for
-// none.
+// nameLines are the lines of nameDirectives in the agent's settings, with
+// directLine, "" for none.
 func nameLines(own []byte) string {
 	var out strings.Builder
 	for line := range strings.Lines(string(own)) {
@@ -86,7 +87,7 @@ func nameLines(own []byte) string {
 }
 
 // withNames is the agent's settings with these lines of nameDirectives, in
-// place of those they have. The exemption from sshd's penalties stays last.
+// place of those they have and of directLine. The exemption from sshd's penalties stays last.
 func withNames(own []byte, lines string) string {
 	var out strings.Builder
 	for line := range strings.Lines(agentLines(own)) {
@@ -476,17 +477,33 @@ func (a *Agent) leaveNames(ctx context.Context, id Identity) error {
 	if files, err := s.nameFiles(); err != nil || len(files) == 0 {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, stepTimeout)
-	defer cancel()
 	var p gen.AgentHostPlan
-	if err := a.do(ctx, http.MethodGet, "/agent/bootstrap", &id.Cert, nil, &p, maxPlan); err != nil {
+	rctx, cancel := context.WithTimeout(ctx, stepTimeout)
+	err := a.do(rctx, http.MethodGet, "/agent/bootstrap", &id.Cert, nil, &p, maxPlan)
+	cancel()
+	if err != nil {
 		return err
 	}
-	if p.CertificateName != nil && *p.CertificateName != "" {
-		return nil
-	}
+	knows := p.CertificateName != nil && *p.CertificateName != ""
 	a.hostSettings.Lock()
 	defer a.hostSettings.Unlock()
+	// The work on a plan may have kept the lock for as long as this.
+	ctx, cancel = context.WithTimeout(ctx, stepTimeout)
+	defer cancel()
+	if p.Direct == nil {
+		// Without the names' command the files would keep the gateway out,
+		// and that release takes the command out alone.
+		s.names = ""
+		if _, err := s.hostDirect(ctx, false); err != nil {
+			return err
+		}
+		if _, err := s.writeDirect(ctx, "", nil); err != nil {
+			return err
+		}
+	}
+	if knows {
+		return nil
+	}
 	// hostWork may have done it meanwhile.
 	files, err := s.nameFiles()
 	if err != nil {

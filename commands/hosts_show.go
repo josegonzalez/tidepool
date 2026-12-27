@@ -3,6 +3,8 @@ package commands
 import (
 	"cmp"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/josegonzalez/cli-skeleton/command"
@@ -72,6 +74,9 @@ func hostText(h gen.Host) string {
 				out += "; no admin has accepted its SSH host keys, so another host can put it on hold, and nobody could log in while it is closed (tidepool hosts confirm-gateway-only " + h.Name + ")"
 			}
 		}
+	}
+	if text := directText(h); text != "" {
+		out += "\nDirect:       " + text
 	}
 	if h.Access != nil {
 		out += "\nYou can use:  " + hostLoginsText(h.Access.Logins, h.Access.AnyLogin) + "\nYou can ask:  " + hostLoginsText(h.Access.CanRequest, h.Access.CanRequestAny)
@@ -159,6 +164,53 @@ func hostLoginsText(ls []gen.HostAccessLogin, anyLogin bool) string {
 
 // directLogins is what a host with direct_allowed doesn't do.
 const directLogins = "its own ways in are open besides the gateway; Tidepool doesn't record logins made with them, and issues no certificates for direct logins yet"
+
+// noDirect says why users can't log in to a host directly.
+var noDirect = map[gen.HostDirectReason]string{
+	gen.HostDirectReasonOff:         "this Tidepool issues no certificates for direct logins yet",
+	gen.HostDirectReasonAgentless:   "the host has no agent",
+	gen.HostDirectReasonGatewayOnly: "its profile allows logins only through the gateway",
+	gen.HostDirectReasonNoAddress:   "no admin has set an address for them",
+	gen.HostDirectReasonNoHostKey:   "Tidepool has no pinned host key for it",
+	gen.HostDirectReasonWaiting:     "its agent hasn't said that its sshd takes them; it may not be connected, or be too old",
+	gen.HostDirectReasonFailed:      "its agent couldn't have its sshd take them",
+}
+
+// directText says whether users may log in to the host past the gateway with
+// Tidepool's certificates, and where (PRD §7.35.4), "" for a host nobody set
+// that up for while there are none.
+func directText(h gen.Host) string {
+	d := h.Direct
+	if d == nil {
+		return ""
+	}
+	at := ""
+	if d.Address != nil && d.Port != nil {
+		at = net.JoinHostPort(*d.Address, strconv.Itoa(*d.Port))
+	}
+	if d.Available {
+		return "with certificates from Tidepool, at " + at
+	}
+	why := gen.HostDirectReason("")
+	if d.Reason != nil {
+		why = *d.Reason
+	}
+	if why == gen.HostDirectReasonOff && at == "" {
+		return ""
+	}
+	out := "no logins with certificates from Tidepool"
+	if at != "" {
+		out += " at " + at
+	}
+	out += ": " + cmp.Or(noDirect[why], string(why))
+	if d.Error != nil {
+		out += ": " + *d.Error
+	}
+	if why == gen.HostDirectReasonNoAddress {
+		out += " (tidepool hosts edit " + h.Name + " --direct-address <address>)"
+	}
+	return out
+}
 
 // notEnforced says why the gateway isn't, or may not stay, the only way in.
 var notEnforced = map[gen.HostEnforcementProblem]string{

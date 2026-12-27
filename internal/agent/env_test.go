@@ -78,6 +78,8 @@ type env struct {
 	syncPush string
 	// names answers POST /agent/host-names; a failure when nil.
 	names func(gen.AgentHostNames) (bool, error)
+	// direct hears POST /agent/host-direct.
+	direct func(gen.AgentHostDirect)
 	// messages are the control messages the agents sent, each its type
 	// and body.
 	messages []message
@@ -327,6 +329,17 @@ func newEnvWith(t *testing.T, limits server.AgentLimits, ro tunnel.RegistryOptio
 					return
 				}
 				server.WriteJSON(w, http.StatusOK, gen.AgentHostNamesAnswer{Accepted: ok})
+			})
+			r.Post("/agent/host-direct", func(w http.ResponseWriter, r *http.Request) {
+				var body gen.AgentHostDirect
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				e.mu.Lock()
+				direct := e.direct
+				e.mu.Unlock()
+				if direct != nil {
+					direct(body)
+				}
+				w.WriteHeader(http.StatusNoContent)
 			})
 			r.Get("/agent/sync", func(w http.ResponseWriter, _ *http.Request) {
 				e.mu.Lock()

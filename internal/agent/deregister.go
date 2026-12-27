@@ -377,6 +377,10 @@ func (a *Agent) cleanUp(ctx context.Context, host string, removeHomes bool, soFa
 	if _, err := s.sys.Stat(SSHCAFile); !errors.Is(err, fs.ErrNotExist) {
 		step("the trust in the SSH CA", stepTimeout, func(context.Context) (string, error) { return "", s.trustElsewhere() })
 	}
+	step("the direct logins", stepTimeout, func(ctx context.Context) (string, error) {
+		_, err := s.writeDirect(ctx, "", nil)
+		return "", err
+	})
 	step("sshd's settings", stepTimeout, func(ctx context.Context) (string, error) {
 		did, err := s.dropSettings(ctx)
 		if err == nil && s.unseen() {

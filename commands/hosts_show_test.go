@@ -38,6 +38,29 @@ func TestCertNamesText(t *testing.T) {
 	}
 }
 
+func TestDirectText(t *testing.T) {
+	t.Parallel()
+	address, port, why := "2001:db8::5", 2222, "a ForceCommand"
+	reason := func(r gen.HostDirectReason) *gen.HostDirectReason { return &r }
+	for want, d := range map[string]gen.HostDirect{
+		"\nDirect:       with certificates from Tidepool, at [2001:db8::5]:2222":                                                               {Address: &address, Port: &port, Available: true},
+		"no logins with certificates from Tidepool: no admin has set an address for them (tidepool hosts edit web --direct-address <address>)": {Reason: reason(gen.HostDirectReasonNoAddress)},
+		"no logins with certificates from Tidepool at [2001:db8::5]:2222: its agent couldn't have its sshd take them: a ForceCommand": {Address: &address, Port: &port,
+			Reason: reason(gen.HostDirectReasonFailed), Error: &why},
+		"[2001:db8::5]:2222: this Tidepool issues no certificates for direct logins yet": {Address: &address, Port: &port, Reason: reason(gen.HostDirectReasonOff)},
+		"from Tidepool: something new": {Reason: reason("something new")},
+	} {
+		if got := hostText(gen.Host{Name: "web", Direct: &d}); !strings.Contains(got, want) {
+			t.Errorf("%q doesn't say %q", got, want)
+		}
+	}
+	for _, h := range []gen.Host{{}, {Direct: &gen.HostDirect{Reason: reason(gen.HostDirectReasonOff)}}} {
+		if got := hostText(h); strings.Contains(got, "Direct") {
+			t.Errorf("%q speaks of direct logins", got)
+		}
+	}
+}
+
 func TestTrustText(t *testing.T) {
 	t.Parallel()
 	ok, failed, why := gen.HostCaTrustOk, gen.HostCaTrustFailed, "no sshd"

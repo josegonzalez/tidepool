@@ -313,6 +313,7 @@ func (a *Agent) forHost() bool {
 // made and ended as the control server asks (guest.go).
 func (a *Agent) hostWork(ctx context.Context, id Identity, keys bool) {
 	a.trustSaid, a.enforceSaid, a.namesRefused = "", "", time.Time{}
+	a.logins.opened()
 	// The accounts ended before are swept again (§7.35.3).
 	swept := make(chan struct{})
 	go func() { a.sweepGuests(ctx); close(swept) }()
@@ -440,14 +441,16 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 		msg, output := details(err)
 		a.log.Error("agent: having sshd trust the SSH CA failed; trying again with the next plan", slog.String("error", msg),
 			slog.String("output", output))
-		return a.untrustedNames(ctx, s, id, err)
+		soon := a.applyDirect(tctx, s, id, noDirect(p.Direct))
+		return a.untrustedNames(ctx, s, id, err) || soon
 	}
 	for _, d := range []string{did, exempted} {
 		if d != "" {
 			a.log.Info("agent: " + d)
 		}
 	}
-	return a.applyNames(tctx, s, id)
+	soon = a.applyNames(tctx, s, id)
+	return a.applyDirect(tctx, s, id, p.Direct) || soon
 }
 
 // maxWhy is the most that hostSSHD says of a reason.

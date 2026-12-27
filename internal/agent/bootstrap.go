@@ -1116,6 +1116,8 @@ type refreshStreams struct {
 	unmount func(ctx context.Context, s *tunnel.Stream)
 	// guest answers guest streams (§7.17.1, guest.go).
 	guest func(ctx context.Context, s *tunnel.Stream)
+	// direct answers direct streams (§7.35.4, hostdirect.go).
+	direct func(ctx context.Context, s *tunnel.Stream)
 	// homeApply answers home_apply streams (§7.9.2.1).
 	homeApply func(ctx context.Context, prev *homeseed.Preview) (homeseed.Result, error)
 	// dotfiles answers dotfiles streams (§7.20.1).
@@ -1139,7 +1141,12 @@ func (r refreshStreams) starter(typ string) func(ctx context.Context, h tunnel.H
 
 // ServeStream implements tunnel.StreamHandler.
 func (r refreshStreams) ServeStream(ctx context.Context, h tunnel.Header, s *tunnel.Stream) {
-	if r.host != nil && r.host() && h.Type != tunnel.TypeRefresh && (h.Type != tunnel.TypeGuest || r.guest == nil) {
+	host := r.host != nil && r.host()
+	if host && h.Type == tunnel.TypeDirect && r.direct != nil {
+		r.direct(ctx, s)
+		return
+	}
+	if host && h.Type != tunnel.TypeRefresh && (h.Type != tunnel.TypeGuest || r.guest == nil) {
 		r.next.ServeStream(ctx, h, s)
 		return
 	}

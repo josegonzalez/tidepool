@@ -26,12 +26,11 @@ import (
 	"github.com/josegonzalez/tidepool/internal/permissions"
 )
 
-func TestHostNames(t *testing.T) {
-	t.Parallel()
-	ok, terr := true, error(nil)
-	h := newHarness(t, func(o *hosts.Options) {
-		o.TryName = func(context.Context, hosts.Host, string) (bool, error) { return ok, terr }
-	})
+// agentAPI enrolls a host with the profile web, and returns its id and what
+// posts to the agents' routes as its agent.
+func (h *harness) agentAPI() (string, func(path, body string, status int, want string)) {
+	t := h.t
+	t.Helper()
 	ctx := audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: "U1"})
 	h.expect("ada", http.MethodPost, "/api/admin/host-profiles", `{"name":"web","spec":{}}`, http.StatusCreated)
 	joins := enroll.New(enroll.Options{Store: h.st, Recorder: audit.New(audit.Options{Store: h.st, Clock: clock.NewFake(start)}), PKI: h.pki,
@@ -61,9 +60,9 @@ func TestHostNames(t *testing.T) {
 		})
 	})
 	MountAgent(h.svc, slog.New(slog.DiscardHandler))(r)
-	post := func(body string, status int, want string) {
+	return in.Identity.ID, func(path, body string, status int, want string) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/agent/host-names", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req, err := enrollapi.Authenticator(joins)(req, leaf)
 		if err != nil {
@@ -73,9 +72,22 @@ func TestHostNames(t *testing.T) {
 			t.Errorf("%s = %d %s; want %d %s", body, got.StatusCode, got.Body, status, want)
 		}
 	}
+}
+
+func TestHostNames(t *testing.T) {
+	t.Parallel()
+	ok, terr := true, error(nil)
+	h := newHarness(t, func(o *hosts.Options) {
+		o.TryName = func(context.Context, hosts.Host, string) (bool, error) { return ok, terr }
+	})
+	id, postTo := h.agentAPI()
+	post := func(body string, status int, want string) {
+		t.Helper()
+		postTo("/agent/host-names", body, status, want)
+	}
 	show := func(user string) (out gen.Host) {
 		t.Helper()
-		h.expect(user, http.MethodGet, "/api/hosts/"+in.Identity.ID, "", http.StatusOK).JSON(t, &out)
+		h.expect(user, http.MethodGet, "/api/hosts/"+id, "", http.StatusOK).JSON(t, &out)
 		return out
 	}
 	post(`{"login":"root"}`, http.StatusOK, `"accepted":true`)
@@ -97,7 +109,6 @@ func TestHostNames(t *testing.T) {
 		post(body, http.StatusBadRequest, "bad_request")
 	}
 	post(`[]`, http.StatusBadRequest, "")
-	id := in.Identity.ID
 	for want, mode := range map[string]string{"unknown_host": "agentless", "accepted": "agent"} {
 		if _, err := h.st.DB().Exec(`UPDATE hosts SET mode = ? WHERE id = ?`, mode, id); err != nil {
 			t.Fatal(err)
@@ -120,7 +131,7 @@ func TestHostNames(t *testing.T) {
 	// An agent that asks without end is refused, but heard when its host
 	// stops taking the name.
 	for range 30 {
-		_, _, _ = h.svc.NamesCall(ctx, id, false)
+		_, _, _ = h.svc.NamesCall(t.Context(), id, false)
 	}
 	post(`{"login":"root"}`, http.StatusTooManyRequests, "rate_limited")
 	if _, err := h.st.DB().Exec(`CREATE TRIGGER no BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {

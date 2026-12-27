@@ -104,6 +104,15 @@ type Host struct {
 	// Address and Port are where an agentless host's sshd listens.
 	Address string
 	Port    int
+	// DirectAddress and DirectPort are where users reach a host with an
+	// agent themselves, past the gateway (§7.35.4), as an admin set them,
+	// "" for not at all. DirectReady says that its sshd lets in the direct
+	// logins, as its agent said on the tunnel that is open, and DirectError
+	// what keeps the agent from that, for admins only.
+	DirectAddress string
+	DirectPort    int
+	DirectReady   bool
+	DirectError   string
 	// State is StateActive or StateDeregistered.
 	State           string
 	AgentLastSeenAt time.Time
@@ -243,7 +252,8 @@ const hostQuery = `SELECT h.id, h.name, h.profile_id, coalesce(p.name, ''), h.mo
 	coalesce(h.gateway_only, 0), coalesce(h.enforce_error, ''), h.enforce_changed_at, coalesce(h.enforce_closed, 0),
 	h.enforce_reported_at, h.enforce_confirmed_at, coalesce((SELECT username FROM users WHERE id = h.enforce_confirmed_by), ''),
 	h.named_by_admin, h.cert_names, h.names_applied, h.names_error, h.health, h.health_error, h.health_changed_at,
-	h.cleanup, h.remove_homes, h.cleanup_removed, h.cleanup_left, h.cleanup_at
+	h.cleanup, h.remove_homes, h.cleanup_removed, h.cleanup_left, h.cleanup_at,
+	h.direct_address, h.direct_port, h.direct_ready, h.direct_error
 	FROM hosts h LEFT JOIN host_profiles p ON p.id = h.profile_id LEFT JOIN users u ON u.id = h.enrolled_by`
 
 func scanHost(sc scanner) (Host, error) {
@@ -255,7 +265,8 @@ func scanHost(sc scanner) (Host, error) {
 		&h.AgentVersion, &h.EnrolledBy, &h.EnrolledByName, &h.EnrolledAt, &h.UpdatedAt, &gone, &trust, &h.TrustMatchCA, &h.SSHDWarning, &changed,
 		&h.GatewayOnly, &h.EnforceError, &enforced, &h.EnforceClosed, &said, &confirmed, &h.ConfirmedBy, &h.NamedByAdmin,
 		&h.CertNames, &h.NamesApplied, &h.NamesError, &h.Health, &h.HealthError, &health,
-		&h.Cleanup.State, &h.Cleanup.RemoveHomes, &removed, &left, &cleaned)
+		&h.Cleanup.State, &h.Cleanup.RemoveHomes, &removed, &left, &cleaned,
+		&h.DirectAddress, &h.DirectPort, &h.DirectReady, &h.DirectError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Host{}, ErrNotFound
 	}
@@ -433,6 +444,9 @@ func hostView(h Host) map[string]any {
 	if h.Mode == ModeAgentless {
 		v["address"], v["port"] = h.Address, h.Port
 	}
+	if h.DirectAddress != "" {
+		v["direct_address"], v["direct_port"] = h.DirectAddress, h.DirectPort
+	}
 	return v
 }
 
@@ -508,7 +522,7 @@ func (s *Service) Register(ctx context.Context, c Caller, n NewHost) (Registered
 		}
 		now := s.clock.Now().UTC()
 		h := Host{ID: newID(), Name: n.Name, ProfileID: p.ID, ProfileName: p.Name, Mode: ModeAgentless, Health: HealthUnknown, Address: n.Address,
-			Port: n.Port, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now,
+			Port: n.Port, DirectPort: 22, State: StateActive, EnrolledBy: c.UserID, NamedByAdmin: true, EnrolledAt: now, UpdatedAt: now,
 			CertNames: n.CertNames}
 		_, err = tx.ExecContext(ctx, `INSERT INTO hosts (id, name, profile_id, mode, address, port, state, enrolled_by,
 			enrolled_at, updated_at, cert_names, named_by_admin, enrolled_by_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
@@ -672,6 +686,10 @@ type HostChange struct {
 	// Address and Port apply to an agentless host only.
 	Address *string
 	Port    *int
+	// DirectAddress and DirectPort apply to a host with an agent only; ""
+	// takes the address away.
+	DirectAddress *string
+	DirectPort    *int
 	// CertNames is what certificates for the host name (Host.CertNames).
 	CertNames *string
 }
@@ -684,8 +702,8 @@ func checkCertNames(v string) []string {
 	return []string{"certificate_names: must be host or login"}
 }
 
-// Update changes a live host's profile and what certificates for it name,
-// or an agentless host's address and port, audited as host.update. Only admins change hosts.
+// Update changes a live host's profile, what certificates for it name, and an
+// agentless host's address and port or the direct ones of another, audited as host.update. Only admins change hosts.
 func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange) (Host, error) {
 	if !c.Admin {
 		return Host{}, ErrForbidden
@@ -702,6 +720,7 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 	if ch.CertNames != nil {
 		problems = append(problems, checkCertNames(*ch.CertNames)...)
 	}
+	problems = append(problems, checkDirectAddress(ch.DirectAddress, ch.DirectPort)...)
 	if len(problems) > 0 {
 		return Host{}, invalid(problems...)
 	}
@@ -713,6 +732,9 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 		}
 		if (ch.Address != nil || ch.Port != nil) && h.Mode != ModeAgentless {
 			return ErrMode
+		}
+		if (ch.DirectAddress != nil || ch.DirectPort != nil) && h.Mode != ModeAgent {
+			return ErrNoAgent
 		}
 		before := hostView(h)
 		if ch.Profile != nil {
@@ -731,6 +753,18 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 		if ch.Port != nil {
 			h.Port = *ch.Port
 		}
+		if ch.DirectPort != nil {
+			h.DirectPort = *ch.DirectPort
+		}
+		if ch.DirectAddress != nil {
+			h.DirectAddress = *ch.DirectAddress
+		}
+		if h.DirectAddress == "" {
+			if ch.DirectPort != nil {
+				return invalid("direct_port: needs a direct_address")
+			}
+			h.DirectPort = 22
+		}
 		if ch.CertNames != nil {
 			if *ch.CertNames == CertNamesHost && h.CertNames != CertNamesHost && h.Mode == ModeAgent && h.NamesApplied {
 				return ErrNamesApplied
@@ -742,8 +776,8 @@ func (s *Service) Update(ctx context.Context, c Caller, id string, ch HostChange
 			return errUnchanged
 		}
 		h.UpdatedAt = s.clock.Now().UTC()
-		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET profile_id = ?, address = nullif(?, ''), port = ?, cert_names = ?, updated_at = ?
-			WHERE id = ?`, h.ProfileID, h.Address, h.Port, h.CertNames, h.UpdatedAt, h.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE hosts SET profile_id = ?, address = nullif(?, ''), port = ?, cert_names = ?, direct_address = ?,
+			direct_port = ?, updated_at = ? WHERE id = ?`, h.ProfileID, h.Address, h.Port, h.CertNames, h.DirectAddress, h.DirectPort, h.UpdatedAt, h.ID); err != nil {
 			return err
 		}
 		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "host.update", Target: hostTarget(h), Before: before, After: after})
