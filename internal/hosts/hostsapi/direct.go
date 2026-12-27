@@ -51,6 +51,10 @@ func writeDirectErr(w http.ResponseWriter, err error) bool {
 	var account *hosts.DirectAccountError
 	var often *hosts.DirectRateError
 	switch {
+	case errors.As(err, &off) && off.Reason == hosts.DirectWaiting:
+		// It may take them again in a moment, and one that has a certificate
+		// can still use it.
+		server.WriteError(w, http.StatusConflict, "direct_waiting", directReasons[off.Reason]+" Try again, or connect through the gateway.")
 	case errors.As(err, &off):
 		server.WriteError(w, http.StatusConflict, "direct_unavailable", directReasons[off.Reason]+" Connect through the gateway.")
 	case errors.Is(err, hosts.ErrDirectRoot):
@@ -131,9 +135,10 @@ func agentDirectPlan(svc *hosts.Service, r *http.Request, id string) (*gen.Agent
 	if err != nil || !ok {
 		return nil, err
 	}
-	out := &gen.AgentHostDirectPlan{Enabled: on, Revision: set.Revision, Logins: make([]gen.AgentHostDirectLogin, len(set.Logins))}
+	out := &gen.AgentHostDirectPlan{Enabled: on, Revision: set.Revision, Logins: make([]gen.AgentHostDirectLogin, len(set.Logins)), Ended: set.Ended}
 	for i, l := range set.Logins {
-		out.Logins[i] = gen.AgentHostDirectLogin{Lease: l.Lease, Login: l.Login, AgentForwarding: l.AgentForwarding}
+		out.Logins[i] = gen.AgentHostDirectLogin{Lease: l.Lease, Login: l.Login, AgentForwarding: l.AgentForwarding,
+			Recording: gen.AgentHostDirectLoginRecording(l.Recording)}
 	}
 	return out, nil
 }

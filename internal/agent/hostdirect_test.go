@@ -129,7 +129,7 @@ func TestWriteDirect(t *testing.T) {
 		return opts + `,command="/opt/tidepool session-record --direct ` + lease + `" tidepool:direct:h1:` + login + ":" + lease + "\n"
 	}
 	write := func(list ...directLogin) error { _, err := s.writeDirect(t.Context(), "h1", list); return err }
-	if err := write(directLogin{leaseA, "deploy", true}, directLogin{leaseB, "deploy", false}, directLogin{leaseB, "ada", false}); err != nil {
+	if err := write(directLogin{Lease: leaseA, Login: "deploy", Agent: true}, directLogin{Lease: leaseB, Login: "deploy"}, directLogin{Lease: leaseB, Login: "ada"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := m.Read(DirectDir+"/deploy"), line("deploy", leaseA, "restrict,pty,agent-forwarding")+line("deploy", leaseB, "restrict,pty"); got != want {
@@ -144,16 +144,16 @@ func TestWriteDirect(t *testing.T) {
 	if err := os.Chmod(m.Path(DirectDir+"/ada"), 0o666); err != nil { //nolint:gosec // G302: what is mended
 		t.Fatal(err)
 	}
-	if err := write(directLogin{leaseB, "ada", false}); err != nil {
+	if err := write(directLogin{Lease: leaseB, Login: "ada"}); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(m.Path(DirectDir + "/ada")); err != nil || info.Mode() != 0o644 || m.Read(DirectDir+"/deploy") != "" {
 		t.Errorf("ada %v, %v, deploy %q", info, err, m.Read(DirectDir+"/deploy"))
 	}
 	// Nothing leaves the folder or its line, and the others still count.
-	for _, l := range []directLogin{{leaseA, "../sshd_config", false}, {leaseA, "a/b", false}, {leaseA, "", false}, {leaseA, ".", false},
-		{leaseA, "a\nb", false}, {leaseA, "Deploy", false}, {leaseA + "\" x", "deploy", false}, {"", "deploy", false}, {"a b", "deploy", false}} {
-		if err := write(l, directLogin{leaseB, "ada", false}); err == nil {
+	for _, l := range []directLogin{{Lease: leaseA, Login: "../sshd_config"}, {Lease: leaseA, Login: "a/b"}, {Lease: leaseA, Login: ""}, {Lease: leaseA, Login: "."},
+		{Lease: leaseA, Login: "a\nb"}, {Lease: leaseA, Login: "Deploy"}, {Lease: leaseA + "\" x", Login: "deploy"}, {Lease: "", Login: "deploy"}, {Lease: "a b", Login: "deploy"}} {
+		if err := write(l, directLogin{Lease: leaseB, Login: "ada"}); err == nil {
 			t.Errorf("%+v passed", l)
 		}
 		des, err := os.ReadDir(m.Path(DirectDir))
@@ -161,7 +161,7 @@ func TestWriteDirect(t *testing.T) {
 			t.Errorf("%+v left %v, %v", l, des, err)
 		}
 	}
-	if _, err := s.writeDirect(t.Context(), "h1:x", []directLogin{{leaseA, "ada", false}}); err == nil {
+	if _, err := s.writeDirect(t.Context(), "h1:x", []directLogin{{Lease: leaseA, Login: "ada"}}); err == nil {
 		t.Error("a host that can't be one passed")
 	}
 	if err := write(); err != nil {
@@ -174,7 +174,7 @@ func TestWriteDirect(t *testing.T) {
 		t.Errorf("none again = %v", err)
 	}
 	s.self = ""
-	if err := write(directLogin{leaseA, "ada", false}); err != nil || !strings.Contains(m.Read(DirectDir+"/ada"), DefaultExecutable+" session-record") {
+	if err := write(directLogin{Lease: leaseA, Login: "ada"}); err != nil || !strings.Contains(m.Read(DirectDir+"/ada"), DefaultExecutable+" session-record") {
 		t.Errorf("no path of its own: %v, %q", err, m.Read(DirectDir+"/ada"))
 	}
 }
@@ -188,9 +188,9 @@ func TestDirectLoginsInOrder(t *testing.T) {
 	put := func(rev int64, logins ...string) error {
 		var list []directLogin
 		for _, login := range logins {
-			list = append(list, directLogin{leaseA, login, false})
+			list = append(list, directLogin{Lease: leaseA, Login: login})
 		}
-		_, err := l.put(t.Context(), s, "h1", rev, list)
+		_, err := l.put(t.Context(), s, "h1", rev, list, nil)
 		return err
 	}
 	has := func() (out []string) {
@@ -314,7 +314,7 @@ func (fullSystem) WriteFile(string, []byte, fs.FileMode) error { return syscall.
 func TestWriteDirectFull(t *testing.T) {
 	t.Parallel()
 	s, m := newSteps(t)
-	a, b := directLogin{leaseA, "deploy", false}, directLogin{leaseB, "deploy", false}
+	a, b := directLogin{Lease: leaseA, Login: "deploy"}, directLogin{Lease: leaseB, Login: "deploy"}
 	for name, tc := range map[string]struct {
 		before, now []directLogin
 		stays       bool
@@ -405,13 +405,13 @@ func TestPutOlder(t *testing.T) {
 	t.Parallel()
 	s, m := newSteps(t)
 	l := &hostDirectLogins{ready: true}
-	if _, err := l.put(t.Context(), s, "h1", 2, []directLogin{{leaseA, "ada", false}}); err != nil {
+	if _, err := l.put(t.Context(), s, "h1", 2, []directLogin{{Lease: leaseA, Login: "ada"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.writeDirect(t.Context(), "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.put(t.Context(), s, "h1", 1, []directLogin{{leaseB, "bo", false}}); err != nil {
+	if _, err := l.put(t.Context(), s, "h1", 1, []directLogin{{Lease: leaseB, Login: "bo"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(m.Read(DirectDir+"/ada"), leaseA) || m.Read(DirectDir+"/bo") != "" || l.revision != 2 {
@@ -453,7 +453,7 @@ func TestDirectRoot(t *testing.T) {
 				return err
 			})
 		}
-		refused, err := s.writeDirect(t.Context(), "h1", []directLogin{{leaseA, "root", false}, {leaseB, "root", false}, {leaseA, "toor", false}, {leaseA, "deploy", false}})
+		refused, err := s.writeDirect(t.Context(), "h1", []directLogin{{Lease: leaseA, Login: "root"}, {Lease: leaseB, Login: "root"}, {Lease: leaseA, Login: "toor"}, {Lease: leaseA, Login: "deploy"}})
 		if (err != nil) != tc.fails || !slices.Equal(refused, tc.refused) {
 			t.Errorf("%s: refused %q, %v", name, refused, err)
 		}

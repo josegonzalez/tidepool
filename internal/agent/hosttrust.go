@@ -51,6 +51,16 @@ const sshdUnseenName = "sshd-unseen"
 var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; it may have stopped, so start it, or if it runs, run it as ssh.service or sshd.service, or else with " +
 	SSHDPIDFile + " as its pid file, without -f, with a PATH in its environment, in the host's own mount namespace and alone on its port")
 
+// movedError is errUnseen for an sshd that may have read other settings than
+// the agent checked, as someone changed them meanwhile.
+type movedError struct{}
+
+func (movedError) Error() string {
+	return "sshd's settings changed while the agent had sshd read them, so it may have read others; trying again with the next plan"
+}
+
+func (movedError) Is(target error) bool { return target == errUnseen }
+
 // sshdEdit is a change of one file: what it held, if it existed, and
 // what the agent puts there.
 type sshdEdit struct {
@@ -120,13 +130,14 @@ func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 	if _, err := s.writeIfChanged(SSHCAFile, data, 0o644); err != nil {
 		return "", fmt.Errorf("writing the SSH CA's keys: %w", err)
 	}
+	stamp := s.settingsStamp()
 	used, err := s.sshdTrusts(ctx, sshd)
 	if err != nil {
 		return "", err
 	}
 	if used == SSHCAFile {
 		if s.unseen() {
-			did, err := s.reloadHost(ctx)
+			did, err := s.reloadChecked(ctx, stamp)
 			if err != nil {
 				return "", err
 			}
@@ -281,6 +292,7 @@ func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, liv
 		}
 		return "", err
 	}
+	stamp := s.settingsStamp()
 	out := newTail(maxStepOutput)
 	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
 		return fail(&outputError{err: fmt.Errorf("sshd refuses the new configuration, so the old one was put back: %w", err), output: out.String()})
@@ -288,7 +300,7 @@ func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, liv
 	if err := after(ctx); err != nil {
 		return fail(err)
 	}
-	did, err := s.reloadHost(ctx)
+	did, err := s.reloadChecked(ctx, stamp)
 	if err != nil && ctx.Err() != nil {
 		// sshd may have read them, so the note stays, for the next plan to
 		// have it read the old ones.
@@ -317,10 +329,20 @@ func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, liv
 
 // reloadHost has a registered host's sshd read its settings and says what
 // it did. When it sees no sshd to tell, or one whose port a user could
-// take meanwhile (openPortError) or took (lostAddrsError), that is errUnseen, and it stays
+// take meanwhile (openPortError) or took (lostAddrsError), or one that may have read other settings (movedError), that is errUnseen, and it stays
 // noted (unseen) until an sshd was told.
 func (s steps) reloadHost(ctx context.Context) (string, error) {
+	return s.reloadChecked(ctx, s.settingsStamp())
+}
+
+// reloadChecked is reloadHost for settings that were checked when their
+// stamp was this one. An sshd that starts by itself while someone changes
+// them may have read others, so then it is a movedError.
+func (s steps) reloadChecked(ctx context.Context, stamp string) (string, error) {
 	did, state, err := s.reloadSSHD(ctx)
+	if err == nil && state == sshdTold && s.settingsStamp() != stamp {
+		err = movedError{}
+	}
 	if err != nil && !errors.Is(err, errUnseen) {
 		return "", err
 	}

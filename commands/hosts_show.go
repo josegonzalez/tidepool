@@ -163,11 +163,14 @@ func hostLoginsText(ls []gen.HostAccessLogin, anyLogin bool) string {
 }
 
 // directLogins is what a host with direct_allowed doesn't do.
-const directLogins = "its own ways in are open besides the gateway; Tidepool doesn't record logins made with them, and issues no certificates for direct logins yet"
+const directLogins = "its own ways in are open besides the gateway, and Tidepool doesn't record logins made with them"
+
+// avoidable is who can avoid being recorded in a direct login.
+const avoidable = "the host itself records them, and whoever logs in with a shell can avoid that"
 
 // noDirect says why users can't log in to a host directly.
 var noDirect = map[gen.HostDirectReason]string{
-	gen.HostDirectReasonOff:         "this Tidepool issues no certificates for direct logins yet",
+	gen.HostDirectReasonOff:         "this Tidepool issues no certificates for direct logins",
 	gen.HostDirectReasonAgentless:   "the host has no agent",
 	gen.HostDirectReasonGatewayOnly: "its profile allows logins only through the gateway",
 	gen.HostDirectReasonNoAddress:   "no admin has set an address for them",
@@ -189,7 +192,7 @@ func directText(h gen.Host) string {
 		at = net.JoinHostPort(*d.Address, strconv.Itoa(*d.Port))
 	}
 	if d.Available {
-		return "with certificates from Tidepool, at " + at
+		return "with certificates from Tidepool, at " + at + "; " + avoidable
 	}
 	why := gen.HostDirectReason("")
 	if d.Reason != nil {

@@ -328,6 +328,7 @@ func New(o Options) (*Agent, error) {
 	a.sync.noteNew = a.boot.noteSyncNew
 	a.direct = newDirectSessions(o.System, o.StateDir, o.Executable, o.DirectSocket, a.clock, a.log,
 		Backoff{Min: a.backoff.Min, Max: a.backoff.Max, Rand: a.backoff.Rand})
+	a.logins.sessions = a.direct
 	a.direct.homeNotice, a.direct.shellOutput = a.homes.notice, a.boot.keepLoginShellOutput
 	a.direct.agentSocket = newContainerSockets(containers, o.Executable).open
 	// A registered host's sshd is its operator's, who turns this on.
@@ -388,6 +389,7 @@ func (a *Agent) removeOutputs() {
 func (a *Agent) Run(ctx context.Context) error {
 	if a.forHost() {
 		a.forgetServer()
+		a.direct.forLeases()
 	}
 	// A dotfiles run the owner asked for ends with the agent, also when
 	// Run returns by itself.

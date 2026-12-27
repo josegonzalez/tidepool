@@ -62,12 +62,12 @@ func TestDirectRecordingStoresTemplateRetention(t *testing.T) {
 	e.lookupFn = func(gateway.Target) (TargetInfo, error) {
 		return TargetInfo{OwnerID: u.ID, Policy: PolicyOutput, Retention: Retention{ArchiveAfter: time.Hour}}, nil
 	}
-	s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: "ret1", Kind: KindSSH, Login: directLogin(u), PTY: true})
+	s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: "ret1", Kind: KindSSH, Login: directLogin(u), PTY: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cast := []byte(`{"version":2,"width":80,"height":24}` + "\n")
-	if _, err := e.svc.AppendDirect(e.ctx, vm, s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
+	if _, err := e.svc.AppendDirect(e.ctx, vmID(vm), s.ID, 0, bytes.NewReader(cast), int64(len(cast))); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedRetention(t, e, s.ID); got != [3]int64{3600, 30 * 86400, 0} {

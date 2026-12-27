@@ -200,10 +200,10 @@ func TestDirectCertificate(t *testing.T) {
 	if !slices.Equal(c.ValidPrincipals, []string{want}) || len(e.sets) != 1 || c.ValidBefore != uint64(start.Add(90*time.Minute).Unix()) {
 		t.Errorf("again = %v, %d sets", c.ValidPrincipals, len(e.sets))
 	}
-	// One later has another.
+	// So has one after it expired, which the agent is given again.
 	e.clock.Advance(time.Hour)
 	_, c = e.must("deploy")
-	if slices.Equal(c.ValidPrincipals, []string{want}) || len(e.given()) != 1 {
+	if !slices.Equal(c.ValidPrincipals, []string{want}) || len(e.given()) != 1 || len(e.sets) != 2 {
 		t.Errorf("after the lease = %v, %+v", c.ValidPrincipals, e.given())
 	}
 
@@ -261,7 +261,7 @@ func TestDirectRefused(t *testing.T) {
 		"an account that can't be made": {func(e *directEnv) { e.accountErr = &DirectAccountError{Message: "taken"} }, "bob", &DirectAccountError{Message: "taken"}, ""},
 		"an agent that doesn't answer":  {func(e *directEnv) { e.agentErr = errors.New("gone") }, "deploy", ErrDirectAgent, ""},
 		"too many of theirs":            {func(e *directEnv) { e.fill("u2", directPerUser) }, "deploy", ErrDirectLimit, ""},
-		"too many":                      {func(e *directEnv) { e.fill("u3", tunnel.MaxDirectLogins) }, "deploy", ErrDirectLimit, ""},
+		"too many":                      {func(e *directEnv) { e.fill("u1", tunnel.MaxDirectLogins) }, "deploy", ErrDirectLimit, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -291,10 +291,11 @@ func TestDirectRefused(t *testing.T) {
 	}
 }
 
-// fill adds n leases of the user's to h1.
+// fill adds n leases of the user's to h1, each with a key of theirs.
 func (e *directEnv) fill(user string, n int) {
 	for i := range n {
-		e.exec(`INSERT INTO host_direct_leases (id, host_id, user_id, login, fingerprint, created_at, expires_at) VALUES (?, 'h1', ?, 'x', ?, ?, ?)`,
+		e.exec(`INSERT INTO ssh_keys (id, user_id, public_key, fingerprint, created_via, created_at) VALUES (?1, ?2, ?1, ?1, 'session', ?3)`, fmt.Sprint(i), user, start)
+		e.exec(`INSERT INTO host_direct_leases (id, host_id, user_id, login, fingerprint, created_at, expires_at) VALUES (?, 'h1', ?, 'deploy', ?, ?, ?)`,
 			fmt.Sprintf("l%d", i), user, fmt.Sprint(i), start, start.Add(time.Hour))
 	}
 }
@@ -465,6 +466,47 @@ func TestDirectGrant(t *testing.T) {
 	var n int
 	if err := e.st.DB().QueryRow(`SELECT count(*) FROM host_direct_leases`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d kept, %v", n, err)
+	}
+}
+
+// TestDirectGrantCutShort: where a grant's sessions go on after it, one that a
+// lower limit ends early lets nobody new in, though the lease was to last.
+func TestDirectGrantCutShort(t *testing.T) {
+	t.Parallel()
+	e := newDirectEnv(t)
+	var profile string
+	if err := e.st.DB().QueryRow(`SELECT profile_id FROM hosts WHERE id = 'h1'`).Scan(&profile); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(most string) {
+		t.Helper()
+		spec := hspec(t, strings.TrimSuffix(directSpec, "}")+`,"grant_expiry":"continue","jit_max_duration":"`+most+`"}`)
+		if _, err := e.svc.UpdateProfile(t.Context(), "u1", profile, ProfileChange{Spec: &spec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("2h")
+	e.addGrant(Grant{Login: "root", ExpiresAt: start.Add(2 * time.Hour)}, "h1")
+	e.must("root")
+	e.clock.Advance(10 * time.Minute)
+	e.end()
+	if e.left() != "root" {
+		t.Fatalf("left %q", e.left())
+	}
+	before, _, _, _ := e.svc.DirectPlan(t.Context(), "h1")
+	publish("5m")
+	if err := e.svc.EndGrants(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.end()
+		after, _, _, err := e.svc.DirectPlan(t.Context(), "h1")
+		if err != nil || len(after.Logins) != 0 || len(after.Ended) != 0 || after.Revision != before.Revision+1 {
+			t.Errorf("plan = %+v after %d, %v", after, before.Revision, err)
+		}
+	}
+	if slices.Contains(e.actions(), "host.direct.end") {
+		t.Error("the open sessions end")
 	}
 }
 

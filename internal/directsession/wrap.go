@@ -21,6 +21,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/devcontainer"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/mosh"
 )
@@ -31,6 +32,10 @@ type WrapOptions struct {
 	// a direct mosh session's shell, or Command when it has one.
 	Mosh    bool
 	Command []string
+	// Lease is set for a direct login to a registered host (§7.35.4), whose
+	// accounts keep the login shells they have there: the session runs the
+	// one sshd names in SHELL, and never enters a devcontainer.
+	Lease string
 	// Getenv reads the environment; os.Getenv when nil. sshd sets
 	// SSH_ORIGINAL_COMMAND to what the client asked for, and
 	// SSH_CONNECTION, SSH_TTY and SSH_USER_AUTH.
@@ -127,6 +132,7 @@ const (
 		"connect through the Tidepool gateway instead"
 	msgTooLong = "the command is too long: a direct session to this server takes at most 128 KiB; " +
 		"put it in a file on the server and run that"
+	msgNoMosh    = "mosh isn't available for direct logins to a registered host; connect through the Tidepool gateway instead"
 	msgAgentGone = "the Tidepool agent that records this session stopped, so the session ended"
 )
 
@@ -172,7 +178,11 @@ func Wrap(ctx context.Context, o WrapOptions) int {
 	w.o.Environ = append(without(without(o.Environ, "SSH_ORIGINAL_COMMAND"), "SHELL"), "SHELL="+w.o.Shell)
 	original := o.Getenv("SSH_ORIGINAL_COMMAND")
 	if !o.Mosh {
-		if rest, ok := mosh.CutRemoteIP(original); ok {
+		rest, ok := mosh.CutRemoteIP(original)
+		if o.Lease != "" && (ok || mosh.Match(original)) {
+			return w.fail(msgNoMosh)
+		}
+		if ok {
 			// The client asked for the server's address, as the command
 			// it sent would have printed it.
 			if conn := o.Getenv("SSH_CONNECTION"); conn != "" {
@@ -232,9 +242,16 @@ func (w *wrapper) accountShell() string {
 	if w.o.Shell != "" {
 		return w.o.Shell
 	}
-	for _, file := range w.shellFiles(os.Getuid()) {
-		if s, err := ReadShellFile(file); err == nil {
+	if w.o.Lease != "" {
+		s := w.o.Getenv("SHELL")
+		if info, err := os.Stat(s); err == nil && path.IsAbs(s) && info.Mode().IsRegular() && !IsShell(s) {
 			return s
+		}
+	} else {
+		for _, file := range w.shellFiles(os.Getuid()) {
+			if s, err := ReadShellFile(file); err == nil {
+				return s
+			}
 		}
 	}
 	for _, s := range fallbackShells {
@@ -260,7 +277,7 @@ func (w *wrapper) shellFiles(uid int) []string {
 
 // plan is the Hello for the session and the program it runs.
 func (w *wrapper) plan(original string) (Hello, []string, error) {
-	h := Hello{ClientAddr: clientAddr(w.o.Getenv("SSH_CONNECTION")), Mosh: w.o.Mosh, Key: w.key()}
+	h := Hello{ClientAddr: clientAddr(w.o.Getenv("SSH_CONNECTION")), Mosh: w.o.Mosh, Key: w.key(), Lease: w.o.Lease}
 	h.PTY = term.IsTerminal(int(w.o.Stdin.Fd()))
 	if h.PTY {
 		h.Term = w.o.Getenv("TERM")
@@ -450,10 +467,14 @@ func (w *wrapper) run(ctx context.Context, h Hello, argv []string) int {
 	// devcontainer is planned only once the agent records it, so nothing
 	// the docker CLI runs is unrecorded, and gets them through the env
 	// file.
-	env := w.o.secretEnv(w.o.Environ)
+	env := w.o.Environ
 	var extra []*os.File
-	plan := w.enterDirect(ctx, h)
-	defer w.agent.close()
+	defer func() { w.agent.close() }()
+	var plan *devcontainer.Plan
+	if w.o.Lease == "" {
+		env = w.o.secretEnv(env)
+		plan = w.enterDirect(ctx, h)
+	}
 	if plan != nil {
 		argv, env = append([]string{plan.Path}, plan.Argv...), plan.Env
 		envFile, err := envPipe(plan)

@@ -61,15 +61,18 @@ const (
 	// directKept is how long an ended lease is kept, to tell whose a
 	// session opened with it is.
 	directKept = 30 * 24 * time.Hour
+	// directEndedFor is how long an agent is told of a lease that ended
+	// without a session the control server knows of.
+	directEndedFor = 10 * time.Minute
 	// directEvery is how often RunDirect looks at every lease, besides when
 	// it is told that something changed.
 	directEvery = time.Minute
 	// directAgentTimeout bounds giving a host's agent its leases.
 	directAgentTimeout = 15 * time.Second
 	// directCerts and directCertEvery bound the certificates a user asks
-	// for: one is good for an hour.
-	directCerts     = 60
-	directCertEvery = 10 * time.Second
+	// for: enough for a tool that logs in to hundreds of hosts at once.
+	directCerts     = 300
+	directCertEvery = 2 * time.Second
 	// directReports and directReportEvery bound what an agent says of them.
 	directReports     = 30
 	directReportEvery = 10 * time.Second
@@ -166,10 +169,19 @@ func (s *Service) directOf(h Host, p Profile, keys []string) Direct {
 type directLease struct {
 	id, host, user, login, fingerprint string
 	forwarding                         bool
-	expires                            time.Time
+	// sudo says that the login came with it, grant is the one that gave it,
+	// "" for none, and recording how the sessions are recorded.
+	sudo             bool
+	grant, recording string
+	expires          time.Time
 }
 
-const leaseQuery = `SELECT id, host_id, user_id, login, fingerprint, agent_forwarding, expires_at FROM host_direct_leases WHERE ended_at IS NULL`
+const leaseQuery = `SELECT id, host_id, user_id, login, fingerprint, agent_forwarding, sudo, login_grant, recording, expires_at
+	FROM host_direct_leases l WHERE ended_at IS NULL`
+
+// leaseOpen is that a session logged in with the lease and hasn't ended, as
+// far as the host's agent has said.
+const leaseOpen = `EXISTS (SELECT 1 FROM sessions WHERE direct_lease = l.id AND sessions.ended_at IS NULL)`
 
 func directLeases(ctx context.Context, q querier, where string, args ...any) ([]directLease, error) {
 	rows, err := q.QueryContext(ctx, leaseQuery+where+` ORDER BY created_at, id`, args...)
@@ -180,7 +192,7 @@ func directLeases(ctx context.Context, q querier, where string, args ...any) ([]
 	var out []directLease
 	for rows.Next() {
 		var l directLease
-		if err := rows.Scan(&l.id, &l.host, &l.user, &l.login, &l.fingerprint, &l.forwarding, &l.expires); err != nil {
+		if err := rows.Scan(&l.id, &l.host, &l.user, &l.login, &l.fingerprint, &l.forwarding, &l.sudo, &l.grant, &l.recording, &l.expires); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -325,7 +337,11 @@ func (s *Service) DirectCertificate(ctx context.Context, userID, hostID, login s
 		if d, err = s.mayDirect(ctx, tx, c, hostID, login, fp); err != nil {
 			return err
 		}
-		l, err = s.leaseTx(ctx, tx, d, directLease{host: hostID, user: userID, login: login, fingerprint: fp, forwarding: d.forwarding})
+		// One that lost something since isn't to go on with less.
+		if err = s.endLeases(ctx, tx, userID, hostID); err != nil {
+			return err
+		}
+		l, err = s.leaseTx(ctx, tx, d, directLease{host: hostID, user: userID, login: login, fingerprint: fp})
 		return err
 	})
 	if err != nil {
@@ -404,10 +420,13 @@ func (s *Service) mayDirect(ctx context.Context, tx *sql.Tx, c Caller, hostID, l
 
 // leaseTx makes the lease l, or has the one there is last longer. It lasts as
 // long as a certificate made now, and no longer than a grant the login needs.
+// One that expired is used again, as its certificates are over.
 func (s *Service) leaseTx(ctx context.Context, tx *sql.Tx, d directAccess, l directLease) (directLease, error) {
 	now := s.clock.Now().UTC()
+	l.forwarding, l.sudo, l.recording = d.forwarding, d.IsOwn(l.login) && d.Sudo, d.Recording(l.login)
+	l.grant, _ = d.Grants(l.login)
 	l.expires = now.Add(pki.UserCertLifetime)
-	if ends, ok := d.Ends(l.login, d.IsOwn(l.login) && d.Sudo); ok {
+	if ends, ok := d.Ends(l.login, l.sudo); ok {
 		l.expires = minTime(l.expires, ends.UTC())
 	}
 	if !l.expires.After(now) {
@@ -418,47 +437,41 @@ func (s *Service) leaseTx(ctx context.Context, tx *sql.Tx, d directAccess, l dir
 		return directLease{}, err
 	}
 	live, his := 0, 0
+	var old directLease
 	for _, o := range all {
-		same := o.user == l.user && o.login == l.login && o.fingerprint == l.fingerprint
-		if !o.expires.After(now) {
-			if same {
-				// Its certificates are over, and so is it.
-				if err := endLease(ctx, tx, o.id, o.expires); err != nil {
-					return directLease{}, err
-				}
-			}
+		if o.user == l.user && o.login == l.login && o.fingerprint == l.fingerprint {
+			old = o
 			continue
 		}
-		if same {
-			l.id = o.id
-			if _, err := tx.ExecContext(ctx, `UPDATE host_direct_leases SET expires_at = ?, agent_forwarding = ? WHERE id = ?`,
-				l.expires, l.forwarding, l.id); err != nil {
-				return directLease{}, err
-			}
-			if o.forwarding != l.forwarding {
-				return l, bumpDirect(ctx, tx, l.host)
-			}
-			return l, nil
+		if !o.expires.After(now) {
+			continue
 		}
 		live++
 		if o.user == l.user {
 			his++
 		}
 	}
-	if live >= tunnel.MaxDirectLogins || his >= directPerUser {
+	if !old.expires.After(now) && (live >= tunnel.MaxDirectLogins || his >= directPerUser) {
 		return directLease{}, ErrDirectLimit
 	}
-	l.id = newID()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO host_direct_leases (id, host_id, user_id, login, fingerprint, agent_forwarding, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, l.id, l.host, l.user, l.login, l.fingerprint, l.forwarding, now, l.expires); err != nil {
+	if old.id == "" {
+		l.id = newID()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO host_direct_leases (id, host_id, user_id, login, fingerprint, agent_forwarding, sudo, login_grant,
+			recording, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, l.id, l.host, l.user, l.login, l.fingerprint, l.forwarding,
+			l.sudo, l.grant, l.recording, now, l.expires); err != nil {
+			return directLease{}, err
+		}
+		return l, bumpDirect(ctx, tx, l.host)
+	}
+	l.id = old.id
+	if _, err := tx.ExecContext(ctx, `UPDATE host_direct_leases SET expires_at = ?, agent_forwarding = ?, sudo = ?, login_grant = ?, recording = ?
+		WHERE id = ?`, l.expires, l.forwarding, l.sudo, l.grant, l.recording, l.id); err != nil {
 		return directLease{}, err
 	}
+	if old.expires.After(now) && old.forwarding == l.forwarding && old.recording == l.recording {
+		return l, nil
+	}
 	return l, bumpDirect(ctx, tx, l.host)
-}
-
-func endLease(ctx context.Context, tx *sql.Tx, id string, at time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE host_direct_leases SET ended_at = ? WHERE id = ?`, at.UTC(), id)
-	return err
 }
 
 func bumpDirect(ctx context.Context, tx *sql.Tx, hostID string) error {
@@ -483,10 +496,11 @@ func (s *Service) DirectPlan(ctx context.Context, id string) (set tunnel.DirectS
 		if err != nil {
 			return err
 		}
-		if on = h.State == StateActive && directWanted(h, p) == ""; !on {
-			return tx.QueryRowContext(ctx, `SELECT direct_revision FROM hosts WHERE id = ?`, id).Scan(&set.Revision)
+		on = h.State == StateActive && directWanted(h, p) == ""
+		if set, err = s.directSet(ctx, tx, id); !on {
+			// The sessions of those that ended are still to end.
+			set.Logins = []tunnel.DirectLogin{}
 		}
-		set, err = s.directSet(ctx, tx, id)
 		return err
 	})
 	if err != nil {
@@ -502,11 +516,30 @@ func (s *Service) directSet(ctx context.Context, q querier, id string) (tunnel.D
 	if err := q.QueryRowContext(ctx, `SELECT direct_revision FROM hosts WHERE id = ?`, id).Scan(&d.Revision); err != nil {
 		return d, err
 	}
-	ls, err := directLeases(ctx, q, ` AND host_id = ? AND expires_at > ?`, id, s.clock.Now().UTC())
-	for _, l := range ls {
-		d.Logins = append(d.Logins, tunnel.DirectLogin{Lease: l.id, Login: l.login, AgentForwarding: l.forwarding})
+	now := s.clock.Now().UTC()
+	ls, err := directLeases(ctx, q, ` AND host_id = ? AND expires_at > ?`, id, now)
+	if err != nil {
+		return d, err
 	}
-	return d, err
+	for _, l := range ls {
+		d.Logins = append(d.Logins, tunnel.DirectLogin{Lease: l.id, Login: l.login, AgentForwarding: l.forwarding, Recording: l.recording})
+	}
+	// Those that just ended may have sessions the agent hasn't told of. One
+	// it tells of later is given again (DirectOpened).
+	rows, err := q.QueryContext(ctx, `SELECT id FROM host_direct_leases l WHERE host_id = ? AND ended_at IS NOT NULL AND (ended_at > ? OR `+leaseOpen+`)
+		ORDER BY ended_at DESC LIMIT ?`, id, now.Add(-directEndedFor), tunnel.MaxDirectEnded)
+	if err != nil {
+		return d, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var lease string
+		if err := rows.Scan(&lease); err != nil {
+			return d, err
+		}
+		d.Ended = append(d.Ended, lease)
+	}
+	return d, rows.Err()
 }
 
 // DirectReported keeps whether a host's agent has sshd let in the direct
@@ -684,10 +717,12 @@ func (s *Service) directDue(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
-// EndDirect ends the leases that are over, and those whose user may no longer
-// log in to the host with them, which is audited as host.direct.end.
+// EndDirect ends the leases whose user may no longer log in to the host as
+// they did, which is audited as host.direct.end, and with them their open
+// sessions. One that expired is looked at for as long as it has any.
 func (s *Service) EndDirect(ctx context.Context) error {
-	all, err := directLeases(ctx, s.st.ReadDB(), "")
+	now := s.clock.Now().UTC()
+	all, err := directLeases(ctx, s.st.ReadDB(), ` AND (expires_at > ? OR `+leaseOpen+`)`, now)
 	if err != nil {
 		return err
 	}
@@ -699,15 +734,15 @@ func (s *Service) EndDirect(ctx context.Context) error {
 	var failed error
 	for at := range maps.Keys(by) {
 		// Read without a write, as most of them stay.
-		var ends []directLease
+		var changes []leaseChange
 		c, err := s.directCaller(ctx, at.user)
 		if err == nil {
 			err = s.st.ReadTx(ctx, func(tx *sql.Tx) (err error) {
-				ends, _, err = s.endedLeases(ctx, tx, c, at.host, by[at])
+				changes, err = s.leaseChanges(ctx, tx, c, at.host, by[at])
 				return err
 			})
 		}
-		if err == nil && len(ends) > 0 {
+		if err == nil && len(changes) > 0 {
 			err = s.st.Tx(ctx, func(tx *sql.Tx) error { return s.endLeases(ctx, tx, at.user, at.host) })
 		}
 		if err != nil {
@@ -715,68 +750,85 @@ func (s *Service) EndDirect(ctx context.Context) error {
 			failed = errors.Join(failed, fmt.Errorf("hosts: checking the direct logins of %s to %s: %w", at.user, at.host, err))
 		}
 	}
-	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM host_direct_leases WHERE ended_at < ?`, s.clock.Now().UTC().Add(-directKept))
+	_, err = s.st.DB().ExecContext(ctx, `DELETE FROM host_direct_leases AS l WHERE coalesce(ended_at, expires_at) < ? AND NOT `+leaseOpen, now.Add(-directKept))
 	return errors.Join(failed, err)
 }
 
-// endedLeases are those of a user's leases on a host that are over or that
-// they may no longer use, and why, "" for the former; also those that let
-// them forward their SSH agent when they no longer may.
-func (s *Service) endedLeases(ctx context.Context, tx *sql.Tx, c Caller, hostID string, ls []directLease) ([]directLease, []string, error) {
-	d, gone := s.directAccess(ctx, tx, c, hostID)
-	if gone != nil && !errors.Is(gone, ErrNotFound) {
-		return nil, nil, gone
-	}
-	now := s.clock.Now()
-	var out []directLease
-	var why []string
-	for _, l := range ls {
-		reason := ""
-		if l.expires.After(now) {
-			err := gone
-			if err == nil {
-				err = d.allows(l.login, l.fingerprint)
-			}
-			switch {
-			case gone != nil:
-				reason = "the host, or the user's access to it, is gone"
-			case err != nil:
-				reason = strings.TrimPrefix(err.Error(), "hosts: ")
-			case l.forwarding && !d.forwarding:
-				reason = "the user may no longer forward their SSH agent"
-			default:
-				continue
-			}
-		}
-		out, why = append(out, l), append(why, reason)
-	}
-	return out, why, nil
+// leaseChange is a lease that ends, and why, or that lets nobody in any more
+// while its open sessions go on, or whose sessions are to be recorded
+// otherwise.
+type leaseChange struct {
+	directLease
+	why     string
+	expires bool
+	// policy is the new recording policy of one that doesn't end.
+	policy string
 }
 
-// endLeases ends them, going by what holds in tx.
+// leaseChanges are those of a user's leases on a host that they may no longer
+// use, or not with all it came with: a session that has a forwarded SSH agent
+// or sudo keeps it until it ends.
+func (s *Service) leaseChanges(ctx context.Context, tx *sql.Tx, c Caller, hostID string, ls []directLease) ([]leaseChange, error) {
+	d, gone := s.directAccess(ctx, tx, c, hostID)
+	if gone != nil && !errors.Is(gone, ErrNotFound) {
+		return nil, gone
+	}
+	now := s.clock.Now()
+	var out []leaseChange
+	for _, l := range ls {
+		if gone != nil {
+			out = append(out, leaseChange{directLease: l, why: "the host, or the user's access to it, is gone"})
+			continue
+		}
+		err := d.allows(l.login, l.fingerprint)
+		// After a grant that ended by itself the profile may let the open
+		// sessions go on, as the gateway's do.
+		goesOn := errors.Is(err, ErrDirectLogin) && d.registered[l.fingerprint] && d.Continues(l.grant, l.login)
+		switch {
+		case err != nil && !goesOn:
+			out = append(out, leaseChange{directLease: l, why: strings.TrimPrefix(err.Error(), "hosts: ")})
+		case l.sudo && (!d.IsOwn(l.login) || !d.Sudo):
+			out = append(out, leaseChange{directLease: l, why: "the user no longer has sudo"})
+		case l.forwarding && !d.forwarding:
+			out = append(out, leaseChange{directLease: l, why: "the user may no longer forward their SSH agent"})
+		case goesOn && l.expires.After(now):
+			// The grant ended before the lease was to, as when an admin
+			// makes the profile's longest shorter.
+			out = append(out, leaseChange{directLease: l, expires: true})
+		case !goesOn && d.Recording(l.login) != l.recording:
+			out = append(out, leaseChange{directLease: l, policy: d.Recording(l.login)})
+		}
+	}
+	return out, nil
+}
+
+// endLeases makes the changes of the user's leases on the host, going by what
+// holds in tx.
 func (s *Service) endLeases(ctx context.Context, tx *sql.Tx, userID, hostID string) error {
-	ls, err := directLeases(ctx, tx, ` AND host_id = ? AND user_id = ?`, hostID, userID)
-	if err != nil {
+	now := s.clock.Now().UTC()
+	ls, err := directLeases(ctx, tx, ` AND host_id = ? AND user_id = ? AND (expires_at > ? OR `+leaseOpen+`)`, hostID, userID, now)
+	if err != nil || len(ls) == 0 {
 		return err
 	}
 	c, err := s.directCaller(ctx, userID)
 	if err != nil {
 		return err
 	}
-	ends, why, err := s.endedLeases(ctx, tx, c, hostID, ls)
-	if err != nil || len(ends) == 0 {
+	changes, err := s.leaseChanges(ctx, tx, c, hostID, ls)
+	if err != nil || len(changes) == 0 {
 		return err
 	}
 	h, err := getHost(ctx, tx, hostID)
 	if err != nil {
 		return err
 	}
-	now := s.clock.Now().UTC()
-	for i, l := range ends {
-		if why[i] == "" {
-			err = endLease(ctx, tx, l.id, minTime(now, l.expires))
+	for _, l := range changes {
+		if l.expires {
+			_, err = tx.ExecContext(ctx, `UPDATE host_direct_leases SET expires_at = ? WHERE id = ?`, now, l.id)
+		} else if l.why == "" {
+			_, err = tx.ExecContext(ctx, `UPDATE host_direct_leases SET recording = ? WHERE id = ?`, l.policy, l.id)
 		} else {
-			err = s.recordEnd(ctx, tx, h, l, errors.New(why[i]))
+			err = s.recordEnd(ctx, tx, h, l.directLease, errors.New(l.why))
 		}
 		if err != nil {
 			return err
@@ -787,7 +839,7 @@ func (s *Service) endLeases(ctx context.Context, tx *sql.Tx, userID, hostID stri
 
 // recordEnd ends the lease before its time, which is audited with why.
 func (s *Service) recordEnd(ctx context.Context, tx *sql.Tx, h Host, l directLease, why error) error {
-	if err := endLease(ctx, tx, l.id, minTime(s.clock.Now().UTC(), l.expires)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE host_direct_leases SET ended_at = ? WHERE id = ?`, s.clock.Now().UTC(), l.id); err != nil {
 		return err
 	}
 	return s.rec.RecordTx(ctx, tx, audit.Entry{Actor: &audit.System, Action: "host.direct.end", Target: hostTarget(h),

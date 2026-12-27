@@ -156,12 +156,17 @@ func TestDeregisteredHost(t *testing.T) {
 	m.Write("/home/ivy/notes", "x")
 	pid := guestProcess(m, "sleep", 10001)
 	conf := m.Read(SSHDConfig)
+	// A session that the agent couldn't send.
+	eventually(t, "the spool", func() bool {
+		return os.WriteFile(filepath.Join(dir, spoolDirName, "old.json"), []byte("{"), 0o600) == nil
+	})
 
 	said := e.deregister(t, "web1", false)
 	e.advanceUntil(t, "the report", time.Second, func() bool { return said() != nil })
 	eventually(t, "the identity's end", func() bool { _, err := loadIdentity(dir); return errors.Is(err, errNoIdentity) })
 	did := said()
-	if !slices.Contains(did.Removed, "removed the account ivy (uid 10001)") || !slices.Contains(did.Removed, "kept /home/ivy, for root only") || len(did.Left) != 0 {
+	if !slices.Contains(did.Removed, "removed the account ivy (uid 10001)") || !slices.Contains(did.Removed, "kept /home/ivy, for root only") ||
+		len(did.Left) != 1 || !strings.HasPrefix(did.Left[0], "the recordings of direct sessions: the control server didn't get 1 of them") {
 		t.Errorf("said %+v", did)
 	}
 	if strings.Contains(m.Read("/etc/passwd"), "ivy") || strings.Contains(m.Read("/etc/group"), "ivy") || strings.Contains(m.Read(SudoersFile), "ivy") || running(m, pid) {

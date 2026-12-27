@@ -279,6 +279,68 @@ func TestReloadThroughSystemd(t *testing.T) {
 	}
 }
 
+// startsMeanwhile is a machine on which sshd starts, without the agent's
+// drop-in, while the agent looks for one: it is taken away once sshd's files
+// were checked, and sshd listens once the agent has listed the listeners.
+type startsMeanwhile struct {
+	System
+	m *agenttest.Machine
+	// checks is how many checks of the files come before.
+	checks           int
+	checked, started bool
+}
+
+func (w *startsMeanwhile) Run(ctx context.Context, out io.Writer, name string, args ...string) error {
+	err := w.System.Run(ctx, out, name, args...)
+	if slices.Equal(args, []string{"-t"}) {
+		if w.checks--; w.checks == 0 {
+			w.checked = true
+			w.m.RemoveAll(SSHDDropIn)
+		}
+	}
+	return err
+}
+
+func (w *startsMeanwhile) ReadFile(path string) ([]byte, error) {
+	b, err := w.System.ReadFile(path)
+	if path == "/proc/net/tcp" && w.checked && !w.started {
+		w.started = true
+		w.m.SSHD(22)
+	}
+	return b, err
+}
+
+// TestHostTrustMovedMeanwhile: an sshd that started while the setting was
+// gone isn't said to trust the SSH CA, and reads it with the next plan.
+func TestHostTrustMovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	keys := []string{testCAKey}
+	for name, checks := range map[string]int{"set before": 1, "just set": 2} {
+		s, m := newSteps(t)
+		m.RemoveAll("/usr/bin/systemctl")
+		if checks == 1 {
+			if _, err := s.hostTrust(t.Context(), keys); !errors.Is(err, errUnseen) {
+				t.Fatalf("%s: without an sshd = %v", name, err)
+			}
+		}
+		own := s
+		w := &startsMeanwhile{System: s.sys, m: m, checks: checks}
+		s.sys = w
+		got, err := s.hostTrust(t.Context(), keys)
+		if !w.started {
+			t.Fatalf("%s: sshd didn't start", name)
+		}
+		if err == nil || !own.unseen() {
+			t.Errorf("%s: %q, %v, unseen %v", name, got, err, own.unseen())
+		}
+		// It is put back.
+		m.Write(SSHDDropIn, hostDirective)
+		if got, err := own.hostTrust(t.Context(), keys); got != "sshd trusts the SSH CA; reloaded sshd" || err != nil || len(hungUp(m)) != 1 {
+			t.Errorf("%s: then = %q, %v, %d signals", name, got, err, len(hungUp(m)))
+		}
+	}
+}
+
 // TestHostTrustUnseen: a host whose sshd the agent didn't see keeps the
 // setting and doesn't count as trusting the SSH CA, at each plan, until
 // the agent found an sshd and had it reload.

@@ -379,8 +379,13 @@ func (a *Agent) cleanUp(ctx context.Context, host string, removeHomes bool, soFa
 	}
 	step("the direct logins", stepTimeout, func(ctx context.Context) (string, error) {
 		_, err := s.writeDirect(ctx, "", nil)
+		if terr := a.direct.takeLeases(hostLeases{}); terr != nil {
+			err = errors.Join(err, terr)
+		}
+		a.direct.endWhere(func(string) bool { return true })
 		return "", err
 	})
+	step("the recordings of direct sessions", stepTimeout, func(context.Context) (string, error) { return "", a.direct.unsent() })
 	step("sshd's settings", stepTimeout, func(ctx context.Context) (string, error) {
 		did, err := s.dropSettings(ctx)
 		if err == nil && s.unseen() {

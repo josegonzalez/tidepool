@@ -26,7 +26,7 @@ func TestEnforcementText(t *testing.T) {
 		{only, false, gen.HostEnforcementProblemNoHostKey, "", []string{"isn't enforced yet", "aren't recorded", "no pinned host key"}},
 		{only, false, gen.HostEnforcementProblemFailed, "sshd still has x", []string{"isn't enforced yet", ": sshd still has x"}},
 		{"", false, gen.HostEnforcementProblemProfileProblems, "", []string{"isn't enforced yet", "its profile has problems"}},
-		{direct, false, "", "", []string{"doesn't record logins", "issues no certificates"}},
+		{direct, false, "", "", []string{"doesn't record logins", "besides the gateway"}},
 		{direct, false, gen.HostEnforcementProblemFailed, "", []string{"doesn't record logins", "its agent couldn't"}},
 		{direct, true, gen.HostEnforcementProblemWaiting, "", []string{"only through the gateway, though", "hasn't changed it yet"}},
 	} {
@@ -48,8 +48,14 @@ func TestEnforcementText(t *testing.T) {
 		}
 	}
 	how := gen.HostProfileSpecEnforcementDirectAllowed
-	if got := hostSettingsText(gen.HostProfileSettings{Enforcement: &how}, nil); !strings.Contains(got, "doesn't record logins that don't go through the gateway") {
+	if got := hostSettingsText(gen.HostProfileSettings{Enforcement: &how}, nil); !strings.Contains(got, "doesn't record logins with the host's own keys") ||
+		!strings.Contains(got, avoidable) || strings.Contains(got, "gateway_only") {
 		t.Errorf("a profile with direct_allowed = %q", got)
+	}
+	all, no := gen.HostProfileSpecRecordingOutputInput, false
+	if got := hostSettingsText(gen.HostProfileSettings{Enforcement: &how, Recording: &all, StandingAccess: &no}, nil); !strings.Contains(got,
+		"This profile's recording is output_input and standing_access is off. If you count on complete recordings, set enforcement to gateway_only.") {
+		t.Errorf("one that asks for complete recordings = %q", got)
 	}
 }
 

@@ -16,10 +16,13 @@ import (
 // refuses it.
 const TypeDirect = "direct"
 
-// MaxDirect bounds a DirectSet, which has at most MaxDirectLogins logins.
+// MaxDirect bounds a DirectSet, which has at most MaxDirectLogins logins and
+// MaxDirectEnded ended ones.
 const (
-	MaxDirect       = 48 << 10
+	MaxDirect       = 96 << 10
 	MaxDirectLogins = 256
+	// MaxDirectEnded is the most leases a set says have ended.
+	MaxDirectEnded = 1024
 	// maxRefused bounds a DirectResult's Refused.
 	maxRefused = 32
 )
@@ -31,6 +34,9 @@ type DirectSet struct {
 	// that was read before another, and comes after it, changes nothing.
 	Revision int64         `json:"revision"`
 	Logins   []DirectLogin `json:"logins"`
+	// Ended are the leases whose users lost the login, for the agent to end
+	// their open sessions. One that only expired isn't among them.
+	Ended []string `json:"ended,omitempty"`
 }
 
 // DirectLogin is a login that a user may use directly, under the lease the
@@ -39,6 +45,9 @@ type DirectLogin struct {
 	Lease           string `json:"lease"`
 	Login           string `json:"login"`
 	AgentForwarding bool   `json:"agent_forwarding"`
+	// Recording is how the lease's sessions are recorded: off, output or
+	// output_input.
+	Recording string `json:"recording"`
 }
 
 // DirectResult is what the agent answers a DirectSet with.

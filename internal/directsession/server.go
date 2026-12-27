@@ -37,6 +37,11 @@ const (
 	// agent at once. Each keeps a connection to the agent for it, which
 	// counts here and not as a session.
 	MaxAgentSockets = 256
+	// maxLoginSessions is the most sessions an account on a registered host
+	// has at once, and maxLoginConns the most connections to the agent, so
+	// one keeps no place from the others.
+	maxLoginSessions = 64
+	maxLoginConns    = 128
 	// maxTerm is the most bytes of a terminal type kept.
 	maxTerm = 64
 	// ackEvery is how much of a session the agent takes between saving
@@ -50,10 +55,17 @@ const (
 	// such as VS Code's Remote-SSH or Ansible.
 	helloBurst = 64
 	helloEvery = 100 * time.Millisecond
+	// maxStartWait is how long a session on a registered host waits for its
+	// turn past that before it is refused. Several users may share an account
+	// there, with tools that run one command after another.
+	maxStartWait = 3 * time.Second
 	// socketBurst agent sockets may be made at once for an account, and
 	// then one each socketEvery.
 	socketBurst = 32
 	socketEvery = 500 * time.Millisecond
+	// An account may resume as many sessions at once as it may have, and then
+	// one each resumeEvery.
+	resumeEvery = 100 * time.Millisecond
 	// endIncomplete ends a session that can't be recorded any more, or whose
 	// agent stopped and that can't be resumed: its recording is incomplete
 	// (recording.EndRecordingFailed).
@@ -82,8 +94,17 @@ type Resumable interface {
 // login's session id, with its token. It returns the session's watch and
 // how many of its frames it holds.
 type Resumer interface {
+	// Holds reports whether a session with the id waits to be resumed.
+	Holds(id string) bool
 	Resume(ctx context.Context, id, token, login string) (gateway.SessionTap, uint64, error)
 }
+
+// Leased is the watch of a session that logged in with a lease.
+type Leased interface{ Lease() string }
+
+// MsgLeaseEnded refuses or ends a direct session on a registered host whose
+// user may no longer log in as they did.
+const MsgLeaseEnded = "your access to this host was changed or taken away, so the session ended"
 
 // Account is a Tidepool account on the server, which direct sessions log
 // in to.
@@ -104,6 +125,16 @@ type ServerOptions struct {
 	Accounts func() []Account
 	// Taps opens each session's watch. Required.
 	Taps Tapper
+	// Lease, when set, is for a registered host's agent (§7.35.4), which
+	// has no Accounts: it returns the account that the uid logged in to with
+	// the lease, or why it can't have, in words for the user. Ended says
+	// that the lease's sessions are to end, and LoginOf names the account of
+	// a session that is resumed. Known says that the uid is of an account that
+	// may have a session, before the agent reads what it sends.
+	Lease   func(ctx context.Context, lease string, uid int) (Account, string)
+	Ended   func(lease string) bool
+	LoginOf func(ctx context.Context, uid int) string
+	Known   func(ctx context.Context, uid int) bool
 	// Notice, when set, returns a line written to the user of each
 	// session that starts a shell or a command, "" for none, as a
 	// temporary home's warning (§7.9.6). It isn't recorded.
@@ -138,6 +169,8 @@ type Server struct {
 	starts map[int]*bucket
 	// sockets is each account's bucket of agent sockets it may have made.
 	sockets map[int]*bucket
+	// resumes is each account's bucket of sessions it may resume.
+	resumes map[int]*bucket
 }
 
 // bucket is a token bucket of sessions an account may start.
@@ -148,13 +181,37 @@ type bucket struct {
 	long chan struct{}
 }
 
-// allow takes a session from uid's bucket, and reports whether there was
-// one.
-func (s *Server) allow(uid int) bool { return s.take(s.starts, uid, helloBurst, helloEvery) }
+// allow takes a session from uid's bucket, waiting for its turn on a
+// registered host, and reports whether it got one.
+func (s *Server) allow(ctx context.Context, uid int) bool {
+	longest := time.Duration(0)
+	if s.o.Lease != nil {
+		longest = maxStartWait
+	}
+	wait, ok := s.reserve(s.starts, uid, helloBurst, helloEvery, longest)
+	if !ok || wait <= 0 {
+		return ok
+	}
+	t := s.o.Clock.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C():
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // take takes one from uid's bucket in buckets, which holds burst and gets
 // one more each every, and reports whether there was one.
 func (s *Server) take(buckets map[int]*bucket, uid int, burst float64, every time.Duration) bool {
+	_, ok := s.reserve(buckets, uid, burst, every, 0)
+	return ok
+}
+
+// reserve is take for one that may wait for up to longest until there is one,
+// and says how long.
+func (s *Server) reserve(buckets map[int]*bucket, uid int, burst float64, every, longest time.Duration) (time.Duration, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.o.Clock.Now()
@@ -165,17 +222,21 @@ func (s *Server) take(buckets map[int]*bucket, uid int, burst float64, every tim
 	}
 	b.tokens = min(burst, b.tokens+float64(now.Sub(b.at))/float64(every))
 	b.at = now
-	if b.tokens < 1 {
-		return false
+	wait := time.Duration(max(0, 1-b.tokens) * float64(every))
+	if wait > longest {
+		return 0, false
 	}
 	b.tokens--
-	return true
+	return wait, true
 }
 
 // NewServer returns a Server.
 func NewServer(o ServerOptions) (*Server, error) {
 	if o.Taps == nil || o.Accounts == nil || o.ServerID == nil {
 		return nil, errors.New("directsession: Taps, Accounts and ServerID are required")
+	}
+	if o.Lease != nil && (o.Ended == nil || o.LoginOf == nil || o.Known == nil) {
+		return nil, errors.New("directsession: Lease needs Ended, LoginOf and Known")
 	}
 	if o.Path == "" {
 		o.Path = SocketPath
@@ -190,7 +251,7 @@ func NewServer(o ServerOptions) (*Server, error) {
 		o.Clock = clock.New()
 	}
 	s := &Server{endWait: endTimeout, o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{},
-		sockets: map[int]*bucket{}}
+		sockets: map[int]*bucket{}, resumes: map[int]*bucket{}}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -254,20 +315,27 @@ func (s *Server) Serve(ctx context.Context) {
 			}
 			break
 		}
+		uid, err := s.o.peer(c)
+		if err != nil {
+			s.log.Error("agent: reading who started a direct session", slog.String("error", err.Error()))
+			s.refuse(c, "the agent can't tell who started this session")
+			_ = c.Close()
+			continue
+		}
 		s.mu.Lock()
 		// What it is for shows once it sends something (place).
-		if len(s.conns) >= MaxSessions+MaxAgentSockets || ctx.Err() != nil {
+		if len(s.conns) >= MaxSessions+MaxAgentSockets || s.o.Lease != nil && s.connsOf(uid) >= maxLoginConns || ctx.Err() != nil {
 			s.mu.Unlock()
 			s.refuse(c, msgFull)
 			_ = c.Close()
 			continue
 		}
-		s.conns[c] = &live{}
+		s.conns[c] = &live{peer: uid}
 		s.wg.Add(1)
 		s.mu.Unlock()
 		go func() {
 			defer s.wg.Done()
-			s.serve(ctx, c)
+			s.serve(ctx, c, uid)
 			s.mu.Lock()
 			delete(s.conns, c)
 			s.mu.Unlock()
@@ -287,11 +355,65 @@ const (
 	useAgent
 )
 
+// connsOf is how many connections the uid has. mu is held.
+func (s *Server) connsOf(uid int) int {
+	n := 0
+	for _, l := range s.conns {
+		if l.peer == uid {
+			n++
+		}
+	}
+	return n
+}
+
+// loginSessions is how many sessions one account may have.
+func (s *Server) loginSessions() int {
+	if s.o.Lease != nil {
+		return maxLoginSessions
+	}
+	return MaxSessions
+}
+
+// placeSession is place for a session, and says why there is no room, "" when
+// there was.
+func (s *Server) placeSession(c *net.UnixConn, uid int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, l := range s.conns {
+		if l.peer == uid && l.use == useSession {
+			n++
+		}
+	}
+	switch {
+	case n >= s.loginSessions():
+		return "this account has too many direct sessions open; try again later"
+	case !s.placed(c, useSession, MaxSessions):
+		return msgFull
+	}
+	return ""
+}
+
+// open reports whether the uid has a session that runs.
+func (s *Server) open(uid int) bool {
+	for _, l := range s.sessions() {
+		if l.runs(uid) {
+			return true
+		}
+	}
+	return false
+}
+
 // place has c count as what it turned out to be for, and reports whether
 // there was room among those.
 func (s *Server) place(c *net.UnixConn, u use, limit int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.placed(c, u, limit)
+}
+
+// placed is place. mu is held.
+func (s *Server) placed(c *net.UnixConn, u use, limit int) bool {
 	n := 0
 	for _, l := range s.conns {
 		if l.use == u {
@@ -311,6 +433,8 @@ func (s *Server) place(c *net.UnixConn, u use, limit int) bool {
 type live struct {
 	// use is guarded by the Server's mu.
 	use use
+	// peer is the uid at the other end.
+	peer int
 
 	// mu orders what is written to the wrapper, and is held for as long
 	// as a write takes, which the wrapper decides, up to writeTimeout. So
@@ -320,7 +444,9 @@ type live struct {
 	// state guards what follows, and is never held for a write.
 	state sync.Mutex
 	// uid is the caller's, from SO_PEERCRED, once its Hello came.
-	uid     int
+	uid int
+	// lease is the one the session logged in with, "" on a server.
+	lease   string
 	ended   bool
 	started bool
 	// quiet is set for a file transfer's session, which takes no
@@ -332,19 +458,27 @@ type live struct {
 	dropped bool
 }
 
-// start says that the session of uid is served from now on.
-func (l *live) start(uid int) {
+// start says that the session of uid is served from now on, with the
+// lease it has.
+func (l *live) start(uid int, lease string) {
 	l.state.Lock()
 	defer l.state.Unlock()
-	l.uid, l.started = uid, true
+	l.uid, l.lease, l.started = uid, lease, true
 }
 
-// end takes a running session of uid for ended, and reports whether it
-// was one.
-func (l *live) end(uid int) bool {
+// runs reports whether it is a session of the uid that runs.
+func (l *live) runs(uid int) bool {
 	l.state.Lock()
 	defer l.state.Unlock()
-	if !l.started || l.ended || l.uid != uid {
+	return l.started && !l.ended && l.uid == uid
+}
+
+// end takes a running session for ended when which says so, given its uid
+// and lease, and reports whether it was one.
+func (l *live) end(which func(uid int, lease string) bool) bool {
+	l.state.Lock()
+	defer l.state.Unlock()
+	if !l.started || l.ended || !which(l.uid, l.lease) {
 		return false
 	}
 	l.ended = true
@@ -429,10 +563,20 @@ func (s *Server) send(c *net.UnixConn, l *live, typ byte, v any) error {
 // recorder does holds it up for longer than endTimeout: a connection
 // that hasn't taken the message by then is closed without it.
 func (s *Server) End(uid int, msg string) int {
+	return s.end(func(u int, _ string) bool { return u == uid }, msg)
+}
+
+// EndLeases is End for the running sessions of a registered host whose lease
+// ended says is over.
+func (s *Server) EndLeases(ended func(lease string) bool, msg string) int {
+	return s.end(func(_ int, lease string) bool { return lease != "" && ended(lease) }, msg)
+}
+
+func (s *Server) end(which func(uid int, lease string) bool, msg string) int {
 	n := 0
 	var wg sync.WaitGroup
 	for c, l := range s.sessions() {
-		if !l.end(uid) {
+		if !l.end(which) {
 			continue
 		}
 		n++
@@ -575,15 +719,16 @@ func commandLen(s string) int {
 }
 
 // serve serves one wrapper.
-func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
-	uid, err := s.o.peer(c)
-	if err != nil {
-		s.log.Error("agent: reading who started a direct session", slog.String("error", err.Error()))
-		s.refuse(c, "the agent can't tell who started this session")
-		return
-	}
+func (s *Server) serve(ctx context.Context, c *net.UnixConn, uid int) {
 	acct, ok := s.account(uid)
-	if !ok {
+	if s.o.Lease != nil {
+		// Which login it is for, its lease says.
+		acct = Account{UID: uid}
+		if !s.o.Known(ctx, uid) && !s.open(uid) {
+			s.refuse(c, "this account has no direct login through Tidepool, or the Tidepool agent doesn't know it yet; connect again")
+			return
+		}
+	} else if !ok {
 		s.log.Warn("agent: refused a direct session of a user with no Tidepool account", slog.Int("uid", uid))
 		s.refuse(c, "this account has no direct access through Tidepool")
 		return
@@ -591,9 +736,11 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 	by := time.Now().Add(helloTimeout)
 	_ = c.SetReadDeadline(by)
 	typ, n, err := readHeader(c, maxHello)
-	if err == nil && typ != FrameAgent && !s.place(c, useSession, MaxSessions) {
-		s.refuse(c, msgFull)
-		return
+	if err == nil && typ != FrameAgent {
+		if msg := s.placeSession(c, uid); msg != "" {
+			s.refuse(c, msg)
+			return
+		}
 	}
 	if err == nil && typ == FrameResume {
 		var b []byte
@@ -616,7 +763,7 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	// Before the rest is read, as a Hello may be long.
-	if !s.allow(acct.UID) {
+	if !s.allow(ctx, acct.UID) {
 		s.log.Warn("agent: refused a direct session: too many started at once", slog.String("login", acct.Login))
 		s.refuse(c, "too many direct sessions started at once; try again in a moment")
 		return
@@ -631,9 +778,20 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
+	kind := pki.KindVM
+	if s.o.Lease != nil {
+		kind = pki.KindHost
+		if acct, msg = s.o.Lease(ctx, h.Lease, uid); msg != "" {
+			s.log.Warn("agent: refused a direct session", slog.Int("uid", uid), slog.String("reason", msg))
+			s.refuse(c, msg)
+			return
+		}
+	} else {
+		h.Lease = ""
+	}
 	info := gateway.TapInfo{User: auth.User{Username: acct.Login, UID: acct.UID},
-		Target:   gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: s.o.ServerID()}, Name: s.o.ServerName(), Login: acct.Login},
-		ClientIP: h.ClientAddr, Mosh: h.Mosh, Key: h.Key}
+		Target:   gateway.Target{Agent: pki.Identity{Kind: kind, ID: s.o.ServerID()}, Name: s.o.ServerName(), Login: acct.Login},
+		ClientIP: h.ClientAddr, Mosh: h.Mosh, Key: h.Key, Lease: h.Lease}
 	t := s.o.Taps.Open(ctx, info)
 	if err := start(t, h); err != nil {
 		s.refuse(c, refusalMessage(err))
@@ -652,16 +810,24 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 			acc.ID, acc.Token = id, token
 		}
 	}
-	s.session(ctx, c, acct, t, acc, true)
+	s.session(ctx, c, acct, h.Lease, t, acc, true)
 }
 
 // resume goes on recording a session an agent that stopped left open.
 func (s *Server) resume(ctx context.Context, c *net.UnixConn, acct Account, b []byte) {
 	var r Resume
+	if !s.take(s.resumes, acct.UID, float64(s.loginSessions()), resumeEvery) {
+		s.refuse(c, "too many direct sessions resumed at once")
+		return
+	}
 	res, ok := s.o.Taps.(Resumer)
-	if !ok || json.Unmarshal(b, &r) != nil {
+	// Looking up the account of one there isn't would start a process.
+	if !ok || json.Unmarshal(b, &r) != nil || !res.Holds(r.ID) {
 		s.refuse(c, "the session can't be resumed")
 		return
+	}
+	if s.o.Lease != nil {
+		acct.Login = s.o.LoginOf(ctx, acct.UID)
 	}
 	t, n, err := res.Resume(ctx, r.ID, r.Token, acct.Login)
 	if err != nil {
@@ -670,15 +836,28 @@ func (s *Server) resume(ctx context.Context, c *net.UnixConn, acct Account, b []
 		return
 	}
 	s.log.Info("agent: resumed a direct session", slog.String("session", r.ID))
-	s.session(ctx, c, acct, t, Accepted{ID: r.ID, Token: r.Token, Frames: n}, false)
+	lease := ""
+	if l, ok := t.(Leased); ok {
+		lease = l.Lease()
+	}
+	s.session(ctx, c, acct, lease, t, Accepted{ID: r.ID, Token: r.Token, Frames: n}, false)
 }
 
 // session accepts a session and relays it until it ends. A new one
 // (fresh) that isn't a file transfer's gets the Notice line, if any.
-func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, t gateway.SessionTap, acc Accepted, fresh bool) {
+func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, lease string, t gateway.SessionTap, acc Accepted, fresh bool) {
 	l := s.liveOf(c)
 	l.mu.Lock()
-	l.start(acct.UID)
+	l.start(acct.UID, lease)
+	if lease != "" && s.o.Ended(lease) {
+		// It ended after the session was let in, perhaps before EndLeases
+		// could see the session.
+		l.end(func(int, string) bool { return true })
+		l.mu.Unlock()
+		s.refuse(c, MsgLeaseEnded)
+		t.Close(EndedReason)
+		return
+	}
 	err := s.send(c, l, FrameAccept, acc)
 	if err == nil && fresh && s.o.Notice != nil {
 		if msg := s.o.Notice(); msg != "" && l.notified() {

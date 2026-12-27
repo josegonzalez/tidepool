@@ -607,7 +607,7 @@ func TestWaysIn(t *testing.T) {
 		{agent, hosts.Enforcement{Policy: hosts.EnforceGatewayOnly, InForce: true, ReportedAt: at}, "gateway only"},
 		{agent, hosts.Enforcement{InForce: true, Problem: hosts.ProblemProfile, ReportedAt: at, Stale: true}, "gateway only (as its agent last said)"},
 		{agent, hosts.Enforcement{InForce: true, Problem: hosts.ProblemUnconfirmed}, "gateway only; waits for an admin to confirm it"},
-		{agent, hosts.Enforcement{Policy: hosts.EnforceDirectAllowed}, "direct logins too, which Tidepool doesn't record"},
+		{agent, hosts.Enforcement{Policy: hosts.EnforceDirectAllowed}, "its own keys and passwords too, which Tidepool doesn't record"},
 		{agent, hosts.Enforcement{Problem: hosts.ProblemProfile}, "still open"},
 		{agent, hosts.Enforcement{Policy: hosts.EnforceGatewayOnly, Problem: hosts.ProblemFailed}, "still open; its agent couldn't change it"},
 	} {

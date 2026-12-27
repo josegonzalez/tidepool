@@ -48,6 +48,9 @@ type TapInfo struct {
 	// in with, as its wrapper read it: best effort, since the user can
 	// change it. Empty for the gateway's sessions.
 	Key string
+	// Lease is the lease that a direct session on a registered host logged
+	// in with (§7.35.4), "" for any other.
+	Lease string
 }
 
 // SessionTap watches one session channel. Its methods are called from

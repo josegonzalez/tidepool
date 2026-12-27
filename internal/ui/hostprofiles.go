@@ -32,7 +32,8 @@ var profileRows = []rowDef{
 	{Label: "About", Fields: []fieldDef{text("description", "Description", widthLong)}},
 	{Label: "Enforcement", Fields: []fieldDef{
 		choice("enforcement", "ways in", "gateway_only", "direct_allowed"), check("gateway_sshd", "sshd for the gateway alone"),
-	}, Note: "gateway_only closes keys and passwords on a host once an admin confirms it on the host's page"},
+	}, Note: "gateway_only closes keys and passwords on a host once an admin confirms it on the host's page. With direct_allowed they stay open, and Tidepool doesn't record logins with them; " +
+		"users can also log in to the host's direct address with certificates from Tidepool, which the host itself records, and whoever logs in with a shell can avoid that"},
 	{Label: "Logins", Fields: []fieldDef{
 		choice("login_mode", "login mode", "mapped", "created", "both"), check("sudo", "sudo for created accounts"),
 	}, Note: "sudo does nothing with mapped, which creates no accounts"},

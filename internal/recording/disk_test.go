@@ -179,7 +179,7 @@ func TestDiskCriticalHoldsDirectAppends(t *testing.T) {
 	e := newEnv(t)
 	u := e.user("ada")
 	vm := e.server(u, "box", PolicyOutput)
-	s, err := e.svc.StartDirect(e.ctx, vm, DirectStart{Ref: "r1", Kind: KindSSH, Login: directLogin(u), PTY: true, StartedAt: start})
+	s, err := e.svc.StartDirect(e.ctx, vmID(vm), DirectStart{Ref: "r1", Kind: KindSSH, Login: directLogin(u), PTY: true, StartedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,12 @@ func TestDiskCriticalHoldsDirectAppends(t *testing.T) {
 	free.Store(1 << 20)
 	e.withReserve(5<<30, &free)
 	e.svc.CheckDisk(e.ctx)
-	if _, err := e.svc.AppendDirect(e.ctx, vm, s.ID, 0, strings.NewReader("x"), 1); !errors.Is(err, ErrDiskFull) {
+	if _, err := e.svc.AppendDirect(e.ctx, vmID(vm), s.ID, 0, strings.NewReader("x"), 1); !errors.Is(err, ErrDiskFull) {
 		t.Errorf("an append onto a full disk = %v", err)
 	}
 	free.Store(1 << 40)
 	e.svc.CheckDisk(e.ctx)
-	if _, err := e.svc.AppendDirect(e.ctx, vm, s.ID, 0, strings.NewReader("x"), 1); err != nil {
+	if _, err := e.svc.AppendDirect(e.ctx, vmID(vm), s.ID, 0, strings.NewReader("x"), 1); err != nil {
 		t.Errorf("an append with room = %v", err)
 	}
 }
