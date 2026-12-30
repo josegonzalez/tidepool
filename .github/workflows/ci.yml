@@ -48,11 +48,10 @@ jobs:
         with:
           version: 2026.12.2
           sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
-          install_args: go golangci-lint shellcheck bats
-      # The Go and golangci-lint caches are keyed by commit and restored by
-      # prefix, newest first, so each run on main saves the packages it
-      # compiled. Only runs on main save them; pull requests restore main's
-      # newest.
+          install_args: go
+      # The Go cache is keyed by commit and restored by prefix, newest
+      # first, so each run on main saves the packages it compiled. Only
+      # runs on main save it; pull requests restore main's newest.
       - name: Restore Go modules and build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -71,14 +70,6 @@ jobs:
       # needs, and took up to 45 seconds to restore.
       - name: Date the restored build cache back
         run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
-      - name: Restore golangci-lint results
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/golangci-lint
-          key: golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-${{ github.sha }}
-          restore-keys: |
-            golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-
-            golangci-lint-${{ runner.os }}-
 
       # Covers every tool in mise.toml. Runs offline.
       - name: Check mise.lock is up to date
@@ -93,8 +84,7 @@ jobs:
             exit 1
           fi
       # The OpenTofu provider's tests run the real binary, and fail rather
-      # than skip in CI when it is missing; lint validates the example
-      # modules with it.
+      # than skip in CI when it is missing.
       - name: Install OpenTofu
         run: mise install opentofu
       # Provider scripts are refused when a folder above them, such as
@@ -104,14 +94,6 @@ jobs:
         run: |
           mkdir -m 0755 -p "$HOME/tmp"
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
-      # tofu validate downloads the example modules' providers from the
-      # OpenTofu registry, checked against their committed lock files.
-      # The shell script tests run beside the linters: neither keeps
-      # every core busy for its whole run, so together they take about
-      # as long as the linters alone. mise stops with a failure when
-      # either fails, and prints each task's output under its name.
-      - name: Lint (golangci-lint, shellcheck, tofu fmt and tofu validate) and shell script tests
-        run: "mise run lint ::: test:bats"
       # go test starts each test binary through the program -exec names. This
       # one keeps a copy of the agent's for the next step, then becomes the
       # test binary. That fails while a process that go test started at the
@@ -172,12 +154,6 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-${{ runner.os }}-ci-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
-      - name: Save golangci-lint results
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/golangci-lint
-          key: golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-${{ github.sha }}
 
   # The Docker example provider (examples/providers/docker) against real
   # containers on the runner's Docker: the conformance suite, both storage
@@ -189,8 +165,12 @@ jobs:
   # and bootstraps, reached through the gateway with OpenSSH, recorded,
   # stopped and started. Before them, in a step of their own, the
   # integration tests (test/integration), which build and run the binary:
-  # they take seconds, less than setting up a job of their own did. After
-  # them, also in a step of their own, the browser tests (test/ui).
+  # they take seconds, less than setting up a job of their own did. Then
+  # the linters and the shell script tests: golangci-lint reads compiled
+  # packages, and here it shares most of them with the other steps, which
+  # the unit tests' race detector rules out in the job above. Last, also in
+  # a step of their own, the browser tests (test/ui). A step runs whether
+  # or not the tests before it passed, so a failure doesn't hide another.
   docker-provider:
     runs-on: ubuntu-latest
     steps:
@@ -244,7 +224,7 @@ jobs:
         with:
           version: 2026.12.2
           sha256: dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5
-          install_args: go node
+          install_args: go node golangci-lint shellcheck bats
       - name: Restore Go modules and build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -258,6 +238,15 @@ jobs:
       # As in the test job: shows which build cache files the run used.
       - name: Date the restored build cache back
         run: if [ -d ~/.cache/go-build ]; then find ~/.cache/go-build -type f -exec touch -d '2 hours ago' {} +; fi
+      # Keyed, saved and restored as the Go cache is.
+      - name: Restore golangci-lint results
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-${{ github.sha }}
+          restore-keys: |
+            golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-
+            golangci-lint-${{ runner.os }}-
       # The npm tarballs scripts/uideps.sh verifies, the browser tests' npm
       # cache and Playwright's Chromium are keyed by the lockfiles that pin
       # them, so a cache only ever holds the pinned versions.
@@ -276,6 +265,7 @@ jobs:
 
       # tail returns when the install's process is gone.
       - name: Wait for OpenSSH and mosh
+        id: ready
         timeout-minutes: 5
         run: |
           tail --pid="$(cat "$RUNNER_TEMP/apt.pid")" -f /dev/null
@@ -285,8 +275,9 @@ jobs:
       - name: Integration tests
         run: mise run integration
       # The script's run folders, and the bind storage the tests make,
-      # stay out of /tmp, which other users can write. The browser tests
-      # need it too, so it runs even when the integration tests failed.
+      # stay out of /tmp, which other users can write. The shell script and
+      # browser tests need it too, so it runs even when the integration
+      # tests failed.
       - name: Use a temporary folder only the runner can write
         if: ${{ !cancelled() }}
         run: |
@@ -294,14 +285,42 @@ jobs:
           echo "TMPDIR=$HOME/tmp" >> "$GITHUB_ENV"
       # The OpenTofu runner needs the tofu binary. The module's Docker
       # provider is downloaded from the OpenTofu registry when the tests
-      # run, checked against the module's lock file.
+      # run, checked against the module's lock file. The linters validate
+      # the example modules with it. This step and the next two run when the
+      # job's setup went well, also after failed tests.
       - name: Install OpenTofu
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: mise install opentofu
+      # tofu validate downloads the example modules' providers from the
+      # OpenTofu registry, checked against their committed lock files.
+      # The shell script tests run beside the linters: neither keeps
+      # every core busy for its whole run, so together they take about
+      # as long as the linters alone. When one fails, mise lets the others
+      # finish and then fails, and it prints each task's output under its
+      # name. Without cgo, as the suites compile, golangci-lint finds the
+      # packages the integration tests compiled, and leaves its own to the
+      # suites. No Go file here uses cgo, so it finds the same as with it.
+      # The tests of scripts/coverage.sh unset it: the race detector needs
+      # cgo.
+      - name: Lint (golangci-lint, shellcheck, tofu fmt and tofu validate) and shell script tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "0"
+        run: "mise run --continue-on-error lint ::: test:bats"
       # The suites label what they make apart and mostly wait on Docker,
-      # so they run side by side. mise stops with a failure when any of
-      # them fails, and prints each suite's output under its task's name.
+      # so they run side by side. When one fails, mise lets the others
+      # finish and then fails, and it prints each suite's output under its
+      # task's name.
+      # The end-to-end suite revokes the key of logins to a real sshd as
+      # they succeed, in two containers. CI makes half of the test's default
+      # of 1000, to save time. Without the last part of #309's fix, 68 of
+      # 40,010 logins outlived their key: 500 notice that in 57% of runs in
+      # one container and 82% in either, 1000 in 82% and 97%.
       - name: Docker provider, OpenTofu Docker module and end-to-end suite against real containers
-        run: "mise run test:docker ::: test:tofu-docker ::: e2e"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          TIDEPOOL_TEST_REAL_SSHD_LOGINS: "500"
+        run: "mise run --continue-on-error test:docker ::: test:tofu-docker ::: e2e"
       # The browser tests share this job's setup and compiled packages, and
       # run whether or not the suites above passed.
       - name: Check the vendored UI files match their pins
@@ -337,3 +356,9 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-${{ runner.os }}-ci-docker-provider-${{ hashFiles('go.sum') }}-${{ github.sha }}
+      - name: Save golangci-lint results
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-${{ github.sha }}

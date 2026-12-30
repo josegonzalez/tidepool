@@ -5,8 +5,9 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
-  # The tests check the script's defaults, whatever the caller set.
-  unset COVERAGE_THRESHOLD COVERAGE_PROFILE GOMAXPROCS GOFLAGS
+  # The tests check the script's defaults, whatever the caller set. The
+  # race detector needs cgo, which CI's step turns off for the linters.
+  unset COVERAGE_THRESHOLD COVERAGE_PROFILE GOMAXPROCS GOFLAGS CGO_ENABLED
 
   module="$BATS_TEST_TMPDIR/module"
   mkdir -p "$module/scripts" "$module/covered" "$module/cmd/tidepool" "$module/gen"
