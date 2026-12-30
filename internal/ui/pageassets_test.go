@@ -336,6 +336,37 @@ func (m markup) canMatch(s selector) bool {
 	return true
 }
 
+// hasClasses returns a func that reports whether the page has every class
+// a selector names, on any elements. A selector it refuses can't match,
+// and most are refused, which spares canMatch going through every element
+// for each rule.
+func (m markup) hasClasses() func(selector) bool {
+	var all element
+	seen := map[string]bool{}
+	for _, e := range m.elements {
+		for _, c := range e.classes {
+			if !seen[c] {
+				seen[c] = true
+				all.classes = append(all.classes, c)
+			}
+		}
+	}
+	has := map[string]bool{}
+	return func(s selector) bool {
+		for _, want := range s.elements {
+			for _, c := range want.classes {
+				if _, ok := has[c]; !ok {
+					has[c] = all.hasClass(c)
+				}
+				if !has[c] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+}
+
 // selectors returns the selectors of a stylesheet's rules, those in media
 // queries too, without at-rules and keyframes.
 func selectors(css string) []selector {
@@ -414,11 +445,12 @@ var embeddedPageFiles = sync.OnceValues(func() (*pageFiles, error) {
 // for each file it needs and doesn't link.
 func (f *pageFiles) missing(m markup) []string {
 	var out []string
+	hasClasses := m.hasClasses()
 	for sheet, sels := range f.selectors {
 		if slices.Contains(m.linked, sheet) {
 			continue
 		}
-		if i := slices.IndexFunc(sels, m.canMatch); i >= 0 {
+		if i := slices.IndexFunc(sels, func(s selector) bool { return hasClasses(s) && m.canMatch(s) }); i >= 0 {
 			out = append(out, sheet+" for "+sels[i].text)
 		}
 	}
@@ -603,6 +635,48 @@ func TestScriptMarkersAreUsed(t *testing.T) {
 			if !used[marker] {
 				t.Errorf("%s: no template has %s", file, marker)
 			}
+		}
+	}
+}
+
+// hasClasses never refuses a selector that canMatch accepts, for every
+// rule on every page's source, where some classes are only partly known.
+func TestHasClasses(t *testing.T) {
+	t.Parallel()
+	f, err := embeddedPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := parsedPages(t)
+	pages["(dynamic)"] = `<p class="state-{{.}} a a"><b class="a b"></b></p><i class="{{.}}"></i><u class=""></u>`
+	pages["(no classes)"] = `<p id="one"><b></b></p>`
+	sels := selectors(".state-on {} .state- {} .stat {} .a.b {} .a .b {} .b .none {} .none {} p {} #one {} p.a > b.b {} .on {}")
+	for _, s := range f.selectors {
+		sels = append(sels, s...)
+	}
+	matched, refused := 0, 0
+	for name, src := range pages {
+		m := readMarkup(src)
+		hasClasses := m.hasClasses()
+		for _, s := range sels {
+			switch can, has := m.canMatch(s), hasClasses(s); {
+			case can && !has:
+				t.Errorf("%s: hasClasses refuses %q, which can match", name, s.text)
+			case can:
+				matched++
+			case !has:
+				refused++
+			}
+		}
+	}
+	if matched == 0 || refused == 0 {
+		t.Errorf("%d selectors matched and %d were refused; want some of each", matched, refused)
+	}
+
+	hasClasses := readMarkup(pages["(dynamic)"]).hasClasses()
+	for class, want := range map[string]bool{"state-on": true, "state-": true, "a": true, "b": true, "stat": false, "on": false, "none": false} {
+		if got := hasClasses(parseSelector("." + class)); got != want {
+			t.Errorf("hasClasses(.%s) = %v, want %v", class, got, want)
 		}
 	}
 }

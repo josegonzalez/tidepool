@@ -270,9 +270,15 @@ func (e *env) serverID(u auth.User, id, name string, state vms.State) {
 	e.servers.add(vms.VM{ID: id, OwnerID: u.ID, OwnerName: u.Username, Name: name, State: state})
 }
 
+// cheapKex has a connection agree on its keys with P-256. The race
+// detector slows X25519, which the defaults use, down so much that it took
+// an eighth of these tests' CPU time. Tests that are about the handshake,
+// or the gateway's limits before a login, dial with the defaults.
+var cheapKex = ssh.Config{KeyExchanges: []string{ssh.KeyExchangeECDHP256}}
+
 // dial connects to the gateway as login with signers.
 func (e *env) dial(login string, signers ...ssh.Signer) (*ssh.Client, error) {
-	return ssh.Dial("tcp", e.addr, &ssh.ClientConfig{User: login, Auth: []ssh.AuthMethod{ssh.PublicKeys(signers...)},
+	return ssh.Dial("tcp", e.addr, &ssh.ClientConfig{Config: cheapKex, User: login, Auth: []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyCallback: ssh.FixedHostKey(e.keyring.GatewayHostKey().PublicKey()), Timeout: 5 * time.Second})
 }
 
@@ -548,7 +554,7 @@ func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
 		SupportedCriticalOptions: []string{"source-address"},
 		Clock:                    clk.Now,
 	}
-	cfg := &ssh.ServerConfig{PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	cfg := &ssh.ServerConfig{Config: cheapKex, PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		cert, ok := key.(*ssh.Certificate)
 		if !ok {
 			return nil, errors.New("only certificates")

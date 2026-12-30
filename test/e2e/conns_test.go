@@ -40,13 +40,16 @@ func stepConnections(t *testing.T) {
 	}
 	const ends, penalties = "TestEndConnectionsWithSSHD", "TestPenaltiesWithSSHD"
 	const own = "TestGatewaySSHDWithSSHD"
+	// Docker passes a variable named without a value on when it is set. CI
+	// sets this one, for fewer logins than the test's default.
+	const logins = "TIDEPOOL_TEST_REAL_SSHD_LOGINS"
 	for name, c := range map[string]struct {
 		test, env string
 		args      []string
 		bin       string // agent.test when empty
 	}{
-		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1"},
-		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE"}},
+		"default":   {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--env", logins}},
+		"ptrace":    {test: ends, env: "TIDEPOOL_TEST_REAL_SSHD=1", args: []string{"--cap-add", "SYS_PTRACE", "--env", logins}},
 		"penalties": {test: penalties, env: "TIDEPOOL_TEST_REAL_SSHD_PENALTIES=1"},
 		"own":       {test: own, env: "TIDEPOOL_TEST_REAL_SSHD_OWN=1"},
 		// Docker lets every user bind every port, which a host doesn't.
