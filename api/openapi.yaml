@@ -16146,10 +16146,10 @@ components:
         ca_trust:
           type: string
           enum: [ok, failed]
-          description: Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
+          description: Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. For a host that is `closed` it is what the settings say, and enforcement.error says when the agent doesn't know that sshd has read them. Absent before its first report.
         ca_trust_error:
           type: string
-          description: What keeps sshd from the keys, or that the setting is in place but the agent saw no running sshd it could tell to read it. Admins only.
+          description: What keeps sshd from the keys, or that the setting is in place but the agent saw no running sshd it could tell to read it, which for a host that is `closed` is in enforcement.error from its next plan on. Admins only.
         ca_trust_match_block:
           type: boolean
           description: Whether a Match block of its sshd names another file of CA keys, which Tidepool doesn't keep, for the logins it matches. A retired key can still count for those. Only given while ca_trust is ok, since the agent doesn't report it otherwise; absent doesn't mean there is none.
@@ -16335,7 +16335,7 @@ components:
             agent hasn't applied the policy yet. `failed`: it couldn't.
         error:
           type: string
-          description: What the agent said, for `failed`. Admins only.
+          description: What the agent said, for `failed`, and for a `closed` host beside any other `problem`. Admins only.
         changed_at:
           type: string
           format: date-time

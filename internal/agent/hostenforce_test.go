@@ -12,8 +12,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -36,19 +38,81 @@ type hasty struct{ clock.Clock }
 
 func (h hasty) NewTimer(time.Duration) clock.Timer { return h.Clock.NewTimer(0) }
 
-// trusting is a host with a running sshd that follows the SSH CA.
-func trusting(t *testing.T, conf string, args ...string) (steps, *agenttest.Machine) {
+// madeHost is a host that likeHost made once.
+type madeHost struct {
+	mu  sync.Mutex
+	put func(m *agenttest.Machine, folders ...string)
+}
+
+// madeHosts are those by how they were made.
+var madeHosts sync.Map
+
+// likeHost is a host as change leaves one with an sshd run with args and conf,
+// "" for the usual sshd_config. The first is made so, and others with the same
+// what, conf and args are copies: most tests start with one, and making it
+// writes a dozen files to the disk.
+func likeHost(t *testing.T, what, conf string, args []string, change func(s steps, m *agenttest.Machine) error) (steps, *agenttest.Machine) {
 	t.Helper()
 	s, m := newSteps(t)
 	s.clock = hasty{clock.New()}
+	v, _ := madeHosts.LoadOrStore(fmt.Sprintf("%s %q %q", what, conf, args), &madeHost{})
+	made := v.(*madeHost)
+	made.mu.Lock()
+	put := made.put
+	if put == nil {
+		defer made.mu.Unlock()
+	} else {
+		made.mu.Unlock()
+		if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		put(m, s.stateDir)
+		if toldNow(t, s); !s.loaded() {
+			t.Fatal("a copy of a host whose sshd hasn't read its settings")
+		}
+		return s, m
+	}
 	if conf != "" {
 		m.Write(SSHDConfig, conf)
 	}
 	m.SSHD(sshdPort, args...)
-	if _, err := s.hostTrust(t.Context(), []string{testCAKey}); err != nil {
+	if err := change(s, m); err != nil {
 		t.Fatal(err)
 	}
+	if s.loaded() {
+		made.put = m.Keep(s.stateDir)
+	}
 	return s, m
+}
+
+// toldNow has the note of what sshd was told be of the files as they are: a
+// copy of a file has another change time.
+func toldNow(t *testing.T, s steps) {
+	t.Helper()
+	path := filepath.Join(s.stateDir, sshdToldName)
+	b, err := os.ReadFile(path)
+	var n sshdToldNote
+	if err == nil {
+		err = json.Unmarshal(b, &n)
+	}
+	if n.Settings = s.settingsStamp(); err == nil {
+		b, err = json.Marshal(n)
+	}
+	if err == nil {
+		err = os.WriteFile(path, b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// trusting is a host with a running sshd that follows the SSH CA.
+func trusting(t *testing.T, conf string, args ...string) (steps, *agenttest.Machine) {
+	t.Helper()
+	return likeHost(t, "trusting", conf, args, func(s steps, _ *agenttest.Machine) error {
+		_, err := s.hostTrust(t.Context(), []string{testCAKey})
+		return err
+	})
 }
 
 // offers is what the agent finds of the running sshd: an error when it
@@ -65,11 +129,13 @@ func offers(m *agenttest.Machine) func(context.Context) error {
 // closedHost is a trusting one whose other ways in are closed.
 func closedHost(t *testing.T, conf string, args ...string) (steps, *agenttest.Machine) {
 	t.Helper()
-	s, m := trusting(t, conf, args...)
-	if _, err := s.hostOnly(t.Context(), []string{testCAKey}, readyNow, offers(m)); err != nil {
-		t.Fatal(err)
-	}
-	return s, m
+	return likeHost(t, "closed", conf, args, func(s steps, m *agenttest.Machine) error {
+		_, err := s.hostTrust(t.Context(), []string{testCAKey})
+		if err == nil {
+			_, err = s.hostOnly(t.Context(), []string{testCAKey}, readyNow, offers(m))
+		}
+		return err
+	})
 }
 
 const closedBlock = sshdBlockBegin + "\n" + hostDirective + onlyDirectives + sshdBlockEnd + "\n"
@@ -180,7 +246,7 @@ func TestHostOnlyLeavesHostsAlone(t *testing.T) {
 				}
 				return agenttest.ErrDefault
 			})
-		}, want: "listen on [::]:2222 0.0.0.0:2222"},
+		}, want: "listen on [::]:2222 0.0.0.0:2222, which leaves out 127.0.0.1:22"},
 		"no running sshd": {setup: func(_ *steps, m *agenttest.Machine) {
 			m.RemoveAll("/proc/net/tcp")
 		}, want: "sees no sshd"},
@@ -296,7 +362,10 @@ func TestOnlyInForce(t *testing.T) {
 			m.Write(SSHDConfig, tc.conf)
 		}
 		if tc.read {
-			if _, err := s.reloadHost(t.Context()); err != nil {
+			// As an admin would.
+			admin := s
+			admin.unchecked = true
+			if _, err := admin.reloadHost(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 		}

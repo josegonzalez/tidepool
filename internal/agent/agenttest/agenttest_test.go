@@ -3,8 +3,11 @@ package agenttest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -87,6 +90,92 @@ func TestMachine(t *testing.T) {
 	}
 }
 
+// TestMachineKeep: a machine and a folder are what they were again, whatever
+// was changed, and what wasn't keeps its times.
+func TestMachineKeep(t *testing.T) {
+	t.Parallel()
+	m, folder := New(t), t.TempDir()
+	m.SSHD(22)
+	m.Link("a", "/link")
+	m.Link("b", "/gone")
+	m.Handle("id", func(context.Context, io.Writer, []string) error { return ExitStatus(7) })
+	tree := func() string {
+		out := ""
+		for _, dir := range []string{m.Root, folder} {
+			was, err := keep(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range slices.Sorted(maps.Keys(was)) {
+				out += fmt.Sprintf("%s %s %q %q\n", p, was[p].mode, was[p].link, was[p].data)
+			}
+		}
+		return out
+	}
+	was, back := tree(), m.Keep(folder)
+	before, err := os.Stat(m.Path("/etc/passwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		m.Write("/etc/ssh/sshd_config", "PasswordAuthentication yes\n")
+		m.Write("/etc/new/folder/x", "x")
+		m.Write(HostKey, "")
+		m.RemoveAll("/bin")
+		m.RemoveAll("/gone")
+		m.RemoveAll("/etc/group")
+		m.Write("/etc/group/x", "x")
+		m.Link("c", "/link")
+		m.RemoveAll("/usr/bin/id")
+		m.Link("/x", "/usr/bin/id")
+		m.RemoveAll("/usr/bin/sudo")
+		m.Write("/usr/bin/sudo", "")
+		// Only root may write to these then.
+		m.Write("/usr/sbin/sshd", "changed")
+		for _, p := range []string{"/usr/sbin/sshd", "/usr/bin/systemctl"} {
+			if err := os.Chmod(m.Path(p), 0o444); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(folder, "x"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.Exit(101)
+		m.Fail("sshd", errors.New("boom"), "")
+		m.Handle("id", nil)
+		m.Knows, m.OnKill = "x", func(int, syscall.Signal) {}
+		if m.SSHD(222) != 102 || tree() == was {
+			t.Fatal("nothing changed")
+		}
+		back(m, folder)
+		if now := tree(); now != was {
+			t.Errorf("was\n%s\nand is\n%s", was, now)
+		}
+		if after, err := os.Stat(m.Path("/etc/passwd")); err != nil || !after.ModTime().Equal(before.ModTime()) || !os.SameFile(before, after) {
+			t.Errorf("wrote a file that was the same: %v", err)
+		}
+		if err := m.Run(t.Context(), io.Discard, "id"); !errors.Is(err, ExitStatus(7)) || m.Run(t.Context(), io.Discard, "sshd") != nil || m.Knows != "" || m.OnKill != nil ||
+			m.Offers(22) == nil || m.Offers(222) != nil {
+			t.Errorf("not what the machine did: %v", err)
+		}
+	}
+	// Another machine becomes the same.
+	o, other := New(t), t.TempDir()
+	back(o, other)
+	mine, folder1 := m, folder
+	if m, folder = o, other; tree() != was || len(o.Ran()) != 0 || o.Offers(22) == nil || o.SSHD(222) != 102 {
+		t.Errorf("another is %s, ran %q", tree(), o.Ran())
+	}
+	m, folder = mine, folder1
+	f := &failTB{TB: t}
+	m.t = f
+	m.RemoveAll("/")
+	back(m, folder)
+	if m.Keep(filepath.Join(folder, "none")); f.fails < 2 {
+		t.Errorf("%d failures", f.fails)
+	}
+}
+
 // failTB records failures instead of ending the test.
 type failTB struct {
 	testing.TB
@@ -108,7 +197,8 @@ func TestMachineFailures(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(m.Path("/etc"), 0o755) })
 	m.RemoveAll("/etc/group")
-	if want := 6; f.fails < want && os.Geteuid() != 0 {
+	// Each call fails once.
+	if want := 4; f.fails < want && os.Geteuid() != 0 {
 		t.Errorf("%d failures, want %d", f.fails, want)
 	}
 }

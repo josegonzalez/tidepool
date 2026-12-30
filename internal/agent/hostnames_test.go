@@ -311,12 +311,15 @@ func TestHostNamesWithTheRest(t *testing.T) {
 		}
 		o := s
 		o.names = nameCommand("tidepool:host:h2:")
-		if _, err := o.hostNames(t.Context(), n.tell); !errors.Is(err, errUnread) {
-			t.Errorf("another id, unread = %v", err)
+		// But one with the names of another host never would read that.
+		if _, err := o.hostNames(t.Context(), n.tell); err != nil || !strings.Contains(m.Read(path), nameDirectives(o.names)) || strings.Contains(m.Read(path), namesLine) {
+			t.Errorf("another id, unread = %v, left %q", err, m.Read(path))
 		}
+		m.Write(path, read+"\n")
 		o.names = ""
-		if _, err := o.hostNames(t.Context(), n.tell); !errors.Is(err, errUnread) {
-			t.Errorf("no name, unread = %v", err)
+		// Taking the lines out is checked by itself.
+		if _, err := o.hostNames(t.Context(), n.tell); err != nil || strings.Contains(m.Read(path), namesLine) || !strings.Contains(m.Read(path), onlyDirectives) {
+			t.Errorf("no name, unread = %v, left %q", err, m.Read(path))
 		}
 		m.Write(path, read)
 		if _, err := s.reloadHost(t.Context()); err != nil {

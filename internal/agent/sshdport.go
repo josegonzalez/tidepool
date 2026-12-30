@@ -652,6 +652,9 @@ func (s steps) reloadUnit(ctx context.Context, systemctl, unit string) (string, 
 		}
 	}
 	settings, before := s.settingsStamp(), s.listeningSockets()
+	if err := s.mayRead(settings); err != nil {
+		return "", sshdUntold, err
+	}
 	if !kept && len(l.sockets) > 0 {
 		// Before the reload, as in hangUpSSHD.
 		if err := s.noteTold(sshdToldNote{Settings: settings, Sockets: before, Told: l.sockets, Lost: had}); err != nil {

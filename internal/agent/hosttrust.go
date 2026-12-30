@@ -85,8 +85,10 @@ type sshdEdit struct {
 // agent's file; when it doesn't, or can't be told to reload, the old
 // file is put back. When it sees no sshd to reload, the setting stays and
 // that is an error (errUnseen), until a later plan finds one and has it
-// reload. A file that someone changes meanwhile is left alone
-// (errEdited), and the next plan starts over. It says what it did, or "" when nothing changed.
+// reload. On a closed host that is left to onlyInForce, and a reload that
+// keepsClosed refuses is no error here, since onlyInForce says it. A file
+// that someone changes meanwhile is left alone (errEdited), and the next
+// plan starts over. It says what it did, or "" when nothing changed.
 func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 	data, err := caKeysFile(caKeys)
 	if err != nil {
@@ -136,7 +138,10 @@ func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 		return "", err
 	}
 	if used == SSHCAFile {
-		if s.unseen() {
+		// One that has read them loses nothing by it, and may get back an
+		// address that it lost.
+		s.checked = s.unseen() && s.loaded()
+		if s.checked || s.unseen() && !s.leftToEnforce() {
 			did, err := s.reloadChecked(ctx, stamp)
 			if err != nil {
 				return "", err
@@ -160,9 +165,14 @@ func (s steps) hostTrust(ctx context.Context, caKeys []string) (string, error) {
 		return "", otherCAError(fmt.Sprintf("a Match block has sshd trust the CA keys in %s, which Tidepool's setting wouldn't change for the logins it matches; add the keys in %s to that file and set TrustedUserCAKeys %s above the first Match block, or remove the block's setting",
 			found.matchCA, SSHCAFile, SSHCAFile))
 	case found.dropIn:
-		return s.setTrust(ctx, sshd, orig, drop)
+		conf = drop
 	}
-	return s.setTrust(ctx, sshd, orig, conf)
+	did, err := s.setTrust(ctx, sshd, orig, conf)
+	if refused(err) {
+		// The setting is in place, and onlyInForce says what is wrong.
+		return "", nil
+	}
+	return did, err
 }
 
 // otherCAError is that sshd trusts CA keys of its operator's.
@@ -330,16 +340,26 @@ func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, liv
 // reloadHost has a registered host's sshd read its settings and says what
 // it did. When it sees no sshd to tell, or one whose port a user could
 // take meanwhile (openPortError) or took (lostAddrsError), or one that may have read other settings (movedError), that is errUnseen, and it stays
-// noted (unseen) until an sshd was told.
+// noted (unseen) until an sshd was told. So does a refusedError, when a
+// closed host's sshd may not read them (keepsClosed).
 func (s steps) reloadHost(ctx context.Context) (string, error) {
 	return s.reloadChecked(ctx, s.settingsStamp())
 }
 
 // reloadChecked is reloadHost for settings that were checked when their
 // stamp was this one. An sshd that starts by itself while someone changes
-// them may have read others, so then it is a movedError.
+// them may have read others, so then it is a movedError. On a closed host
+// it comes after keepsClosed, which every reload of a host's sshd goes
+// through.
 func (s steps) reloadChecked(ctx context.Context, stamp string) (string, error) {
-	did, state, err := s.reloadSSHD(ctx)
+	did, state := "", sshdUntold
+	closed, err := s.keepsClosed(ctx, stamp)
+	if err == nil {
+		if closed {
+			s.approved = stamp
+		}
+		did, state, err = s.reloadSSHD(ctx)
+	}
 	if err == nil && state == sshdTold && s.settingsStamp() != stamp {
 		err = movedError{}
 	}

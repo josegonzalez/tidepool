@@ -105,6 +105,15 @@ type steps struct {
 	host bool
 	// departed is the id of the deregistered host whose clean-up this is.
 	departed string
+	// unchecked has sshd reload whatever its settings say, since the steps
+	// open the host (keepsClosed).
+	unchecked bool
+	// checked is that the settings sshd is to read were checked, or that
+	// it has read them, so only a change since is looked for.
+	checked bool
+	// approved is the stamp of a closed host's settings that sshd may read
+	// (keepsClosed), "" for any.
+	approved string
 	// logins are the ones the gateway may use on a registered host.
 	logins hostLogins
 	// names is the command that has a registered host's sshd take only

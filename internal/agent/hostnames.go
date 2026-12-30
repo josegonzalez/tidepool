@@ -189,7 +189,7 @@ func (s steps) applyNames(ctx context.Context, tell tellNames, lost func(why err
 	}
 	if closed, err := s.closed(); err != nil {
 		return "", err
-	} else if closed && !s.loaded() {
+	} else if closed && !s.loaded() && !s.othersNames(ctx, sshd) {
 		return "", errUnread
 	}
 	if !s.canReload(ctx) {
@@ -347,20 +347,34 @@ func (s steps) nameFiles() ([]ownFile, error) {
 	return s.filesWith(func(own []byte) bool { return nameLines(own) != "" })
 }
 
+// othersNames reports whether the command that sshd would use is the
+// agent's for another host than the plan's, as when the machine was enrolled
+// as a new one and the files are from before. keepsClosed has a closed host's
+// sshd not read that, so waiting until it has would never end.
+func (s steps) othersNames(ctx context.Context, sshd string) bool {
+	opts, err := s.runningOptions()
+	if err != nil {
+		return false
+	}
+	conf, err := s.sshdSettings(ctx, sshd, opts)
+	command := conf[strings.ToLower(nameSetting)]
+	return err == nil && command != s.names && isNameLine(nameSetting+" "+command)
+}
+
 // dropNames takes the setting out again. The control server has
 // certificates name the login too before.
 func (s steps) dropNames(ctx context.Context, files []ownFile) (string, error) {
 	if len(files) == 0 {
 		return "", nil
 	}
-	if closed, err := s.closed(); err != nil {
-		return "", err
-	} else if closed && !s.loaded() {
-		return "", errUnread
-	}
 	sshd, err := s.sys.LookPath("sshd")
 	if err != nil {
 		return "", err
+	}
+	if closed, err := s.closed(); err != nil {
+		return "", err
+	} else if closed && !s.loaded() && s.names != "" && !s.othersNames(ctx, sshd) {
+		return "", errUnread
 	}
 	var paths []string
 	for _, f := range files {
@@ -490,10 +504,14 @@ func (a *Agent) leaveNames(ctx context.Context, id Identity) error {
 	// The work on a plan may have kept the lock for as long as this.
 	ctx, cancel = context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
+	s.logins = hostLogins{mode: string(p.LoginMode), own: p.OwnLogins}
 	if p.Direct == nil {
 		// Without the names' command the files would keep the gateway out,
-		// and that release takes the command out alone.
-		s.names = ""
+		// and that release takes the command out alone. A command that stays
+		// is the host's own, which keepsClosed has to know.
+		if knows {
+			s.names = nameCommand(*p.CertificateName)
+		}
 		if _, err := s.hostDirect(ctx, false); err != nil {
 			return err
 		}

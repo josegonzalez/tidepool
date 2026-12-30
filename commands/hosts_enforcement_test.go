@@ -24,6 +24,8 @@ func TestEnforcementText(t *testing.T) {
 		{only, true, "", "", []string{"only through the gateway"}},
 		{only, true, gen.HostEnforcementProblemCaNotTrusted, "", []string{"which may not get in now", "doesn't follow the SSH CA"}},
 		{only, false, gen.HostEnforcementProblemNoHostKey, "", []string{"isn't enforced yet", "aren't recorded", "no pinned host key"}},
+		{only, false, gen.HostEnforcementProblemNoHostKey, "wasn't reloaded", []string{"no pinned host key", "its agent said: wasn't reloaded"}},
+		{only, true, gen.HostEnforcementProblemUnconfirmed, "no answer", []string{"stays closed until", "its agent said: no answer"}},
 		{only, false, gen.HostEnforcementProblemFailed, "sshd still has x", []string{"isn't enforced yet", ": sshd still has x"}},
 		{"", false, gen.HostEnforcementProblemProfileProblems, "", []string{"isn't enforced yet", "its profile has problems"}},
 		{direct, false, "", "", []string{"doesn't record logins", "besides the gateway"}},

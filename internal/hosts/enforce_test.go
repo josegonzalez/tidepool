@@ -104,6 +104,18 @@ func TestEnforcement(t *testing.T) {
 	trust("", "")
 	e.sql(`UPDATE host_keys SET state = 'retired'`)
 	step("the key lost", "", ProblemHostKey, true)
+	// A closed host's error shows beside what else is wrong, an open one's
+	// doesn't.
+	for _, closed := range []bool{true, false} {
+		if err := e.svc.EnforcementReported(ctx, "h1", false, closed, "wasn't reloaded"); err != nil {
+			t.Fatal(err)
+		}
+		step("not reloaded", "", ProblemHostKey, false)
+		if en := e.enforcement("h1"); (en.Error == "wasn't reloaded") != closed || !closed && en.Error != "" {
+			t.Errorf("closed %v, without a key: error %q", closed, en.Error)
+		}
+	}
+	report(true, "")
 	e.sql(`UPDATE host_profile_versions SET spec = '{"enforcement": "nonsense"}'`)
 	step("a profile with problems", "", ProblemProfile, true)
 	if en := e.enforcement("h1"); en.Policy != "" {

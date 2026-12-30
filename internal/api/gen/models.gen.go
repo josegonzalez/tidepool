@@ -5362,13 +5362,13 @@ type Host struct {
 	AgentLastSeenAt *time.Time `json:"agent_last_seen_at,omitempty"`
 	AgentVersion    *string    `json:"agent_version,omitempty"`
 
-	// CaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
+	// CaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. For a host that is `closed` it is what the settings say, and enforcement.error says when the agent doesn't know that sshd has read them. Absent before its first report.
 	CaTrust *HostCaTrust `json:"ca_trust,omitempty"`
 
 	// CaTrustChangedAt When any of these last changed.
 	CaTrustChangedAt *time.Time `json:"ca_trust_changed_at,omitempty"`
 
-	// CaTrustError What keeps sshd from the keys, or that the setting is in place but the agent saw no running sshd it could tell to read it. Admins only.
+	// CaTrustError What keeps sshd from the keys, or that the setting is in place but the agent saw no running sshd it could tell to read it, which for a host that is `closed` is in enforcement.error from its next plan on. Admins only.
 	CaTrustError *string `json:"ca_trust_error,omitempty"`
 
 	// CaTrustMatchBlock Whether a Match block of its sshd names another file of CA keys, which Tidepool doesn't keep, for the logins it matches. A retired key can still count for those. Only given while ca_trust is ok, since the agent doesn't report it otherwise; absent doesn't mean there is none.
@@ -5430,7 +5430,7 @@ type Host struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// HostCaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. Absent before its first report.
+// HostCaTrust Whether the sshd of an agent-enrolled host follows the SSH CA's keys, as its agent last said (PRD §7.35.1), but for the logins ca_trust_match_block names. For a host that is `closed` it is what the settings say, and enforcement.error says when the agent doesn't know that sshd has read them. Absent before its first report.
 type HostCaTrust string
 
 // HostCertificateNames What the certificates for the host name, as an admin set it (PRD
@@ -5586,7 +5586,7 @@ type HostEnforcement struct {
 	// ConfirmedByName That admin's username. Absent when they are gone.
 	ConfirmedByName *string `json:"confirmed_by_name,omitempty"`
 
-	// Error What the agent said, for `failed`. Admins only.
+	// Error What the agent said, for `failed`, and for a `closed` host beside any other `problem`. Admins only.
 	Error *string `json:"error,omitempty"`
 
 	// HostKeysAccepted Whether an admin accepted all the host's pinned SSH host keys (PRD §7.11.7). While false, another host that reports one of them can put this host on hold, and nobody gets in to a closed one then. False when none is pinned.

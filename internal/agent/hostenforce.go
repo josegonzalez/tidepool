@@ -182,6 +182,10 @@ type hostLogins struct {
 	own  []string
 }
 
+// maxBarredLists is the most that barred says of what is in loginLists, so
+// that a refusedError has the name of each that is set.
+const maxBarredLists = 150
+
 // barred is what in sshd's settings leaves no login the gateway may use
 // that works from 127.0.0.1, "" when there is one.
 func (s steps) barred(ctx context.Context, conf map[string]string) (string, error) {
@@ -189,11 +193,14 @@ func (s steps) barred(ctx context.Context, conf map[string]string) (string, erro
 		return "", err
 	}
 	users, refused := strings.Fields(conf["allowusers"]), strings.Fields(conf["denyusers"])
+	set := slices.DeleteFunc(slices.Clone(loginLists), func(k string) bool { return conf[k] == "" })
 	var why []string
-	for _, k := range loginLists {
-		if conf[k] != "" {
-			why = append(why, k+" "+conf[k])
+	for _, k := range set {
+		v := conf[k]
+		if most := maxBarredLists / len(set); len(v) > most {
+			v = keepStart(v, most) + " ..."
 		}
+		why = append(why, k+" "+v)
 	}
 	if len(why) == 0 {
 		why = []string{"no account for the gateway"}
@@ -630,12 +637,15 @@ func (s steps) gatewaySSHD() []sshdListener {
 	})
 }
 
+// errNoSSHD is that nothing says with which options sshd runs.
+var errNoSSHD = fmt.Errorf("the agent sees no sshd of the host's own that listens on port %d", sshdPort)
+
 // runningOptions are the -o and -p options of the sshd that listens on sshdPort,
 // for sshd -T: they win over its files.
 func (s steps) runningOptions() ([]string, error) {
 	ls := s.gatewaySSHD()
 	if len(ls) == 0 {
-		return nil, fmt.Errorf("the agent sees no sshd of the host's own that listens on port %d", sshdPort)
+		return nil, errNoSSHD
 	}
 	var out []string
 	for i, l := range ls {
@@ -773,6 +783,25 @@ func (s steps) setWay(way string) error {
 	return writeFile(s.stateDir, wayName, []byte(way))
 }
 
+// takesGateway reports whether an sshd that listens on the address, as
+// sshd -T writes it, takes the connections to sshdAddr. Its IPv6 sockets
+// never have the IPv4 addresses.
+func takesGateway(addr string) bool {
+	a, err := netip.ParseAddrPort(addr)
+	return err == nil && a.Port() == sshdPort && (a.Addr() == netip.IPv4Unspecified() || a.Addr() == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+}
+
+// socketKept reports whether systemd holds the sockets of every sshd on
+// sshdPort, as with ssh.socket: such an sshd keeps them when it reads its
+// settings, whose addresses don't count then.
+func (s steps) socketKept() bool {
+	ls := s.gatewaySSHD()
+	return len(ls) > 0 && !slices.ContainsFunc(ls, func(l sshdListener) bool {
+		held, _ := s.socketsOf(1, l.sockets)
+		return l.pid == 1 || len(held) != len(l.sockets)
+	})
+}
+
 // onlySettings checks sshd's settings as the running sshd has them once it
 // read its files: gateway is what keeps the gateway's certificates out,
 // and err another way in, or that they can't be read.
@@ -785,8 +814,8 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	if err != nil {
 		return nil, err
 	}
-	if at := strings.Fields(conf["listenaddress"]); len(at) > 0 && !slices.ContainsFunc(at, func(a string) bool { return strings.HasSuffix(a, fmt.Sprint(":", sshdPort)) }) {
-		gateway = fmt.Errorf("sshd's settings have it listen on %s, and the gateway's connections come to port %d", conf["listenaddress"], sshdPort)
+	if at := conf["listenaddress"]; at != "" && !slices.ContainsFunc(strings.Fields(at), takesGateway) && !s.socketKept() {
+		gateway = fmt.Errorf("sshd's settings have it listen on %s, which leaves out %s, where the gateway's connections come in", at, sshdAddr)
 	} else if gateway = certsRefused(conf, caKeys, s.names); gateway == nil {
 		in, err := s.barred(ctx, conf)
 		if err != nil {
@@ -885,6 +914,10 @@ func (s steps) hostOnly(ctx context.Context, caKeys []string, ready, live func(c
 			// Whoever reloads sshd has it read them; live is asked then.
 			return "", err
 		}
+		if was && s.way() == wayClosing {
+			// The closing of an earlier plan still isn't finished.
+			return "", err
+		}
 		return "", errors.Join(err, s.setWay(""))
 	}
 	return "only certificates of the SSH CA log in (" + e.Path + "); " + did, s.setWay("")
@@ -906,6 +939,7 @@ var errOwnClosed = errors.New("the agent's settings are gone, but sshd still let
 // so it also gets an operator back in when that is broken. It is done once
 // sshd has read them, and until then an error.
 func (s steps) hostOpen(ctx context.Context) (string, error) {
+	s.unchecked = true
 	es, err := s.openEdits()
 	if err != nil {
 		return "", err
@@ -993,20 +1027,22 @@ func (s steps) onlyInForce(ctx context.Context, caKeys []string, live func(conte
 	if err != nil {
 		return w, fmt.Errorf("finding sshd to check its settings: %w", err)
 	}
+	stamp, loaded := s.settingsStamp(), s.loaded()
 	gateway, err := s.onlySettings(ctx, sshd, caKeys)
+	if !loaded && (err == nil || !s.waitsForLogin(ctx)) {
+		err = refusal(gateway, err)
+	}
 	if err != nil {
 		return w, err
 	}
 	switch {
-	case s.loaded():
+	case loaded:
 		if err = live(ctx); unanswered(err) {
 			err = s.soon(ctx, live)
 		}
-	case gateway != nil:
-		// Reading them would only keep the gateway out of a closed host.
-		return w, fmt.Errorf("the gateway can't log in once sshd reads its settings, so it wasn't reloaded: %w", gateway)
 	default:
-		if _, err := s.reloadHost(ctx); err != nil {
+		s.checked = true
+		if _, err := s.reloadChecked(ctx, stamp); err != nil {
 			return w, err
 		}
 		err = s.soon(ctx, func(ctx context.Context) error { return s.readAnd(ctx, live) })
@@ -1155,8 +1191,12 @@ func (a *Agent) enforce(ctx context.Context, s steps, id Identity, p gen.AgentHo
 		if s.way() == wayClosing && ctx.Err() == nil {
 			serr = errors.Join(serr, s.firstLook(ctx, &w, serr))
 		}
-		if err == nil {
+		switch {
+		case err == nil, saidBy(serr, err):
 			err = serr
+		case refused(serr):
+			// What to do comes first, since the control server keeps only so much.
+			err = fmt.Errorf("%w; %w", serr, err)
 		}
 	} else {
 		was, cerr := s.closed()

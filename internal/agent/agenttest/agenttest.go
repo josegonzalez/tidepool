@@ -15,11 +15,13 @@
 package agenttest
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -103,20 +105,158 @@ func (m *Machine) Path(p string) string { return filepath.Join(m.Root, p) }
 // Write writes a file on the machine, making its folders.
 func (m *Machine) Write(p, content string) {
 	m.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(m.Path(p)), 0o755); err != nil { // #nosec G301 -- a test machine's folders.
-		m.t.Fatal(err)
-	}
-	if err := os.WriteFile(m.Path(p), []byte(content), 0o644); err != nil { // #nosec G306 -- a test's file.
-		m.t.Fatal(err)
-	}
+	m.write(p, content, 0o644, false)
 }
 
 // Exec writes an executable file on the machine.
 func (m *Machine) Exec(p string) {
 	m.t.Helper()
-	m.Write(p, "")
-	if err := os.Chmod(m.Path(p), 0o755); err != nil { // #nosec G302 -- a test's executable.
+	m.write(p, "", 0o755, true)
+}
+
+// write makes as few system calls as it can, since the tests write some ten
+// thousand files. With chmod the file has the mode also when it was there.
+func (m *Machine) write(p, content string, mode fs.FileMode, chmod bool) {
+	m.t.Helper()
+	full := m.Path(p)
+	open := func() (*os.File, error) {
+		//exectest:never-run Exec's files are empty, and Run fakes what they do.
+		return os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode) // #nosec G304 -- a test's file.
+	}
+	f, err := open()
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil { // #nosec G301 -- a test machine's folders.
+			f, err = open()
+		}
+	}
+	if err != nil {
 		m.t.Fatal(err)
+		return
+	}
+	if content != "" {
+		_, err = f.WriteString(content)
+	}
+	if chmod {
+		err = errors.Join(err, f.Chmod(mode))
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// kept is what a path under a folder was: a link to somewhere, a folder or
+// a file with data.
+type kept struct {
+	mode fs.FileMode
+	link string
+	data []byte
+}
+
+// keep reads everything under dir, by its path there.
+func keep(dir string) (map[string]kept, error) {
+	out := map[string]kept{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		k := kept{mode: fi.Mode()}
+		switch {
+		case d.Type() == fs.ModeSymlink:
+			k.link, err = os.Readlink(p)
+		case d.Type().IsRegular():
+			k.data, err = os.ReadFile(p) // #nosec G304,G122 -- a test's own folder.
+		}
+		out[strings.TrimPrefix(p, dir)] = k
+		return err
+	})
+	return out, err
+}
+
+// putBack makes dir hold was, what keep read there or in another folder.
+// What is the same isn't touched, so it keeps its times.
+func putBack(dir string, was map[string]kept) error {
+	now, err := keep(dir)
+	if err != nil {
+		return err
+	}
+	for p, k := range now {
+		if w, ok := was[p]; !ok || w.mode.Type() != k.mode.Type() || w.link != k.link {
+			if err := os.RemoveAll(dir + p); err != nil {
+				return err
+			}
+			// What was under it goes too.
+			maps.DeleteFunc(now, func(o string, _ kept) bool { return o == p || strings.HasPrefix(o, p+"/") })
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(was)) {
+		w, path := was[p], dir+p
+		k, there := now[p]
+		switch {
+		case there && k.mode == w.mode && bytes.Equal(k.data, w.data):
+			continue
+		case w.link != "":
+			err = os.Symlink(w.link, path)
+		case w.mode.IsDir() && !there:
+			err = os.Mkdir(path, w.mode.Perm())
+		case w.mode.IsRegular() && (!there || !bytes.Equal(k.data, w.data)):
+			// A new one, since what is there may be read-only.
+			if there {
+				err = os.Remove(path)
+			}
+			if err == nil {
+				//exectest:never-run a machine's files, which Run fakes, and an agent's state.
+				err = os.WriteFile(path, w.data, w.mode.Perm())
+			}
+		}
+		if err == nil && w.link == "" {
+			//exectest:never-run a machine's files, which Run fakes, and an agent's state.
+			err = os.Chmod(path, w.mode.Perm())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Keep returns a function that makes a machine what this one is now, and
+// folders what these are, for tests with many cases that start alike: getting
+// there costs more. It is for this machine, whose commands that ran stay, or
+// for a new one, which gets them too. A new socket is never one from before.
+func (m *Machine) Keep(folders ...string) (put func(o *Machine, folders ...string)) {
+	m.t.Helper()
+	folders = append(folders, m.Root)
+	was := make([]map[string]kept, len(folders))
+	for i, dir := range folders {
+		var err error
+		if was[i], err = keep(dir); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fail, output, handlers := maps.Clone(m.fail), maps.Clone(m.output), maps.Clone(m.handlers)
+	listeners, installs, commands := maps.Clone(m.listeners), maps.Clone(m.installs), slices.Clone(m.commands)
+	lastPID, lastInode, onKill, knows := m.lastPID, m.lastInode, m.OnKill, m.Knows
+	return func(o *Machine, folders ...string) {
+		o.t.Helper()
+		for i, dir := range append(folders, o.Root) {
+			if err := putBack(dir, was[i]); err != nil {
+				o.t.Fatal(err)
+			}
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o != m {
+			o.commands = slices.Clone(commands)
+		}
+		o.fail, o.output, o.handlers = maps.Clone(fail), maps.Clone(output), maps.Clone(handlers)
+		o.listeners, o.installs = maps.Clone(listeners), maps.Clone(installs)
+		o.lastPID, o.lastInode, o.OnKill, o.Knows = lastPID, max(o.lastInode, lastInode), onKill, knows
 	}
 }
 
@@ -269,7 +409,7 @@ func (m *Machine) Run(ctx context.Context, out io.Writer, name string, args ...s
 				}
 			}
 			if m.Knows != "" {
-				text += exemptList + " " + cmp.Or(m.sshdSetting("/etc/ssh/sshd_config", exemptList, new(bool)), "none") + "\n"
+				text += exemptList + " " + cmp.Or(m.sshdConfig()[exemptList], "none") + "\n"
 			}
 			_, err := io.WriteString(out, text)
 			return err
@@ -321,9 +461,9 @@ const exemptList = "persourcepenaltyexemptlist"
 // sshdSettings are the settings of an sshd started with args, whose -o
 // options come first.
 func (m *Machine) sshdSettings(args []string) map[string]string {
-	out := map[string]string{}
+	out, conf := map[string]string{}, m.sshdConfig()
 	for _, d := range sshdDefaults {
-		out[d[0]] = m.sshdSetting("/etc/ssh/sshd_config", d[0], new(bool))
+		out[d[0]] = conf[d[0]]
 		for i, a := range args {
 			v, ok := strings.CutPrefix(a, "-o")
 			if v == "" && i+1 < len(args) {
@@ -364,21 +504,24 @@ func (m *Machine) Reread() {
 	}
 }
 
-// sshdSetting is the first value of the setting name in the sshd settings
-// at p and the files they include, outside Match blocks, as sshd -T says,
-// "" for none; it sets done, as sshd takes a setting's first value.
-func (m *Machine) sshdSetting(p, name string, done *bool) string {
+// sshdConfig is the first value of each setting in sshd_config and the files
+// it includes, outside Match blocks, as sshd -T says, by lower-case name. The
+// files are read once: tests ask for this thousands of times.
+func (m *Machine) sshdConfig() map[string]string {
+	out := map[string]string{}
+	m.readSSHD("/etc/ssh/sshd_config", out)
+	return out
+}
+
+func (m *Machine) readSSHD(p string, out map[string]string) {
 	for line := range strings.Lines(m.Read(p)) {
-		w := strings.Fields(strings.NewReplacer("=", " ", `"`, "").Replace(line))
+		w := strings.Fields(sshdQuotes.Replace(line))
 		if len(w) < 2 {
 			continue
 		}
-		switch strings.ToLower(w[0]) {
+		switch name := strings.ToLower(w[0]); name {
 		case "match":
-			return ""
-		case name:
-			*done = true
-			return strings.Join(w[1:], " ")
+			return
 		case "include":
 			for _, pattern := range w[1:] {
 				if !filepath.IsAbs(pattern) {
@@ -386,16 +529,19 @@ func (m *Machine) sshdSetting(p, name string, done *bool) string {
 				}
 				files, _ := filepath.Glob(m.Path(pattern))
 				for _, f := range files {
-					v := m.sshdSetting(strings.TrimPrefix(f, m.Root), name, done)
-					if *done {
-						return v
-					}
+					m.readSSHD(strings.TrimPrefix(f, m.Root), out)
 				}
+			}
+		default:
+			if _, ok := out[name]; !ok {
+				out[name] = strings.Join(w[1:], " ")
 			}
 		}
 	}
-	return ""
 }
+
+// sshdQuotes takes away what may be around a setting's value.
+var sshdQuotes = strings.NewReplacer("=", " ", `"`, "")
 
 // startSSHD fakes sshd starting as a daemon, its pid written to pidFile.
 func (m *Machine) startSSHD(pidFile string) {

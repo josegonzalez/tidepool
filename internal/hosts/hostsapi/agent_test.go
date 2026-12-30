@@ -218,6 +218,18 @@ func TestAgentMessagesAndOpened(t *testing.T) {
 			t.Errorf("%s sees %+v", user, e)
 		}
 	}
+	// So is what a closed host's agent said beside another problem.
+	h.expect("ada", http.MethodPost, "/api/admin/host-profiles/p-h1/versions", `{"spec":{"enforcement":"gateway_only"}}`, http.StatusCreated)
+	if err := enforce.Handle(t.Context(), host, json.RawMessage(`{"gateway_only":false,"closed":true,"error":"wasn't reloaded"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for user, admin := range map[string]bool{"ada": true, "vera": false} {
+		var h1 gen.Host
+		h.expect(user, http.MethodGet, "/api/hosts/h1", "", http.StatusOK).JSON(t, &h1)
+		if e := h1.Enforcement; e == nil || e.Problem == nil || *e.Problem != gen.HostEnforcementProblemUnconfirmed || (e.Error != nil) != admin || admin && *e.Error != "wasn't reloaded" {
+			t.Errorf("beside another problem %s sees %+v", user, e)
+		}
+	}
 	if got.AgentLastSeenAt == nil || got.AgentVersion != nil {
 		t.Errorf("after a heartbeat = %+v", got)
 	}
