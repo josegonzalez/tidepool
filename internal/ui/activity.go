@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/events"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The activity feed on the home page (PRD §14.2): server-rendered entries
@@ -181,12 +182,22 @@ func viewEntry(e activity.Entry, now time.Time) entryView {
 		ISO:     at.Format(time.RFC3339),
 		Kind:    e.Kind,
 		Target:  e.TargetName,
-		Summary: e.Summary,
+		Summary: shownSummary(e),
 	}
 	if e.ActorID != "" && e.ActorID != e.OwnerID {
 		v.By = e.ActorName
 	}
 	return v
+}
+
+// shownSummary is e's line as people read it. A break-glass line has its
+// texts quoted and escaped already (hosts.BreakGlass), so only what is still
+// hidden is escaped there.
+func shownSummary(e activity.Entry) string {
+	if e.TargetType == "access_grant" {
+		return visible.Rest(e.Summary)
+	}
+	return visible.Text(e.Summary)
 }
 
 // moreActivity serves GET /ui/activity: the next page of entries, and

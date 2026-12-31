@@ -28,7 +28,7 @@
   <label>{{.Label}} <input type="text" name="f.{{.Key}}" value="{{.Value}}" class="w-{{.Width}}{{if eq .Input "number"}} mono{{end}}"{{if eq .Input "number"}} inputmode="numeric"{{end}}{{template "editor-invalid" .}}></label>
   {{- end}}
   <span class="tf-inherit muted" title="Inherits from the {{.From}} defaults">↺</span>
-  <button class="tf-reset" type="button" @click="inherit" title="Inherit the {{.From}} default{{with .Default}}: {{.}}{{end}}" aria-label="Inherit the {{.From}} default for {{.Key}}">↺ default</button>
+  <button class="tf-reset" type="button" @click="inherit" title="Inherit the {{.From}} default{{with .Default}}: {{shown .}}{{end}}" aria-label="Inherit the {{.From}} default for {{.Key}}">↺ default</button>
   {{- with .Error}}
   <span class="tf-message" id="err-{{$.Key}}">{{.}}</span>
   {{- end}}

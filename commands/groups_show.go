@@ -11,6 +11,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // GroupsShowCommand shows a group with its members and permission sets.
@@ -58,10 +59,10 @@ func (c *GroupsShowCommand) Run(args []string) int {
 		}
 		sets := make([]string, 0, len(d.PermissionSets))
 		for _, s := range d.PermissionSets {
-			sets = append(sets, s.Name)
+			sets = append(sets, visible.Line(s.Name))
 		}
 		c.Ui.Output(fmt.Sprintf("ID:               %s\nName:             %s\nDescription:      %s\nProxy group:      %s\nPermission sets:  %s\n",
-			d.Group.Id, d.Group.Name, stringValue(d.Group.Description), stringValue(d.Group.ProxyGroup), strings.Join(sets, ", ")))
+			d.Group.Id, visible.Line(d.Group.Name), visible.Line(stringValue(d.Group.Description)), visible.Line(stringValue(d.Group.ProxyGroup)), strings.Join(sets, ", ")))
 		rows := make([][]string, 0, len(d.Members))
 		for _, m := range d.Members {
 			rows = append(rows, []string{m.Username, string(m.Source), m.AddedAt.UTC().Format(time.RFC3339)})

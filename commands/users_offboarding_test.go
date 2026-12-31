@@ -34,7 +34,7 @@ func testOffboardingCLI(t *testing.T, admin *apiSession) {
 	if out := fail(t, "users", "hold", "otto"); !strings.Contains(out, "no reason given") {
 		t.Errorf("hold without a reason = %q", out)
 	}
-	if out := ok(t, "users", "hold", "otto", "--reason", "legal hold"); !strings.Contains(out, "its data is held: legal hold") {
+	if out := ok(t, "users", "hold", "otto", "--reason", "legal hold"); !strings.Contains(out, "its data is held: \"legal hold\"") {
 		t.Errorf("hold = %q", out)
 	}
 	if out := ok(t, "users", "release", "otto"); !strings.Contains(out, "its data is deleted after") {
@@ -60,7 +60,7 @@ func TestOffboardText(t *testing.T) {
 	}{
 		{gen.User{}, "it isn't disabled"},
 		{gen.User{VolumesDeleteAfter: &at}, "deleted after"},
-		{gen.User{VolumesDeleteAfter: &at, OffboardHold: &gen.OffboardHold{Reason: "case"}}, "held: case"},
+		{gen.User{VolumesDeleteAfter: &at, OffboardHold: &gen.OffboardHold{Reason: "case"}}, `held: "case"`},
 		{gen.User{OffboardedAt: &at}, "its data was deleted"},
 	} {
 		if got := offboardText(c.u); !strings.Contains(got, c.want) {

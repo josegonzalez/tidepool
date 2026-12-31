@@ -13,6 +13,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The secret stores commands (PRD §7.19.1) and the user's secret refs
@@ -121,7 +122,7 @@ func (c *SecretStoresListCommand) Run(args []string) int {
 			if s.CredentialSet {
 				login = "stored credential"
 			}
-			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, login, printable(s.Audience)})
+			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, login, s.Audience})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "User refs", "Login", "Audience"}, rows)
 	})
@@ -165,11 +166,11 @@ func (c *SecretStoresShowCommand) Run(args []string) int {
 			return c.OutputJSON(s)
 		}
 		lines := []string{"ID:         " + s.Id, "Name:       " + s.Name, "Type:       " + string(s.Type), "Source:     " + storeSource(s),
-			"Audience:   " + s.Audience}
+			"Audience:   " + visible.Line(s.Audience)}
 		for _, f := range [][2]string{{"Address:    ", s.Address}, {"Role:       ", s.Role}, {"Region:     ", s.Region},
 			{"Mount:      ", s.Mount}, {"Namespace:  ", s.Namespace}, {"Tenant:     ", s.Tenant}} {
 			if f[1] != "" {
-				lines = append(lines, f[0]+f[1])
+				lines = append(lines, f[0]+visible.Line(f[1]))
 			}
 		}
 		lines = append(lines, fmt.Sprintf("User refs:  %t", s.UserRefs))
@@ -467,7 +468,7 @@ func (c *SecretsListCommand) Run(args []string) int {
 			case r.File != "":
 				target = "~/" + r.File
 			}
-			rows = append(rows, []string{r.Name, r.Store, printable(r.Path), printable(r.Key), printable(target)})
+			rows = append(rows, []string{r.Name, r.Store, r.Path, r.Key, target})
 		}
 		return c.OutputTable([]string{"Name", "Store", "Path", "Key", "Given as"}, rows)
 	})

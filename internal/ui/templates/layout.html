@@ -13,7 +13,7 @@
        blocks. Back and forward reload the page instead of restoring a
        snapshot. */ -}}
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
-  <title>{{.Title}} · Tidepool</title>
+  <title>{{named .Title}} · Tidepool</title>
   {{/* Browsers ask for /favicon.ico unless a page names its icon. */ -}}
   <link rel="icon" href="{{asset "img/favicon.svg"}}" type="image/svg+xml">
   <link rel="stylesheet" href="{{asset "css/app.css"}}">
@@ -58,7 +58,7 @@
       {{- if not .Bare}}
       <div class="account" @click.outside="closeAccount">
         <button class="account-btn" type="button" x-ref="accountButton" @click="toggleAccount" aria-controls="account-menu" aria-expanded="false" :aria-expanded="accountOpen">
-          {{with .Account.Initial}}<span class="avatar" aria-hidden="true">{{.}}</span>{{end}}{{.Account.Name}}
+          {{with .Account.Initial}}<span class="avatar" aria-hidden="true">{{.}}</span>{{end}}{{named .Account.Name}}
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         </button>
         <div id="account-menu" class="menu card" x-ref="accountMenu" x-show="accountOpen" x-cloak>

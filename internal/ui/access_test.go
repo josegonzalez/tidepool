@@ -325,7 +325,7 @@ func TestBreakGlass(t *testing.T) {
 	w = s.send(http.MethodPost, page, url.Values{"outcome": {"not_justified"}}, asAdmin...)
 	expectPage(t, w, http.StatusBadRequest, "notes")
 	goesTo(t, s.send(http.MethodPost, page, url.Values{"outcome": {"not_justified"}, "notes": {"ask <me> first\r\n\r\n\r\nthen\u200b go"}}, asAdmin...), page)
-	expectPage(t, s.send(http.MethodGet, page+"?done=reviewed", nil, asAdmin...), http.StatusOK, "ada found it not justified", "ask &lt;me&gt; first\n\nthen go</blockquote>", "The review is completed.")
+	expectPage(t, s.send(http.MethodGet, page+"?done=reviewed", nil, asAdmin...), http.StatusOK, "ada found it not justified", "ask &lt;me&gt; first\n\n\nthen\\u200b go</blockquote>", "The review is completed.")
 	// Another admin's notes don't pass for those saved, and it says that
 	// sessions still run.
 	s.exec(`UPDATE sessions SET ended_at = NULL WHERE id = 's000'`)

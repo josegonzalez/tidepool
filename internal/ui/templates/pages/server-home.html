@@ -25,7 +25,7 @@
     <p class="notice notice-warn">These {{.OverwrittenCount}} files in your home would be overwritten:</p>
     <ul class="mono" data-overwritten>
       {{- range .Overwritten}}
-      <li>{{.}}</li>
+      <li class="as-sent">{{shown .}}</li>
       {{- end}}
       {{- if gt .OverwrittenCount (len .Overwritten)}}
       <li class="muted">and more</li>
@@ -40,7 +40,7 @@
       <summary>{{.SkippedCount}} skipped</summary>
       <ul class="mono" data-skipped>
         {{- range .Skipped}}
-        <li>{{.Path}}: {{.Reason}}</li>
+        <li class="as-sent">{{shown .Path}}: {{shown .Reason}}</li>
         {{- end}}
       </ul>
     </details>

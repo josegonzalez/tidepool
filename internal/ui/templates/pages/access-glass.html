@@ -32,7 +32,7 @@
         <li class="muted">Left out: {{.}}. You can't break the glass for {{$.Page.What}} there.</li>
         {{- end}}
       </ul>
-      <p>Your reason: <q data-reason>{{.Reason}}</q></p>
+      <p>Your reason: <q class="as-sent" data-reason>{{shown .Reason}}</q></p>
       {{template "glass-text"}}
       <p>Your open connections to {{.What}} there close if they have sessions.</p>
     </div>

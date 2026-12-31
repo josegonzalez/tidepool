@@ -25,7 +25,7 @@
       <div class="card-head"><h2 id="editor-heading">What it allows</h2><span class="grow"></span>{{with .Updated.Text}}<span class="muted small">Changed {{.}}</span>{{end}}</div>
       <form method="post" action="/admin/permission-sets/{{.ID}}" hx-post="/admin/permission-sets/{{.ID}}" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
         <fieldset class="plain"{{if .ReadOnly}} disabled{{end}}>
-          <legend class="visually-hidden">The permission set {{.Name}}</legend>
+          <legend class="visually-hidden">The permission set {{named .Name}}</legend>
           <div class="form-row">
             <label class="caption" for="set_name">Name</label>
             <div class="field"><input id="set_name" type="text" name="name" value="{{.Name}}" maxlength="64" required></div>
@@ -123,11 +123,11 @@ enroll_hosts:
         <tbody role="rowgroup">
           {{- range .Assignments}}
           <tr role="row">
-            <td role="cell" data-label="Name">{{if eq .Kind "user"}}<a href="/admin/users/{{.ID}}">{{.Name}}</a>{{else}}<a href="/admin/groups/{{.ID}}">{{.Name}}</a>{{end}}</td>
+            <td role="cell" data-label="Name">{{if eq .Kind "user"}}<a href="/admin/users/{{.ID}}">{{named .Name}}</a>{{else}}<a href="/admin/groups/{{.ID}}">{{named .Name}}</a>{{end}}</td>
             <td role="cell" data-label="Kind">{{if eq .Kind "user"}}User{{else}}Group{{end}}</td>
             <td role="cell" class="row-actions">
               <form method="post" action="/admin/permission-sets/{{$s.ID}}/assignments/{{.Kind}}/{{.ID}}/remove" hx-post="/admin/permission-sets/{{$s.ID}}/assignments/{{.Kind}}/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
-                <button class="btn" type="submit" aria-label="Unassign from {{.Name}}">Unassign</button>
+                <button class="btn" type="submit" aria-label="Unassign from {{named .Name}}">Unassign</button>
               </form>
             </td>
           </tr>
@@ -156,7 +156,7 @@ enroll_hosts:
           <div class="field inline-row">
             <select id="assign_group" name="group_id" required>
               <option value="">Choose a group</option>
-              {{- range .Groups}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+              {{- range .Groups}}<option value="{{.ID}}">{{named .Name}}</option>{{end}}
             </select>
             <button class="btn" type="submit">Assign</button>
           </div>
@@ -171,7 +171,7 @@ enroll_hosts:
       <div class="card-head"><h2 id="delete-set-heading">Delete the permission set</h2></div>
       <div class="card-foot">
         <span class="muted small">Deleting removes its assignments; owners can no longer grant it.</span><span class="grow"></span>
-        <form method="post" action="/admin/permission-sets/{{.ID}}/delete" data-confirm="Delete the permission set {{.Name}} and its assignments?">
+        <form method="post" action="/admin/permission-sets/{{.ID}}/delete" data-confirm="Delete the permission set {{named .Name}} and its assignments?">
           <button class="btn btn-danger" type="submit">Delete permission set</button>
         </form>
       </div>

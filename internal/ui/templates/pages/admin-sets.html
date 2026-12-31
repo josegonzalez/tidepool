@@ -21,9 +21,9 @@
         <tbody role="rowgroup">
           {{- range .Sets}}
           <tr role="row">
-            <td role="cell" data-label="Name"><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a></td>
-            <td role="cell" data-label="Description">{{if .Description}}{{.Description}}{{else}}<span class="muted">-</span>{{end}}</td>
-            <td role="cell" data-label="Allows">{{if .Summary}}{{range $i, $r := .Summary}}{{if $i}}; {{end}}<span class="muted">{{$r.Label}}:</span> {{$r.Value}}{{end}}{{else}}<span class="muted">nothing yet</span>{{end}}</td>
+            <td role="cell" data-label="Name"><a href="/admin/permission-sets/{{.ID}}">{{named .Name}}</a></td>
+            <td role="cell" data-label="Description">{{if .Description}}{{shown .Description}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Allows">{{if .Summary}}{{range $i, $r := .Summary}}{{if $i}}; {{end}}<span class="muted">{{$r.Label}}:</span> {{named $r.Value}}{{end}}{{else}}<span class="muted">nothing yet</span>{{end}}</td>
             <td role="cell" data-label="Source">{{if .Config}}<span class="chip">config</span>{{else if .Hidden}}<span class="chip chip-warn" title="A set of the same name in the configuration file applies instead">hidden by config</span>{{else}}<span class="muted">database</span>{{end}}</td>
           </tr>
           {{- end}}

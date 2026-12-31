@@ -22,14 +22,14 @@
     <p class="note">A provider of the same name in the configuration file is used instead. This one can only be deleted.</p>
     {{- end}}
     {{- with .ScriptProblem}}
-    <p class="note" data-script-problem>Its {{if $p.Module}}module{{else}}script{{end}} {{.}}, so calls to it fail until the {{if $p.Module}}module{{else}}script{{end}} is back or another is chosen.</p>
+    <p class="note" data-script-problem>Its {{if $p.Module}}module{{else}}script{{end}} {{shown .}}, so calls to it fail until the {{if $p.Module}}module{{else}}script{{end}} is back or another is chosen.</p>
     {{- end}}
 
     <section class="card" aria-labelledby="health-heading">
       <div class="card-head"><h2 id="health-heading">Health</h2><span class="grow"></span>{{with .HealthSince.Text}}<span class="muted small">Since {{.}}</span>{{end}}</div>
       <dl class="facts">
         <dt>Health</dt><dd data-health>{{if .Hidden}}<span class="muted">not used</span>{{else if .Degraded}}<span class="chip chip-danger">degraded</span>{{else}}healthy{{end}}</dd>
-        {{- with .LastError}}<dt>Last failure</dt><dd><code>{{.}}</code></dd>{{end}}
+        {{- with .LastError}}<dt>Last failure</dt><dd><code class="as-sent">{{shown .}}</code></dd>{{end}}
         {{- with .Unsupported}}<dt>Unsupported modes</dt><dd>{{.}}</dd>{{end}}
       </dl>
     </section>
@@ -47,12 +47,12 @@
             <label class="caption" for="provider_script">{{if .Module}}Module{{else}}Script{{end}}</label>
             <div class="field">
               {{- if .Config}}
-              <code id="provider_script">{{.Script}}</code>
+              <code id="provider_script">{{named .Script}}</code>
               {{- else}}
               <select id="provider_script" name="script" required>
-                {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
+                {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{named .Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
               </select>
-              <span class="muted small">{{if .Module}}The folders{{else}}The executable files{{end}} in <code>{{.Folder}}</code>.</span>
+              <span class="muted small">{{if .Module}}The folders{{else}}The executable files{{end}} in <code>{{named .Folder}}</code>.</span>
               {{- end}}
             </div>
           </div>

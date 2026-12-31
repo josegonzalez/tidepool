@@ -71,7 +71,7 @@ func TestDotfilesRunCLI(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("run = %d: %s", r.code, out)
 	}
-	for _, want := range []string{"  dotfiles started: the setup script\n", "  dotfiles succeeded: the setup script\nhello from the script\n",
+	for _, want := range []string{"  dotfiles started: the setup script\n", "  dotfiles succeeded: the setup script\n          | hello from the script\n",
 		"Ran your dotfiles on calm-heron: the setup script\n"} {
 		if strings.Count(out, want) != 1 {
 			t.Errorf("run lacks %q: %q", want, out)

@@ -41,7 +41,7 @@
       <tbody role="rowgroup">
         {{- range .Mine}}
         <tr role="row" data-access="{{.State}}">
-          <td role="cell" data-label="Access"><span>{{if .Href}}<a href="{{.Href}}">{{.What}}</a>{{else}}<strong>{{.What}}</strong>{{end}}{{if .Glass}} <span class="chip chip-danger">break-glass</span>{{end}}{{with .Reply}}<blockquote class="access-quote">{{.}}</blockquote>{{end}}</span></td>
+          <td role="cell" data-label="Access"><span>{{if .Href}}<a href="{{.Href}}">{{.What}}</a>{{else}}<strong>{{.What}}</strong>{{end}}{{if .Glass}} <span class="chip chip-danger">break-glass</span>{{end}}{{with .Reply}}<blockquote class="access-quote">{{shown .}}</blockquote>{{end}}</span></td>
           <td role="cell" data-label="State"><span><span class="state state-{{.Dot}}">{{.State}}</span>{{with .Note}} <span class="muted small">{{.}}</span>{{end}}</span></td>
           <td role="cell" data-label="Asked"><time datetime="{{.At.ISO}}" data-local>{{.At.Text}}</time></td>
           <td role="cell" data-label="Left">{{with .Left}}<span class="chip">{{.}}</span>{{else}}-{{end}}</td>

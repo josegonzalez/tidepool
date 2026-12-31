@@ -51,7 +51,7 @@
               {{- else if .Short}}<span class="chip chip-warn">filling</span>
               {{- else}}<span class="muted">ready</span>{{end}}
               {{- with .Problem}}<div class="small needs-error" data-pool-problem>{{.}}</div>{{end}}
-              {{- if .Failures}}<div class="small needs-error">{{.Failures}} failed in a row{{with .LastError}}: {{.}}{{end}}</div>{{end}}
+              {{- if .Failures}}<div class="small needs-error">{{.Failures}} failed in a row{{with .LastError}}: {{shown .}}{{end}}</div>{{end}}
             </td>
           </tr>
           {{- end}}

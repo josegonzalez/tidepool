@@ -89,7 +89,7 @@
         <tbody role="rowgroup">
           {{- range .Invites}}
           <tr role="row">
-            <td role="cell" data-label="Invite">{{if .UserID}}Link <a href="/admin/users/{{.UserID}}">{{.Username}}</a> to <span class="mono">{{.ProxyName}}</span>{{else if eq .Role "admin"}}Admin{{else}}Developer{{end}}{{if not .Usable}} <span class="chip chip-warn">not usable</span><br><span class="muted small" data-invite-problem>{{.Problem}}</span>{{end}}</td>
+            <td role="cell" data-label="Invite">{{if .UserID}}Link <a href="/admin/users/{{.UserID}}">{{.Username}}</a> to <span class="mono">{{named .ProxyName}}</span>{{else if eq .Role "admin"}}Admin{{else}}Developer{{end}}{{if not .Usable}} <span class="chip chip-warn">not usable</span><br><span class="muted small" data-invite-problem>{{.Problem}}</span>{{end}}</td>
             <td role="cell" data-label="Invited by">{{.By}}</td>
             <td role="cell" data-label="Created"><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></td>
             <td role="cell" data-label="Expires"><time datetime="{{.Expires.ISO}}">{{.Expires.Text}}</time></td>

@@ -9,6 +9,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // JobsShowCommand shows a non-interactive job (PRD §7.31).
@@ -52,7 +53,7 @@ func (c *JobsShowCommand) Run(args []string) int {
 		if j.Artifacts.List != nil && len(*j.Artifacts.List) > 0 {
 			text += "\nFiles:"
 			for _, f := range *j.Artifacts.List {
-				text += fmt.Sprintf("\n  %s (%d bytes)", f.Path, f.Size)
+				text += fmt.Sprintf("\n  %s (%d bytes)", visible.Line(f.Path), f.Size)
 			}
 		}
 		c.Ui.Output(printable(text))

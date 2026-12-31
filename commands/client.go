@@ -13,14 +13,13 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	"github.com/posener/complete"
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
-	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // maxResponseBody caps what the client reads of a response.
@@ -48,11 +47,10 @@ type apiCommand struct {
 	httpClient *http.Client
 }
 
-// OutputTable writes rows as command.Meta's does, with the cells cleaned
-// for a terminal, since much of what a server lists was named by its users:
-// without control characters, which could move the cursor or start a new
-// line, or those that change the direction of text. With --json they stay
-// as they are, for programs.
+// OutputTable writes rows as command.Meta's does, with what can't be seen in
+// the cells escaped (visible.Line), since much of what a server lists was
+// named by its users: control characters could move the cursor or start a new
+// line. With --json they stay as they are, for programs.
 func (c *apiCommand) OutputTable(headers []string, rows [][]string) error {
 	if c.IsJSON() {
 		return c.Meta.OutputTable(headers, rows)
@@ -61,22 +59,10 @@ func (c *apiCommand) OutputTable(headers []string, rows [][]string) error {
 	for i, row := range rows {
 		clean[i] = make([]string, len(row))
 		for j, cell := range row {
-			clean[i][j] = cleanCell(cell)
+			clean[i][j] = visible.Line(cell)
 		}
 	}
 	return c.Meta.OutputTable(headers, clean)
-}
-
-// cleanCell is shown without a limit, and with a space for each line end
-// and tab, which part words.
-func cleanCell(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, s)
-	return auth.CleanText(s, len(s))
 }
 
 // flagSet returns the flags every API command takes, plus --json and,

@@ -662,7 +662,7 @@ func TestSmallParts(t *testing.T) {
 	if got := runnerFailure(127, "tidepool: why\n"); got != "why" {
 		t.Errorf("runnerFailure with a message = %q", got)
 	}
-	if got := brief("make   test\n" + strings.Repeat("x", 80)); len(got) != 60 || !strings.HasPrefix(got, "make test x") || !strings.HasSuffix(got, "...") {
+	if got := brief("make  \ttest\u202e" + strings.Repeat("x", 80)); got != "make  \ttest\u202e"+strings.Repeat("x", 43)+"..." {
 		t.Errorf("brief = %q", got)
 	}
 	if got := message("noise\n tidepool: why \n"); got != "why" {

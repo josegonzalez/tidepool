@@ -8,7 +8,7 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
-.access-lines { white-space: pre-line; }
+.access-quote { white-space: pre-wrap; }
 .access-table td { overflow-wrap: anywhere; }
 .access-facts { padding-top: 0; }
 .access-hosts {

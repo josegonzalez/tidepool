@@ -533,7 +533,7 @@ func templateSource(t *template.Template, name string) string {
 // escapers to their source.
 func parsedPages(t *testing.T) map[string]string {
 	t.Helper()
-	asset := template.FuncMap{"asset": func(string) string { return "" }}
+	asset := template.FuncMap{"asset": func(string) string { return "" }, "shown": func(s string) string { return s }, "named": func(s string) string { return s }}
 	files, err := fs.Glob(embedded, "templates/pages/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("pages = %v, %v", files, err)

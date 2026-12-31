@@ -102,7 +102,7 @@ func TestRecordDefaultsAndCaps(t *testing.T) {
 	if e.ActorName != "system" || e.At.Location() != time.UTC || !e.At.Equal(at) {
 		t.Errorf("entry = %+v", e)
 	}
-	if len(e.Summary) > maxSummary || !strings.HasPrefix(e.Summary, "é") || len(e.TargetName) != maxName {
+	if len(e.Summary) > MaxSummary || !strings.HasSuffix(e.Summary, "é...") || !strings.HasPrefix(e.Summary, "é") || len(e.TargetName) != maxName {
 		t.Errorf("caps: summary %d bytes, target %d", len(e.Summary), len(e.TargetName))
 	}
 	p, _ := f.List(context.Background(), everything)
@@ -522,5 +522,22 @@ func TestRunDoesNotLogAPurgeCancelledAtShutdown(t *testing.T) {
 	f.Run(ctx)
 	if logs.Len() != 0 {
 		t.Errorf("logged %s", logs.String())
+	}
+}
+
+// TestSummaryBounds: a summary of the most bytes stays whole, and a longer one
+// is cut before a character that doesn't fit, with its dots within the limit.
+func TestSummaryBounds(t *testing.T) {
+	t.Parallel()
+	f, _ := newFeed(t, Options{})
+	for n := MaxSummary - 2; n <= MaxSummary+2; n++ {
+		in := strings.Repeat("a", n-4) + "👩"
+		want := in
+		if n > MaxSummary {
+			want = strings.Repeat("a", min(MaxSummary-3, n-4)) + "..."
+		}
+		if got := record(t, f, Entry{Kind: KindJob, Action: "job.done", Summary: in}).Summary; got != want {
+			t.Errorf("%d bytes became %q, want %q", n, got, want)
+		}
 	}
 }

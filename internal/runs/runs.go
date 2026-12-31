@@ -53,6 +53,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/recording/archive"
 	"github.com/josegonzalez/tidepool/internal/store"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
@@ -554,13 +555,9 @@ func (s *Service) entry(ctx context.Context, j Job, action, summary string) acti
 	return e
 }
 
-// brief is a command cut to fit a feed line.
+// brief is a command cut to fit a feed line. The feed escapes it.
 func brief(command string) string {
-	command = strings.Join(strings.Fields(command), " ")
-	if len(command) > 60 {
-		command = strings.ToValidUTF8(command[:57], "") + "..."
-	}
-	return command
+	return visible.Cut(command, 57)
 }
 
 // Start starts a job for the creator: its server, checked against their

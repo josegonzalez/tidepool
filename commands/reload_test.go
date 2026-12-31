@@ -147,7 +147,7 @@ func TestTemplateTextHelpers(t *testing.T) {
 	if listOrNone(nil) != "none" || listOrNone([]string{"a", "b"}) != "\n  a\n  b" {
 		t.Error("listOrNone")
 	}
-	if got := printable("a\x1b[2Jb\r\n\tc\x07\u009b"); got != "a[2Jb\n\tc" {
+	if got := printable("a\x1b[2Jb\r\n\tc\x07\u009b"); got != "a\\u001b[2Jb\\u000d\n\tc\\u0007\\u009b" {
 		t.Errorf("printable = %q", got)
 	}
 }

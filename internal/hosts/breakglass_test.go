@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -672,5 +673,49 @@ func TestReviewSessions(t *testing.T) {
 	done, err := e.svc.CompleteReview(ctx, e.users["u1"], g.ID, OutcomeJustified, "")
 	if err != nil || done.NotShown != r.NotShown || done.NextSessions != r.NextSessions || len(done.Sessions) != 100 {
 		t.Errorf("completed = %+v, %v", done.NotShown, err)
+	}
+}
+
+// TestGlassLineSaysThatItIsCut: the feed's line for a break-glass use has the
+// start of a reason that is too long for it, whole escapes only, and says so.
+func TestGlassLineSaysThatItIsCut(t *testing.T) {
+	t.Parallel()
+	e := glassEnv(t)
+	e.svc.SetFeed(activity.New(activity.Options{Store: e.st, Hub: events.New(events.Options{Clock: e.clock}), Clock: e.clock}))
+	now := e.clock.Now()
+	if _, err := e.st.DB().Exec(`INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, created_by, created_at, expires_at)
+		VALUES ('t1', 'bob', ?, 'x', 'x', 'vm_control', 'bob', ?, ?)`, strings.Repeat("\u202e", 100), now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.BreakGlass(t.Context(), e.users["bob"], NewRequest{Labels: map[string]string{"env": "prod"}, Login: "root", Duration: time.Hour,
+		Reason: "case" + strings.Repeat("\u200b", 100) + "end"}, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	if err := e.st.DB().QueryRow(`SELECT summary FROM activity_events WHERE action = 'breakglass.use'`).Scan(&line); err != nil {
+		t.Fatal(err)
+	}
+	if len(line) > activity.MaxSummary || !regexp.MustCompile(`with the API token "(\\u202e)+"\.\.\.: "case(\\u200b)+"\.\.\.$`).MatchString(line) {
+		t.Errorf("%d bytes: %s", len(line), line)
+	}
+}
+
+// TestGlassLineKeepsWords: the feed's line has a reason's words as they were
+// typed, and no more blank space than elsewhere.
+func TestGlassLineKeepsWords(t *testing.T) {
+	t.Parallel()
+	e := glassEnv(t)
+	e.svc.SetFeed(activity.New(activity.Options{Store: e.st, Hub: events.New(events.Options{Clock: e.clock}), Clock: e.clock}))
+	if _, err := e.svc.BreakGlass(t.Context(), e.users["bob"], NewRequest{Labels: map[string]string{"env": "prod"}, Login: "root", Duration: time.Hour,
+		Reason: "می\u200cخواهم" + strings.Repeat(" ", 80) + "end"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	if err := e.st.DB().QueryRow(`SELECT summary FROM activity_events WHERE action = 'breakglass.use'`).Scan(&line); err != nil {
+		t.Fatal(err)
+	}
+	// 64 escapes don't fit after the names, so the line says it is cut.
+	if want := `: "` + "می\u200cخواهم" + strings.Repeat(" ", 16) + `\u0020`; len(line) > activity.MaxSummary || !strings.Contains(line, want) || strings.Contains(line, `\u200c`) {
+		t.Errorf("%d bytes: %s, want %s in it", len(line), line, want)
 	}
 }

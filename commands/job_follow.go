@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The exit statuses of `run` for a job whose command has none (PRD
@@ -68,7 +69,7 @@ func jobLine(j gen.RunJob) string {
 	line := "Job " + j.Id + " " + strings.ReplaceAll(string(j.State), "_", " ")
 	switch {
 	case j.State == "errored" && j.Error != nil:
-		line += ": " + *j.Error
+		line += ": " + visible.Line(*j.Error)
 	case j.ExitCode != nil && j.State == "failed":
 		line += fmt.Sprintf(" (exit status %d)", *j.ExitCode)
 	}
@@ -76,7 +77,7 @@ func jobLine(j gen.RunJob) string {
 	case j.ServerKept:
 		line += "; its server " + j.VmName + " was kept"
 	case j.KeepRefused != nil:
-		line += "; its server wasn't kept: " + *j.KeepRefused
+		line += "; its server wasn't kept: " + visible.Line(*j.KeepRefused)
 	}
 	if j.Artifacts.State == "collected" {
 		line += fmt.Sprintf("; %d artifact files (%s)", j.Artifacts.Files, jobSize(j.Artifacts.Bytes))
@@ -95,9 +96,9 @@ func jobText(j gen.RunJob) string {
 	}
 	row("State", state)
 	if j.Error != nil {
-		row("Error", *j.Error)
+		row("Error", visible.Line(*j.Error))
 	}
-	row("Command", j.Command)
+	row("Command", visible.Line(j.Command))
 	row("Owner", j.Owner)
 	row("Template", j.Template)
 	server := j.VmName + " (" + j.VmId + ")"
@@ -106,13 +107,13 @@ func jobText(j gen.RunJob) string {
 	}
 	row("Server", server)
 	if j.KeepRefused != nil {
-		row("Not kept", *j.KeepRefused)
+		row("Not kept", visible.Line(*j.KeepRefused))
 	}
 	if j.ExitCode != nil {
 		row("Exit status", strconv.Itoa(*j.ExitCode))
 	}
 	if j.Signal != nil {
-		row("Signal", *j.Signal)
+		row("Signal", visible.Line(*j.Signal))
 	}
 	row("Max runtime", j.MaxRuntime)
 	row("Created", j.CreatedAt.UTC().Format(time.RFC3339))
@@ -134,9 +135,9 @@ func jobText(j gen.RunJob) string {
 		art := string(j.Artifacts.State)
 		switch {
 		case j.Artifacts.State == "collected":
-			art = fmt.Sprintf("%d files, %s, from %s", j.Artifacts.Files, jobSize(j.Artifacts.Bytes), *j.ArtifactPath)
+			art = fmt.Sprintf("%d files, %s, from %s", j.Artifacts.Files, jobSize(j.Artifacts.Bytes), visible.Line(*j.ArtifactPath))
 		case j.Artifacts.Error != nil:
-			art = strings.ReplaceAll(art, "_", " ") + ": " + *j.Artifacts.Error
+			art = strings.ReplaceAll(art, "_", " ") + ": " + visible.Line(*j.Artifacts.Error)
 		}
 		row("Artifacts", art)
 	}

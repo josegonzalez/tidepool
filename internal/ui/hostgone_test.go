@@ -108,7 +108,7 @@ func TestDeregisterHost(t *testing.T) {
 	has(t, body, "its name can be used again", "hasn't said yet", "homes of its accounts are to go too", `<li class="mono">bob</li>`)
 	hasNot(t, body, "host-deregister", "host-edit")
 	s.exec(`UPDATE hosts SET cleanup = 'partial', cleanup_at = ?, cleanup_removed = '["account <b>bob</b>"]', cleanup_left = '["/etc/ca\nhas the key"]' WHERE id = ?`, s.Clock.Now(), id)
-	has(t, s.asAda(page), "that it removed:", "<q>account &lt;b&gt;bob&lt;/b&gt;</q>", "It left, for you to look at", "<q>/etc/ca has the key</q>")
+	has(t, s.asAda(page), "that it removed:", `<q class="as-sent">account &lt;b&gt;bob&lt;/b&gt;</q>`, "It left, for you to look at", `<q class="as-sent">/etc/ca`+"\nhas the key</q>")
 	s.exec(`UPDATE hosts SET cleanup_removed = '[]' WHERE id = ?`, id)
 	body = s.asAda(page)
 	has(t, body, "that it removed nothing.")

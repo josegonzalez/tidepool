@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // sshKeysPage is the Account page's SSH keys tab.
@@ -108,7 +109,7 @@ func (c *sshKeysCommand) inBrowser(done func([]gen.SSHKey) bool, late string) er
 // sshKeyLabel names a key in a sentence.
 func sshKeyLabel(k gen.SSHKey) string {
 	if name := stringValue(k.Name); name != "" {
-		return shown(name) + " (" + shown(k.Fingerprint) + ")"
+		return visible.Line(name) + " (" + shown(k.Fingerprint) + ")"
 	}
 	return shown(k.Fingerprint)
 }

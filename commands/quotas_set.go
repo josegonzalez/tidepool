@@ -9,6 +9,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // QuotasSetCommand sets a quota for a user or a group.
@@ -85,7 +86,7 @@ func (c *QuotasSetCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(out)
 		}
-		msg := fmt.Sprintf("Set %s for %s %s to %s", out.Quota, out.SubjectKind, out.Subject, out.Limit)
+		msg := fmt.Sprintf("Set %s for %s %s to %s", out.Quota, out.SubjectKind, visible.Line(out.Subject), out.Limit)
 		if out.Action != nil {
 			msg += " (" + string(*out.Action) + ")"
 		}

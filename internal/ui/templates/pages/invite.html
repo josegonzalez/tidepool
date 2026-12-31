@@ -20,7 +20,7 @@
   {{- else}}
   <form class="auth-form" method="post" action="/invite">
     <input type="hidden" name="token" value="{{.Form.Token}}">
-    <p>This invite links the Tidepool account <strong class="mono">{{.Form.LinkUser}}</strong> to your proxy identity <strong class="mono">{{.Form.ProxyName}}</strong>. From then on, signing in through the proxy as {{.Form.ProxyName}} signs you into {{.Form.LinkUser}}.</p>
+    <p>This invite links the Tidepool account <strong class="mono">{{.Form.LinkUser}}</strong> to your proxy identity <strong class="mono">{{named .Form.ProxyName}}</strong>. From then on, signing in through the proxy as {{named .Form.ProxyName}} signs you into {{.Form.LinkUser}}.</p>
     <label>Password of {{.Form.LinkUser}}
       <input type="password" name="password" autocomplete="current-password" required autofocus>
     </label>
@@ -34,9 +34,9 @@
   <form class="auth-form" method="post" action="/invite">
     <input type="hidden" name="token" value="{{.Form.Token}}">
     {{- if .Form.Proxy}}
-    <p>You are signed in as {{.Account.Name}}. Accept the invite to take its role.</p>
+    <p>You are signed in as {{named .Account.Name}}. Accept the invite to take its role.</p>
     {{- else if .Form.ProxyName}}
-    <p>You join as <strong class="mono">{{.Form.ProxyName}}</strong>, signed in through your organization's auth proxy.</p>
+    <p>You join as <strong class="mono">{{named .Form.ProxyName}}</strong>, signed in through your organization's auth proxy.</p>
     {{- else}}
     <label>Username
       <input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Form.Username}}">

@@ -20,9 +20,9 @@
         {{- if .Disabled}}<span class="chip chip-danger">disabled</span>{{else if .MustChange}}<span class="chip chip-warn">temporary password</span>{{end}}</div>
       <dl class="facts">
         <div><dt>Username</dt><dd class="mono">{{.Username}}</dd></div>
-        <div><dt>Name</dt><dd>{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
-        <div><dt>Email</dt><dd>{{if .Email}}{{.Email}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
-        <div><dt>Sign-in</dt><dd>{{if .Proxy}}Through the auth proxy{{else if .ProxyName}}Password, and the auth proxy as <span class="mono">{{.ProxyName}}</span>{{else}}Password{{end}}</dd></div>
+        <div><dt>Name</dt><dd>{{if .DisplayName}}{{named .DisplayName}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
+        <div><dt>Email</dt><dd>{{if .Email}}{{named .Email}}{{else}}<span class="muted">-</span>{{end}}</dd></div>
+        <div><dt>Sign-in</dt><dd>{{if .Proxy}}Through the auth proxy{{else if .ProxyName}}Password, and the auth proxy as <span class="mono">{{named .ProxyName}}</span>{{else}}Password{{end}}</dd></div>
         <div><dt>UID and GID</dt><dd class="mono">{{.UID}} / {{.GID}}</dd></div>
         <div><dt>Joined</dt><dd><time datetime="{{.Created.ISO}}">{{.Created.Text}}</time></dd></div>
         <div><dt>Last seen</dt><dd>{{.LastSeen}}</dd></div>
@@ -72,7 +72,7 @@
         {{- else}}
         <div><dt>Data deleted</dt><dd>{{if .Held}}<span class="muted">not while held</span>{{else}}<time datetime="{{.DeleteAt.ISO}}">{{.DeleteAt.Text}}</time>{{end}}</dd></div>
         {{- if .Held}}
-        <div><dt>Held</dt><dd>{{.HoldReason}} <span class="muted small">by {{if .HoldBy}}{{.HoldBy}}{{else}}an admin{{end}}, <time datetime="{{.HoldAt.ISO}}">{{.HoldAt.Text}}</time></span></dd></div>
+        <div><dt>Held</dt><dd><span class="as-sent">{{shown .HoldReason}}</span> <span class="muted small">by {{if .HoldBy}}{{.HoldBy}}{{else}}an admin{{end}}, <time datetime="{{.HoldAt.ISO}}">{{.HoldAt.Text}}</time></span></dd></div>
         {{- end}}
         {{- if .Counted}}
         <div><dt>Holds now</dt><dd>{{.Servers}} server(s), {{.Volumes}} volume(s), {{.Snapshots}} snapshot(s)</dd></div>
@@ -82,7 +82,7 @@
       {{- if .Kept}}
       <div class="card-body">
         <p class="muted small">Kept, for an admin to deal with:</p>
-        <ul class="kept-list">{{range .Kept}}<li class="mono small">{{.}}</li>{{end}}</ul>
+        <ul class="kept-list">{{range .Kept}}<li class="mono small">{{shown .}}</li>{{end}}</ul>
       </div>
       {{- end}}
       {{- if not .Done}}
@@ -149,21 +149,21 @@
       {{- end}}
       {{- if .ProxyName}}
       <dl class="facts">
-        <div><dt>Proxy name</dt><dd class="mono" data-proxy-name>{{.ProxyName}}</dd></div>
+        <div><dt>Proxy name</dt><dd class="mono" data-proxy-name>{{named .ProxyName}}</dd></div>
         <div><dt>Linked</dt><dd><time datetime="{{.ProxyLinked.ISO}}">{{.ProxyLinked.Text}}</time></dd></div>
         {{- if .ProxyLinkedBy}}<div><dt>Invited by</dt><dd data-proxy-linked-by>{{.ProxyLinkedBy}}</dd></div>{{end}}
       </dl>
       <div class="card-foot">
         <span class="muted small">Unlinking revokes the API tokens made through the proxy, takes the account out of the groups the proxy put it in, and ends its event streams opened through the proxy. Its password, sessions and other API tokens stay.</span><span class="grow"></span>
         <form method="post" action="/admin/users/{{.ID}}/proxy-link/remove" hx-post="/admin/users/{{.ID}}/proxy-link/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
-              hx-confirm="Unlink {{.Username}} from the proxy name {{.ProxyName}}? That name no longer signs into this account.">
+              hx-confirm="Unlink {{.Username}} from the proxy name {{named .ProxyName}}? That name no longer signs into this account.">
           <button class="btn btn-danger" type="submit">Unlink</button>
         </form>
       </div>
       {{- else}}
       <div class="card-body"><p class="muted">Not linked. The auth proxy never signs into a password account until it is linked: a link invite for a proxy name, opened through the proxy as that name with the account's password, links this account to it.</p>
         {{- if .UnlinkedProxyName}}
-        <p data-unlinked>Unlinked from the proxy name <span class="mono">{{.UnlinkedProxyName}}</span> on <time datetime="{{.ProxyUnlinked.ISO}}">{{.ProxyUnlinked.Text}}</time>; it was linked on <time datetime="{{.UnlinkedLinked.ISO}}">{{.UnlinkedLinked.Text}}</time>.{{if .KeysSinceLink}} <a href="#keys-heading">{{.KeysSinceLink}} SSH {{if eq .KeysSinceLink 1}}key was{{else}}keys were{{end}} added since then</a>: review them below.{{end}}</p>
+        <p data-unlinked>Unlinked from the proxy name <span class="mono">{{named .UnlinkedProxyName}}</span> on <time datetime="{{.ProxyUnlinked.ISO}}">{{.ProxyUnlinked.Text}}</time>; it was linked on <time datetime="{{.UnlinkedLinked.ISO}}">{{.UnlinkedLinked.Text}}</time>.{{if .KeysSinceLink}} <a href="#keys-heading">{{.KeysSinceLink}} SSH {{if eq .KeysSinceLink 1}}key was{{else}}keys were{{end}} added since then</a>: review them below.{{end}}</p>
         {{- end}}
       </div>
       {{- if .LinkBlock}}
@@ -199,7 +199,7 @@
         <div class="field">
           {{- if .Groups}}
           <ul class="inline-list">
-            {{- range .Groups}}<li><a href="/admin/groups/{{.GroupID}}">{{.GroupName}}</a>{{if eq .Source "proxy"}} <span class="chip">proxy</span>{{end}}</li>{{end}}
+            {{- range .Groups}}<li><a href="/admin/groups/{{.GroupID}}">{{named .GroupName}}</a>{{if eq .Source "proxy"}} <span class="chip">proxy</span>{{end}}</li>{{end}}
           </ul>
           {{- else}}<span class="muted">None. Add members on a group's page.</span>{{end}}
         </div>
@@ -210,16 +210,16 @@
           {{- if .Direct}}
           <ul class="tag-list">
             {{- range .Direct}}
-            <li><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
+            <li><a href="/admin/permission-sets/{{.ID}}">{{named .Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
               <form method="post" action="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-post="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
-                <button class="btn btn-small" type="submit" aria-label="Unassign {{.Name}}">Unassign</button>
+                <button class="btn btn-small" type="submit" aria-label="Unassign {{named .Name}}">Unassign</button>
               </form>
             </li>
             {{- end}}
           </ul>
           {{- else}}<span class="muted">None.</span>{{end}}
           {{- with .Inherited}}
-          <span class="muted small">Through groups: {{range $i, $s := .}}{{if $i}}, {{end}}<a href="/admin/permission-sets/{{$s.Set.ID}}">{{$s.Set.Name}}</a> ({{$s.GroupName}}){{end}}.</span>
+          <span class="muted small">Through groups: {{range $i, $s := .}}{{if $i}}, {{end}}<a href="/admin/permission-sets/{{$s.Set.ID}}">{{named $s.Set.Name}}</a> ({{named $s.GroupName}}){{end}}.</span>
           {{- end}}
         </div>
       </div>
@@ -230,7 +230,7 @@
           <div class="field inline-row">
             <select id="user-set" name="set_id" required>
               <option value="">Choose a set</option>
-              {{- range .Assignable}}<option value="{{.ID}}">{{.Name}}{{if .Config}} (config){{end}}</option>{{end}}
+              {{- range .Assignable}}<option value="{{.ID}}">{{named .Name}}{{if .Config}} (config){{end}}</option>{{end}}
             </select>
             <button class="btn" type="submit">Assign</button>
           </div>
@@ -241,7 +241,7 @@
         <span class="caption">Allowed</span>
         <div class="field">
           {{- if .Permissions}}
-          <dl class="summary">{{range .Permissions}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+          <dl class="summary">{{range .Permissions}}<div><dt>{{.Label}}</dt><dd>{{named .Value}}</dd></div>{{end}}</dl>
           {{- else}}<span class="muted">Nothing beyond their own servers. With no set, a developer can use no template.</span>{{end}}
         </div>
       </div>
@@ -298,7 +298,7 @@
         <tbody role="rowgroup">
           {{- range .Tokens}}
           <tr role="row">
-            <td role="cell" data-label="Name">{{.Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
+            <td role="cell" data-label="Name">{{named .Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
             <td role="cell" data-label="Token" class="mono">{{.Prefix}}…</td>
             <td role="cell" data-label="Scope"><span class="chip">{{.Scope}}</span></td>
             <td role="cell" data-label="Servers">{{if .Servers}}<span class="mono">{{.Servers}}</span>{{else}}<span class="muted">all</span>{{end}}</td>
@@ -306,8 +306,8 @@
             <td role="cell" data-label="Last used">{{.LastUsed}}</td>
             <td role="cell" class="row-actions">
               <form method="post" action="/admin/users/{{$u.ID}}/tokens/{{.ID}}/revoke" hx-post="/admin/users/{{$u.ID}}/tokens/{{.ID}}/revoke" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
-                    hx-confirm="Revoke the token {{.Name}}? Anything using it is refused from then on.">
-                <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{.Name}}">Revoke</button>
+                    hx-confirm="Revoke the token {{named .Name}}? Anything using it is refused from then on.">
+                <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{named .Name}}">Revoke</button>
               </form>
             </td>
           </tr>
@@ -322,7 +322,7 @@
     <section class="card" aria-labelledby="keys-heading">
       <div class="card-head"><h2 id="keys-heading">SSH keys</h2><span class="grow"></span><span class="muted small">Only {{.Username}} can add them</span></div>
       {{- if .KeysSinceLink}}
-      <div class="card-body"><p class="notice-warn" data-keys-since-link>{{if eq .KeysSinceLink 1}}One key was{{else}}{{.KeysSinceLink}} keys were{{end}} added since the account was linked to the proxy name <span class="mono">{{.UnlinkedProxyName}}</span>, which is now unlinked. Whoever held that proxy identity may have added {{if eq .KeysSinceLink 1}}it{{else}}them{{end}}: remove any {{.Username}} doesn't recognise.</p></div>
+      <div class="card-body"><p class="notice-warn" data-keys-since-link>{{if eq .KeysSinceLink 1}}One key was{{else}}{{.KeysSinceLink}} keys were{{end}} added since the account was linked to the proxy name <span class="mono">{{named .UnlinkedProxyName}}</span>, which is now unlinked. Whoever held that proxy identity may have added {{if eq .KeysSinceLink 1}}it{{else}}them{{end}}: remove any {{.Username}} doesn't recognise.</p></div>
       {{- end}}
       {{- if .Keys}}
       <table class="rows-table" role="table">
@@ -330,14 +330,14 @@
         <tbody role="rowgroup">
           {{- range .Keys}}
           <tr role="row"{{if .SinceLink}} data-since-link{{end}}>
-            <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}{{if .SinceLink}} <span class="chip chip-warn">added while linked</span>{{end}}</td>
+            <td role="cell" data-label="Name">{{if .Name}}{{named .Name}}{{else}}<span class="muted">No name</span>{{end}}{{if .SinceLink}} <span class="chip chip-warn">added while linked</span>{{end}}</td>
             <td role="cell" data-label="Type">{{.Type}}</td>
             <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
             <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>
             <td role="cell" class="row-actions">
               <form method="post" action="/admin/users/{{$.Page.ID}}/keys/{{.ID}}/remove" hx-post="/admin/users/{{$.Page.ID}}/keys/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
                     hx-confirm="Remove this SSH key? It can no longer sign in to servers.">
-                <button class="btn btn-danger" type="submit" aria-label="Remove the key {{if .Name}}{{.Name}}{{else}}{{.Fingerprint}}{{end}}">Remove</button>
+                <button class="btn btn-danger" type="submit" aria-label="Remove the key {{if .Name}}{{named .Name}}{{else}}{{.Fingerprint}}{{end}}">Remove</button>
               </form>
             </td>
           </tr>

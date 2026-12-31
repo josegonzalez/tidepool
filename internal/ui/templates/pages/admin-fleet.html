@@ -100,12 +100,12 @@
           {{- end}}
           {{- range .Overrides}}
           <tr role="row" data-override="{{.Kind}}:{{.Subject}}:{{.Quota}}">
-            <td role="cell" data-label="For">{{.Kind}} {{if eq .Kind "group"}}<a href="/admin/groups/{{.SubjectID}}">{{.Subject}}</a>{{else}}<a href="/admin/users/{{.SubjectID}}">{{.Subject}}</a>{{end}}</td>
+            <td role="cell" data-label="For">{{.Kind}} {{if eq .Kind "group"}}<a href="/admin/groups/{{.SubjectID}}">{{named .Subject}}</a>{{else}}<a href="/admin/users/{{.SubjectID}}">{{named .Subject}}</a>{{end}}</td>
             <td role="cell" data-label="Quota">{{.Label}}</td>
             <td role="cell" data-label="Limit" class="mono">{{.Limit}}</td>
             <td role="cell" data-label="Action">{{.Action}}</td>
             <td role="cell" class="row-actions">
-              <form method="post" action="/admin/fleet/quotas/delete" data-confirm="Remove the {{.Label}} setting of {{.Kind}} {{.Subject}}? The defaults, or the user's groups' settings, apply again.">
+              <form method="post" action="/admin/fleet/quotas/delete" data-confirm="Remove the {{.Label}} setting of {{.Kind}} {{named .Subject}}? The defaults, or the user's groups' settings, apply again.">
                 <input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="subject_id" value="{{.SubjectID}}"><input type="hidden" name="quota" value="{{.Quota}}">
                 <button class="btn btn-small" type="submit">Remove</button>
               </form>

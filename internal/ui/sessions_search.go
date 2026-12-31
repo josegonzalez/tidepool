@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/recording/search"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The sessions page (PRD §7.30.1, §14.4): the sessions the viewer sees,
@@ -148,7 +150,7 @@ func (u *UI) renderSessions(w http.ResponseWriter, r *http.Request, q string, be
 			fv.NotIndexed, fv.Truncated = !ok, res.Truncated
 			for _, m := range res.Matches {
 				fv.Matches = append(fv.Matches, matchView{At: clockTime(m.At), Href: matchHref(fv.Href, v.Query, m.At),
-					Source: m.Source, Parts: m.Parts})
+					Source: m.Source, Parts: shownParts(m)})
 			}
 		}
 		v.Sessions = append(v.Sessions, fv)
@@ -186,4 +188,21 @@ func (u *UI) searchFailed(w http.ResponseWriter, r *http.Request, v *sessionsLis
 	}
 	v.Error = search.TimeoutMessage
 	u.renderStatus(w, r, http.StatusServiceUnavailable, "sessions", pageData{Title: "Sessions", Nav: nav("Sessions"), Page: v})
+}
+
+// shownParts is a match around what was found as people read it. A
+// recording's output stays as it is.
+func shownParts(m search.Match) []search.Part {
+	if m.Source != "commands" {
+		return m.Parts
+	}
+	texts := make([]string, len(m.Parts))
+	for i, p := range m.Parts {
+		texts[i] = p.Text
+	}
+	out := slices.Clone(m.Parts)
+	for i, text := range visible.Parts(texts) {
+		out[i].Text = text
+	}
+	return out
 }

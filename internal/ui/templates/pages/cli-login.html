@@ -28,7 +28,7 @@
   </p>
   <dl class="facts">
     <dt>Signed in as</dt><dd><strong class="mono">{{.Username}}</strong></dd>
-    <dt>Computer</dt><dd>{{if .Client}}<span class="mono">{{.Client}}</span> <span class="muted small">as it calls itself</span>{{else}}<span class="muted">not given</span>{{end}}</dd>
+    <dt>Computer</dt><dd>{{if .Client}}<span class="mono">{{named .Client}}</span> <span class="muted small">as it calls itself</span>{{else}}<span class="muted">not given</span>{{end}}</dd>
     <dt>Address</dt><dd><span class="mono">{{.Address}}</span>{{if .MaybeProxy}}<span class="muted">, which may be a proxy's</span>{{end}}</dd>
     <dt>Asked</dt><dd>{{.Asked}}</dd>
   </dl>

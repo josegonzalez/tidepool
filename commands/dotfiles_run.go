@@ -14,6 +14,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // DotfilesRunCommand runs the caller's dotfiles again on one of their
@@ -103,7 +104,7 @@ func (c *DotfilesRunCommand) Run(args []string) int {
 			case gen.BootstrapStatusFailed:
 				end = e
 				what, _, _ := strings.Cut(e.Detail, "\n")
-				return true, fmt.Errorf("%w on %s: %s", errDotfilesFailed, v.Name, what)
+				return true, fmt.Errorf("%w on %s: %s", errDotfilesFailed, v.Name, visible.Line(what))
 			}
 			return false, nil
 		}
@@ -118,7 +119,7 @@ func (c *DotfilesRunCommand) Run(args []string) int {
 		}
 		if !c.IsJSON() {
 			what, _, _ := strings.Cut(end.Detail, "\n")
-			c.Success(fmt.Sprintf("Ran your dotfiles on %s: %s", v.Name, what))
+			c.Success(fmt.Sprintf("Ran your dotfiles on %s: %s", v.Name, visible.Line(what)))
 		}
 		return nil
 	})

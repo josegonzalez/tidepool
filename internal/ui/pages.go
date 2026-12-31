@@ -10,6 +10,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // homeView is the activity page: the user's server cards, then the
@@ -110,6 +111,9 @@ func accountFor(r *http.Request) account {
 		name = p.User.Username
 	}
 	initial, _ := utf8.DecodeRuneInString(name)
+	if visible.Text(string(initial)) != string(initial) {
+		initial, _ = utf8.DecodeRuneInString(p.User.Username)
+	}
 	return account{
 		Name: name, Initial: strings.ToUpper(string(initial)),
 		Links: []link{{Label: "Account", Href: "/account"}},

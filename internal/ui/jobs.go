@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/runs"
 	"github.com/josegonzalez/tidepool/internal/runs/runsapi"
 	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmsapi"
 )
@@ -43,6 +44,9 @@ const (
 	jobFormBody = 16 << 10
 )
 
+// jobBriefShown is how many bytes of a command the jobs list shows.
+const jobBriefShown = 200
+
 // jobView is a job as the pages show it.
 type jobView struct {
 	ID    string
@@ -52,9 +56,13 @@ type jobView struct {
 	State      string
 	StateLabel string
 	Command    string
-	Owner      string
-	Template   string
-	Created    dateText
+	// Brief is the command as the list has it, and Shortened whether that is
+	// only its start.
+	Brief     string
+	Shortened bool
+	Owner     string
+	Template  string
+	Created   dateText
 	// Took is how long the command ran, or has run.
 	Took string
 }
@@ -64,6 +72,7 @@ func jobStateLabel(s runs.State) string { return strings.ReplaceAll(string(s), "
 func viewJob(j runs.Job, now time.Time) jobView {
 	v := jobView{ID: j.ID, Short: j.ID[:8], Href: jobsPage + "/" + j.ID, State: string(j.State), StateLabel: jobStateLabel(j.State),
 		Command: j.Command, Owner: j.Username, Template: j.TemplateName, Created: secondsOf(j.CreatedAt)}
+	v.Brief, v.Shortened = visible.Head(j.Command, jobBriefShown)
 	if !j.StartedAt.IsZero() {
 		end := j.EndedAt
 		if end.IsZero() {

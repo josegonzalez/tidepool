@@ -15,6 +15,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // HomeApplyCommand re-applies the caller's home files and archives to
@@ -97,7 +98,7 @@ func (c *HomeApplyCommand) Run(args []string) int {
 			return c.OutputJSON(out)
 		}
 		for _, s := range out.Skipped {
-			c.Ui.Warn(fmt.Sprintf("skipped %s: %s", s.Path, s.Reason))
+			c.Ui.Warn(fmt.Sprintf("skipped %s: %s", visible.Line(s.Path), visible.Line(s.Reason)))
 		}
 		if more := out.SkippedCount - len(out.Skipped); more > 0 {
 			c.Ui.Warn(fmt.Sprintf("skipped %d more", more))
@@ -114,7 +115,7 @@ func (c *HomeApplyCommand) ask(server string, preview gen.HomeApplyResult) error
 	var b strings.Builder
 	fmt.Fprintf(&b, "These %d files in your home on %s would be overwritten:", preview.OverwrittenCount, server)
 	for _, p := range preview.Overwritten {
-		b.WriteString("\n  " + p)
+		b.WriteString("\n  " + visible.Line(p))
 	}
 	if more := preview.OverwrittenCount - len(preview.Overwritten); more > 0 {
 		fmt.Fprintf(&b, "\n  and %d more", more)

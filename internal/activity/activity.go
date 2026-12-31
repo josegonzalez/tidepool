@@ -86,9 +86,11 @@ const (
 
 // Field caps, in bytes.
 const (
-	maxShort   = 128
-	maxName    = 256
-	maxSummary = 512
+	maxShort = 128
+	maxName  = 256
+	// MaxSummary is a line's. A longer one is cut and ends in "...", so
+	// who quotes text in one shortens the text first.
+	MaxSummary = 512
 )
 
 var (
@@ -327,7 +329,9 @@ func (f *Feed) RecordTx(ctx context.Context, tx *sql.Tx, e Entry) (Entry, error)
 	e.TargetType = cut(e.TargetType, maxShort)
 	e.TargetID = cut(e.TargetID, maxShort)
 	e.TargetName = cut(e.TargetName, maxName)
-	e.Summary = cut(e.Summary, maxSummary)
+	if len(e.Summary) > MaxSummary {
+		e.Summary = cut(e.Summary, MaxSummary-3) + "..."
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO activity_events
 		(at, kind, action, actor_id, actor_name, owner_id, target_type, target_id, target_name, summary)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

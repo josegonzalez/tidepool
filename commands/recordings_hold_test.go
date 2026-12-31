@@ -72,7 +72,7 @@ func TestRecordingsHoldCLI(t *testing.T) {
 	t.Setenv("TIDEPOOL_SERVER", hs.URL)
 	t.Setenv("TIDEPOOL_TOKEN_FILE", token)
 
-	if out := ok(t, "recordings", "hold", "r1", "--reason", "case 4411"); !strings.Contains(out, "r1 is under legal hold: case 4411") {
+	if out := ok(t, "recordings", "hold", "r1", "--reason", "case 4411"); !strings.Contains(out, "r1 is under legal hold: \"case 4411\"") {
 		t.Errorf("hold = %q", out)
 	}
 	if out := ok(t, "recordings", "hold", "r1", "--reason", "case 4411", "--json"); !strings.Contains(out, `"legal_hold"`) {

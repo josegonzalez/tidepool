@@ -46,7 +46,7 @@
   {{- with .Problems}}
   <section class="card tpl-problems" aria-labelledby="problems-heading">
     <h2 id="problems-heading" class="caption">{{if and $.Page.Broken (not $.Page.Error)}}Nobody can connect to its {{$.Page.HostCount}} until this is fixed{{else}}Problems{{end}}</h2>
-    <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
+    <ul>{{range .}}<li class="mono">{{shown .}}</li>{{end}}</ul>
   </section>
   {{- end}}
   {{- if .Unknown}}

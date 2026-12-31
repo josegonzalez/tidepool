@@ -130,7 +130,7 @@ func TestAccessTexts(t *testing.T) {
 	out := requestText(r)
 	for _, want := range []string{"@self with sudo", "1h30m0s", "Grant:     g1", "labels env=prod os=linux: 2 of 2", "db-2, profile strict, labels none: 0 of 2 approvals; not covered, as the host is gone",
 		"2 more that you aren't shown", "Asked for: hosts with the labels env=prod then",
-		"aren't shown\nReason:    \"x Host: dev-1 [1m ID: \\\"y\\\"\"\n", "ann approved at 2026-12-25T12:00:00Z: \"ok Host: web\"", "bob approved, which no longer counts", "cat denied"} {
+		"aren't shown\nReason:    \"x \\u202e\\u200b\\u2800\u2003   Host:   dev-1\\u001b[1m\\nID: \\\"y\\\"\"\n", "ann approved at 2026-12-25T12:00:00Z: \"ok    Host:  web\"", "bob approved, which no longer counts", "cat denied"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("requestText lacks %q:\n%s", want, out)
 		}

@@ -12,6 +12,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // JobsListCommand lists non-interactive jobs (PRD §7.31).
@@ -80,12 +81,8 @@ func (c *JobsListCommand) Run(args []string) int {
 			if j.ExitCode != nil {
 				exit = strconv.Itoa(*j.ExitCode)
 			}
-			cmd := strings.Join(strings.Fields(printable(j.Command)), " ")
-			if len(cmd) > 48 {
-				cmd = strings.ToValidUTF8(cmd[:45], "") + "..."
-			}
 			rows = append(rows, []string{j.Id, strings.ReplaceAll(string(j.State), "_", " "), exit, j.Owner, j.Template,
-				j.CreatedAt.UTC().Format(time.RFC3339), cmd})
+				j.CreatedAt.UTC().Format(time.RFC3339), visible.Cut(j.Command, 45)})
 		}
 		return c.OutputTable([]string{"ID", "State", "Exit", "Owner", "Template", "Created", "Command"}, rows)
 	})

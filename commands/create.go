@@ -412,17 +412,18 @@ func (f *follower) print(e gen.VMEvent) {
 	if f.c.IsQuiet() || f.c.IsJSON() {
 		return
 	}
-	text := e.Detail
+	detail := shownUnder(strings.TrimRight(e.Detail, "\n"), 10)
+	text := detail
 	if text == "" {
 		text = e.Kind
 	}
 	if e.Step != nil && e.Status != nil {
 		text = string(*e.Step) + " " + string(*e.Status)
-		if e.Detail != "" {
-			text += ": " + e.Detail
+		if detail != "" {
+			text += ": " + detail
 		}
 	}
-	f.c.Ui.Info(e.At.Local().Format("15:04:05") + "  " + text)
+	f.c.Ui.Info(e.At.Local().Format("15:04:05") + "  " + printable(text))
 }
 
 // extend gives the wait the time one of the owner's own steps may take

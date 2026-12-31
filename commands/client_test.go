@@ -558,7 +558,7 @@ func TestTableCellsAreClean(t *testing.T) {
 	t.Setenv("TIDEPOOL_TOKEN_FILE", token)
 	for _, args := range [][]string{{"ssh-keys", "list"}, {"ssh-keys", "list", "--plain"}, {"tokens", "list"}} {
 		out := ok(t, args...)
-		if !strings.Contains(out, "lap]0;ownedtop next row") || strings.ContainsAny(out, "\x1b\x07\u202e") {
+		if !strings.Contains(out, `lap\u001b]0;owned\u0007\u202etop\u000anext\u0009row`) || strings.ContainsAny(out, "\x1b\x07\u202e") {
 			t.Errorf("%v = %q", args, out)
 		}
 	}

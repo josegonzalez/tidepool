@@ -13,6 +13,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 const (
@@ -186,10 +187,10 @@ func cleanupText(h gen.Host) string {
 		}
 	}
 	for _, it := range c.Removed {
-		out += "\n  " + it
+		out += "\n  " + visible.Line(it)
 	}
 	if len(c.Left) > 0 {
-		out += "\nIt left, for you to look at:\n  " + strings.Join(c.Left, "\n  ")
+		out += "\nIt left, for you to look at:\n  " + strings.Join(shownLines(c.Left), "\n  ")
 	}
 	return out
 }

@@ -25,7 +25,7 @@
     <tbody>
       {{- range .Rows}}
       <tr>
-        <td><a href="{{.Href}}">{{.Name}}</a>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td>
+        <td><a href="{{.Href}}">{{.Name}}</a>{{with .Description}}<div class="muted small">{{shown .}}</div>{{end}}</td>
         <td><span class="chip">v{{.Version}}</span></td>
         <td>{{.Hosts}}</td>
         <td>{{if .Problems}}<span class="chip chip-danger">{{.Problems}} problem(s)</span>{{else}}<span class="state state-running">usable</span>{{end}}</td>

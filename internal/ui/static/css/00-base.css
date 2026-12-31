@@ -215,6 +215,10 @@ a:hover { text-decoration: underline; }
 }
 .skip:focus { left: var(--space-4); top: var(--space-2); }
 
+/* Text that somebody else wrote (internal/visible), with its spaces and line
+ * breaks, never cut. */
+.as-sent { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .visually-hidden {
   position: absolute;
   width: 1px;

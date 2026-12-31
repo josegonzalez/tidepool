@@ -10,6 +10,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // ProvidersListCommand lists providers.
@@ -56,7 +57,7 @@ func (c *ProvidersListCommand) Run(args []string) int {
 				source += " (hidden by config)"
 			}
 			path, _ := providerPath(p)
-			rows = append(rows, []string{p.Id, p.Name, string(p.Type), source, string(p.Health), printable(path)})
+			rows = append(rows, []string{p.Id, p.Name, string(p.Type), source, string(p.Health), path})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "Health", "Script or module"}, rows)
 	})
@@ -107,7 +108,7 @@ func (c *ProvidersShowCommand) Run(args []string) int {
 		}
 		lastError := "none"
 		if p.LastError != nil {
-			lastError = *p.LastError
+			lastError = visible.Line(*p.LastError)
 		}
 		unsupported := "none"
 		if len(p.UnsupportedModes) > 0 {
@@ -130,7 +131,7 @@ func (c *ProvidersShowCommand) Run(args []string) int {
 		}
 		path, timeout := providerPath(p)
 		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nType:         %s\nSource:       %s\n%s %s\nTimeout:      %s\nEnvironment:  %s\nPassed:       %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
-			p.Id, p.Name, p.Type, source, label, path, timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
+			p.Id, p.Name, p.Type, source, label, visible.Line(path), timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
 		return nil
 	})
 }

@@ -43,7 +43,7 @@
     <p class="session-cut small">Command {{.}}</p>
     {{- end}}
     {{- with .Command}}
-    <p class="session-command mono"><span class="visually-hidden">Command: </span>{{.}}</p>
+    <p class="session-command mono"><span class="visually-hidden">Command: </span>{{shown .}}</p>
     {{- end}}
     {{- if or .WatchHref .JoinHref}}
     <div class="session-actions" data-live-actions>{{template "live-actions" .}}</div>
@@ -104,10 +104,10 @@
       <tbody role="rowgroup">
         {{- range .Files}}
         <tr role="row" data-file>
-          <td role="cell" data-label="Path" class="mono wrap">{{.Path}}</td>
+          <td role="cell" data-label="Path" class="mono wrap as-sent">{{shown .Path}}</td>
           <td role="cell" data-label="Direction">{{.Direction}}</td>
           <td role="cell" data-label="Size">{{if .Partly}}{{.Transferred}} of {{.Size}}{{else}}{{.Size}}{{end}}</td>
-          <td role="cell" data-label="Outcome"><span class="file-outcome file-{{.Outcome}}">{{.Outcome}}</span>{{with .Error}}<span class="file-error muted small">{{.}}</span>{{end}}</td>
+          <td role="cell" data-label="Outcome"><span class="file-outcome file-{{.Outcome}}">{{.Outcome}}</span>{{with .Error}}<span class="file-error muted small as-sent">{{shown .}}</span>{{end}}</td>
         </tr>
         {{- end}}
       </tbody>

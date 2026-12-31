@@ -39,14 +39,14 @@
       <tbody role="rowgroup">
         {{- range .Keys}}
         <tr role="row">
-          <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
+          <td role="cell" data-label="Name">{{if .Name}}{{named .Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
           <td role="cell" data-label="Type">{{.Type}}</td>
           <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
           <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>
           <td role="cell" class="row-actions">
             <form method="post" action="/account/keys/{{.ID}}/delete" hx-post="/account/keys/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Delete the key {{or .Name .Fingerprint}}? You can't connect with it afterwards.">
-              <button class="btn btn-danger" type="submit" aria-label="Delete the key {{or .Name .Fingerprint}}">Delete</button>
+                  hx-confirm="Delete the key {{named (or .Name .Fingerprint)}}? You can't connect with it afterwards.">
+              <button class="btn btn-danger" type="submit" aria-label="Delete the key {{named (or .Name .Fingerprint)}}">Delete</button>
             </form>
           </td>
         </tr>

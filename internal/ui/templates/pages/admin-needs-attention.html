@@ -37,7 +37,7 @@
         <tbody role="rowgroup">
           {{- range .FailingPools}}
           <tr role="row" data-failing-pool="{{.TemplateID}}">
-            <td role="cell" data-label="Pool"><div class="needs-what"><a href="/admin/pools">{{.Template}}</a>{{with .Problem}}<div class="small needs-error">{{.}}</div>{{else}}{{with .LastError}}<div class="small needs-error">{{.}}</div>{{end}}{{end}}</div></td>
+            <td role="cell" data-label="Pool"><div class="needs-what"><a href="/admin/pools">{{.Template}}</a>{{with .Problem}}<div class="small needs-error">{{.}}</div>{{else}}{{with .LastError}}<div class="small needs-error">{{shown .}}</div>{{end}}{{end}}</div></td>
             <td role="cell" data-label="Failures">{{if .Failures}}{{.Failures}} in a row{{else}}-{{end}}</td>
             <td role="cell" data-label="Last failure">{{if .Failures}}<time datetime="{{.FailedAt.ISO}}">{{.FailedAt.Text}}</time>{{else}}-{{end}}</td>
           </tr>
@@ -86,7 +86,7 @@
           {{- range .Secrets}}
           <tr role="row" data-failing-secrets-server="{{.VMID}}">
             <td role="cell" data-label="Server"><div class="needs-what"><a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .Owner}} <span class="muted small">of {{.}}</span>{{end}}</div></td>
-            <td role="cell" data-label="Last error"><div class="needs-error">{{.Error}}</div><div class="muted small">{{.Failures}} in a row</div></td>
+            <td role="cell" data-label="Last error"><div class="needs-error">{{shown .Error}}</div><div class="muted small">{{.Failures}} in a row</div></td>
             <td role="cell" data-label="Failing since"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
           </tr>
           {{- end}}
@@ -113,7 +113,7 @@
           {{- range .OffboardHeld}}
           <tr role="row" data-offboard-held="{{.UserID}}">
             <td role="cell" data-label="User"><a href="/admin/users/{{.UserID}}">{{.Username}}</a></td>
-            <td role="cell" data-label="Status">held: {{.Reason}}</td>
+            <td role="cell" data-label="Status">held: <span class="as-sent">{{shown .Reason}}</span></td>
             <td role="cell" data-label="Since or on"><time datetime="{{.At.ISO}}">{{.At.Text}}</time></td>
           </tr>
           {{- end}}
@@ -150,7 +150,7 @@
           {{- range .ArchiveFailures}}
           <tr role="row" data-archive-failure="{{.SessionID}}">
             <td role="cell" data-label="Session"><a href="/sessions/{{.SessionID}}">{{.Target}}</a></td>
-            <td role="cell" data-label="Error" class="small needs-error">{{.Error}}</td>
+            <td role="cell" data-label="Error" class="small needs-error">{{shown .Error}}</td>
             <td role="cell" data-label="Failed"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
           </tr>
           {{- end}}
@@ -170,7 +170,7 @@
           {{- range .Stranded}}
           <tr role="row" data-archive-stranded-row="{{.SessionID}}">
             <td role="cell" data-label="Session"><a href="/sessions/{{.SessionID}}">{{.Target}}</a></td>
-            <td role="cell" data-label="Why" class="small needs-error">{{.Error}}</td>
+            <td role="cell" data-label="Why" class="small needs-error">{{shown .Error}}</td>
             <td role="cell" data-label="Archived"><time datetime="{{.Since.ISO}}">{{.Since.Text}}</time></td>
           </tr>
           {{- end}}
@@ -193,8 +193,8 @@
               {{- if eq .State "failed"}}<span class="chip chip-danger">failed</span>{{else}}<span class="chip chip-warn">retrying</span>{{end}}
               <code>{{.Kind}}</code>
               {{- if .VMID}} for <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{end}}
-              {{- if .Instance}} <span class="muted small">instance <code>{{.Instance}}</code>{{with .Provider}} at {{.}}{{end}}</span>{{end}}
-              {{- with .Error}}<div class="small needs-error">{{.}}</div>{{end}}
+              {{- if .Instance}} <span class="muted small">instance <code>{{named .Instance}}</code>{{with .Provider}} at {{.}}{{end}}</span>{{end}}
+              {{- with .Error}}<div class="small needs-error">{{shown .}}</div>{{end}}
               {{- if .HeldBy}}<div class="muted small">waiting for the provider {{.HeldBy}} to recover</div>{{else if .HasNextRun}}<div class="muted small">next try <time datetime="{{.NextRun.ISO}}">{{.NextRun.Text}}</time></div>{{end}}
             </div></td>
             <td role="cell" data-label="Attempts">{{.Attempts}}</td>
@@ -289,20 +289,20 @@
             <td role="cell" data-label="What"><div class="needs-what">
               {{- if eq .Kind "orphan_resource"}}
               <span class="chip chip-warn">orphan instance</span>
-              <code>{{if .Instance}}{{.Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
+              <code>{{if .Instance}}{{named .Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
               <div class="muted small">{{if .VMName}}labelled for {{.VMName}} (<code>{{.VMID}}</code>), {{.VMState}}{{else if .VMID}}labelled for <code>{{.VMID}}</code>, which no server has{{else}}no server label{{end}}</div>
-              {{- with .Labels}}<div class="muted small needs-labels">labels: <code>{{.}}</code></div>{{end}}
+              {{- with .Labels}}<div class="muted small needs-labels">labels: <code>{{shown .}}</code></div>{{end}}
               {{- else if eq .Kind "orphan_row"}}
               <span class="chip chip-danger">instance missing</span>
               <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
-              <div class="muted small">records <code>{{.Instance}}</code>, which the provider no longer lists</div>
+              <div class="muted small">records <code>{{named .Instance}}</code>, which the provider no longer lists</div>
               {{- else}}
               <span class="chip">state mismatch</span>
               <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
-              <div class="muted small">its instance <code>{{.Instance}}</code> is {{.State}}; this clears once they agree</div>
+              <div class="muted small">its instance <code>{{named .Instance}}</code> is {{.State}}; this clears once they agree</div>
               {{- end}}
               {{- if .Destroying}}<div class="small" data-destroying>Destroying…</div>{{end}}
-              {{- if .DestroyFailed}}<div class="small needs-error" data-destroy-failed>The last destroy failed{{with .DestroyError}}: {{.}}{{end}}</div>{{end}}
+              {{- if .DestroyFailed}}<div class="small needs-error" data-destroy-failed>The last destroy failed{{with .DestroyError}}: {{shown .}}{{end}}</div>{{end}}
             </div></td>
             <td role="cell" data-label="Provider">{{.Provider}}</td>
             <td role="cell" data-label="First seen"><time datetime="{{.FirstSeen.ISO}}">{{.FirstSeen.Text}}</time></td>
@@ -327,7 +327,7 @@
               </details>
               {{- end}}
               {{- if and .Instance (not .Destroying)}}
-              <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{or .Instance "with no id"}} at {{.Provider}}? It can't be undone.">
+              <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{named (or .Instance "with no id")}} at {{.Provider}}? It can't be undone.">
                 <button class="btn btn-danger btn-small" type="submit">Destroy</button>
               </form>
               {{- end}}
@@ -366,7 +366,7 @@
           <tr role="row" data-check="{{.Provider}}">
             <td role="cell" data-label="Provider">{{.Provider}}</td>
             <td role="cell" data-label="Checked"><time datetime="{{.Checked.ISO}}">{{.Checked.Text}}</time></td>
-            <td role="cell" data-label="Result">{{if .Unsupported}}<span class="muted">has no list mode, so it isn't checked</span>{{else if .Error}}<span class="chip chip-danger" title="{{.Error}}">list failed</span> <span class="muted small">its items are kept from the check before</span>{{else}}<span class="muted">listed</span>{{end}}</td>
+            <td role="cell" data-label="Result">{{if .Unsupported}}<span class="muted">has no list mode, so it isn't checked</span>{{else if .Error}}<span class="chip chip-danger" title="{{shown .Error}}">list failed</span> <span class="muted small">its items are kept from the check before</span>{{else}}<span class="muted">listed</span>{{end}}</td>
           </tr>
           {{- end}}
         </tbody>

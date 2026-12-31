@@ -12,6 +12,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // PermissionSetsCreateCommand creates a permission set.
@@ -70,7 +71,7 @@ func (c *PermissionSetsCreateCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(s)
 		}
-		c.Success(fmt.Sprintf("Created permission set %s (%s)", s.Name, s.Id))
+		c.Success(fmt.Sprintf("Created permission set %s (%s)", visible.Line(s.Name), s.Id))
 		return nil
 	})
 }

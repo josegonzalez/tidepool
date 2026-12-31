@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/audit"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // auditView is the audit log page (PRD §7.27): the search form, a page
@@ -103,9 +104,9 @@ func eventOf(ev audit.Event) eventRow {
 	if ev.Details != "" {
 		var buf bytes.Buffer
 		if json.Indent(&buf, []byte(ev.Details), "", "  ") == nil {
-			row.Det = buf.String()
+			row.Det = visible.JSON(buf.String())
 		} else {
-			row.Det = ev.Details
+			row.Det = visible.Text(ev.Details)
 		}
 	}
 	return row

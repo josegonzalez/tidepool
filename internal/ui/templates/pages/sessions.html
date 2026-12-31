@@ -46,7 +46,7 @@
           <span class="muted small">{{.Kind}} · <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time> · {{.Duration}} · recording {{.Recording}}</span>
         </div>
         {{- with .CommandCut}}<p class="session-cut small">Command {{.}}</p>{{end}}
-        {{- with .Command}}<p class="found-command mono small">{{.}}</p>{{end}}
+        {{- with .Command}}<p class="found-command mono small">{{shown .}}</p>{{end}}
         {{- if .Matches}}
         <ol class="found-matches" role="list">
           {{- range .Matches}}

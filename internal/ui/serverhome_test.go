@@ -31,12 +31,12 @@ func TestServerHomeApply(t *testing.T) {
 	s.HomeApply = func(_ context.Context, _ string, prev *homeseed.Preview) (homeseed.Result, error) {
 		confirms = append(confirms, prev != nil)
 		var r homeseed.Result
-		r.Wrote(".bashrc", overwrite)
-		r.Skip("link", "a symbolic link")
+		r.Wrote(".bash\u200brc", overwrite)
+		r.Skip("li\u202enk", "a symbolic link")
 		return r, nil
 	}
 	expectPage(t, s.send(http.MethodPost, "/vms/"+v.ID+"/home/apply", url.Values{}), http.StatusOK, "1 files would be written",
-		"would be overwritten", "<li>.bashrc</li>", "1 skipped", "link: a symbolic link", `name="confirm" value="true"`,
+		"would be overwritten", `<li class="as-sent">.bash\u200brc</li>`, "value=\".bash\u200brc\"", "1 skipped", `li\u202enk: a symbolic link`, `name="confirm" value="true"`,
 		"Overwrite and apply", `data-home-apply="preview"`)
 	expectPage(t, s.send(http.MethodPost, "/vms/"+v.ID+"/home/apply", url.Values{"confirm": {"true"}}), http.StatusOK,
 		"Wrote 1 files", "replacing 1 files", `data-home-apply="done"`)

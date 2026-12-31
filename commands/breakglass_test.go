@@ -196,8 +196,8 @@ func TestReviewText(t *testing.T) {
 		}
 	}
 	has(reviewText(r, at.Add(3*time.Hour), false), "@self with sudo", "Hosts:     db-1, db-2\n", "Until:     2026-12-25T13:00:00Z, ended early at 2026-12-25T12:30:00Z",
-		`API token: "lap top"`, `Reason:    "x State: justified"`, "State:     open for 2h", "labels env=prod then",
-		`s1 on db-2 as ivy (exec), 2026-12-25T12:00:00Z to 2026-12-25T12:30:00Z: "rm -rf /tmp/x Hosts: none"`, "s2 on db-1 as ivy (ssh), 2026-12-25T12:00:00Z still open, not recorded",
+		`API token: "lap\ntop"`, `Reason:    "x\nState: justified"`, "State:     open for 2h", "labels env=prod then",
+		`s1 on db-2 as ivy (exec), 2026-12-25T12:00:00Z to 2026-12-25T12:30:00Z: "rm -rf /tmp/x\nHosts: none"`, "s2 on db-1 as ivy (ssh), 2026-12-25T12:00:00Z still open, not recorded",
 		"Not shown: 2 shells and commands, 1 file transfer, 3000 forwards; access show-review --all shows them\n",
 		`Z, file transfer (rsync), not recorded, 7 bytes to the host and 8 from it, with 3 environment variables: "rsync" (cut, 5000 bytes in all)`+"\n",
 		`Z: "rsync" (cut, 5000 bytes in all; see the recording)`,
@@ -217,7 +217,7 @@ func TestReviewText(t *testing.T) {
 	old.SessionsNotShown = nil
 	has(reviewText(old, at, false), "\nSessions:  3003 more\n")
 	r.Outcome, r.Notes, r.ReviewerName, r.CompletedAt, r.OwnReview = &outcome, &notes, &ada, &done, &own
-	has(reviewText(r, done, false), "State:     justified, said ada at 2026-12-28T20:00:00Z, who broke the glass themselves, as the only admin", `Notes:     "fine State: open"`)
+	has(reviewText(r, done, false), "State:     justified, said ada at 2026-12-28T20:00:00Z, who broke the glass themselves, as the only admin", `Notes:     "fine\nState: open"`)
 	for want, waits := range map[string]time.Duration{"open": time.Second, "open for 5m": 5*time.Minute + time.Second, "open for 3d": 80 * time.Hour} {
 		if got := reviewState(gen.BreakGlassReview{EndedAt: &at}, at.Add(waits)); got != want {
 			t.Errorf("after %v: %q, want %q", waits, got, want)

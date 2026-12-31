@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
@@ -128,33 +127,6 @@ func sinceText(t, now time.Time) string {
 		return "since just now"
 	}
 	return "since " + text
-}
-
-// plainLine is text that something other than Tidepool wrote, such as a
-// host's agent, on one line and without what can't be seen or changes how
-// what follows is read.
-func plainLine(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.In(r, unicode.Cf):
-			return -1
-		case unicode.IsControl(r), strings.ContainsRune("\u2800\u115f\u1160\u3164\uffa0", r):
-			// The latter are letters and symbols that look like spaces.
-			return ' '
-		}
-		return r
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// plainLines is plainLine for text that may have several lines.
-func plainLines(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = plainLine(l)
-	}
-	// At most one empty line in a row.
-	return strings.TrimSpace(strings.Join(slices.CompactFunc(lines, func(a, b string) bool { return a == "" && b == "" }), "\n"))
 }
 
 // viewLabels are the host's labels, those people set first.
@@ -686,7 +658,7 @@ func hostWarnings(h hosts.Host, e hosts.Enforcement, v hostView, admin bool) []h
 		if !admin {
 			said = ""
 		}
-		out = append(out, hostWarning{text, plainLine(said)})
+		out = append(out, hostWarning{text, said})
 	}
 	if h.Health == hosts.HealthUnreachable {
 		text := "Tidepool can't reach this host"

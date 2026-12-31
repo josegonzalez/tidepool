@@ -23,6 +23,6 @@
   {{- with .Back}}
   <nav class="crumbs" aria-label="Breadcrumb"><a href="{{.Href}}">{{.Label}}</a><span aria-hidden="true">/</span></nav>
   {{- end}}
-  <h1>{{.Heading}}</h1>
+  <h1>{{named .Heading}}</h1>
 </div>
 {{- end}}

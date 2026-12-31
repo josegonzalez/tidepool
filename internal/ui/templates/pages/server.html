@@ -99,7 +99,7 @@
   <p class="notice notice-warn" role="status" data-unmounted-home>Your network home isn't mounted: the server restarted, and the agent couldn't mount it again. Don't save files in your home until it is, as they land on the server's own disk. A stop and start tries again.</p>
   {{- end}}{{end}}
   {{- if and (eq $vm.State "failed") $vm.Error}}
-  <p class="server-failure">Failed: {{$vm.Error}}</p>
+  <p class="server-failure">Failed: {{shown $vm.Error}}</p>
   {{- else if and (eq $vm.State "terminating") $vm.Error}}
   <p class="server-failure" data-removing>An admin removed this server, as the provider no longer lists its instance. It ends once the provider has confirmed that the instance is gone. Its home and data volumes are free then, and a temporary copy of a home is deleted with its changes.</p>
   {{- end}}
@@ -207,7 +207,7 @@
               <td role="cell" data-label="Volume">{{.Kind}}{{if .Copy}} <span class="muted">(copy)</span>{{end}}</td>
               <td role="cell" data-label="Mounted at"><span class="mono">{{or .Mount "-"}}</span></td>
               <td role="cell" data-label="Size">{{.Size}}</td>
-              <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
+              <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{shown .}})</span>{{end}}</td>
               <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
               <td role="cell" class="row-actions"><div class="volume-actions">
                 {{- if .CanSnapshot}}
@@ -250,7 +250,7 @@
           <div><dt>Last push</dt><dd data-sync-pushed>{{with .PushedAt}}<time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{else}}none from this server{{end}}{{with .HomePushed}}; the home's last was by {{$.Page.Sync.HomePushedBy}}, <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}</dd></div>
           <div><dt>Stored</dt><dd data-sync-size>{{.Size}} in object storage{{if ne .Snapshots "0"}}, and {{.Snapshots}} of snapshots{{end}}</dd></div>
           {{- with .Error}}
-          <div><dt>Last error</dt><dd class="needs-error" data-sync-error>{{.}}</dd></div>
+          <div><dt>Last error</dt><dd class="needs-error" data-sync-error>{{shown .}}</dd></div>
           {{- end}}
         </dl>
       </section>
@@ -278,7 +278,7 @@
         <div class="card-head"><h2 id="secrets-heading">Secrets</h2><span class="grow"></span>{{if .SecretsRefresh}}<a class="muted small" href="/account/secrets">Your secrets</a>{{end}}</div>
         {{- with .Secrets}}
         {{- if .Warn}}
-        <p class="notice notice-warn" role="status" data-secrets-failing>The last {{.Failures}} scheduled refreshes of this server's secrets failed{{with .Since}}, since <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}. The server keeps the values it has, which may be out of date, and tries again at each interval. The last error: {{.Error}}</p>
+        <p class="notice notice-warn" role="status" data-secrets-failing>The last {{.Failures}} scheduled refreshes of this server's secrets failed{{with .Since}}, since <time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{end}}. The server keeps the values it has, which may be out of date, and tries again at each interval. The last error: {{shown .Error}}</p>
         {{- end}}
         <dl class="facts">
           <div><dt>Last fetched</dt><dd data-secrets-fetched>{{with .At}}<time datetime="{{.ISO}}" data-local>{{.Text}}</time>{{else}}not yet{{end}}</dd></div>
@@ -378,13 +378,13 @@
         <ul class="share-list" aria-label="Shared with">
           {{- range .Grants}}
           <li data-grant="{{.Kind}}:{{.Subject}}">
-            <div class="share-who"><span>{{.Subject}}{{if eq .Kind "group"}} <span class="chip">group</span>{{end}}</span>
-              <span class="muted small">{{if .Set}}{{.Set}}: {{.Actions}}{{else}}a set that no longer exists: gives nothing{{end}}{{with .By}} · by {{.}}{{end}}</span></div>
+            <div class="share-who"><span>{{named .Subject}}{{if eq .Kind "group"}} <span class="chip">group</span>{{end}}</span>
+              <span class="muted small">{{if .Set}}{{named .Set}}: {{.Actions}}{{else}}a set that no longer exists: gives nothing{{end}}{{with .By}} · by {{.}}{{end}}</span></div>
             <form method="post" action="{{$vm.Href}}/grants/remove" hx-post="{{$vm.Href}}/grants/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Stop sharing {{$vm.Name}} with {{.Subject}}? Their open sessions end.">
+                  hx-confirm="Stop sharing {{$vm.Name}} with {{named .Subject}}? Their open sessions end.">
               <input type="hidden" name="kind" value="{{.Kind}}">
               <input type="hidden" name="subject" value="{{.SubjectID}}">
-              <button id="share-remove-{{.Kind}}-{{.SubjectID}}" class="btn btn-small" type="submit" aria-label="Stop sharing with {{.Subject}}">Remove</button>
+              <button id="share-remove-{{.Kind}}-{{.SubjectID}}" class="btn btn-small" type="submit" aria-label="Stop sharing with {{named .Subject}}">Remove</button>
             </form>
           </li>
           {{- end}}
@@ -408,7 +408,7 @@
           <div class="timer-form-row">
             <select id="share-set" name="set">
               {{- range .Sets}}
-              <option value="{{.Value}}">{{.Label}}</option>
+              <option value="{{.Value}}">{{named .Label}}</option>
               {{- end}}
             </select>
             <button id="share-add" class="btn" type="submit">Share</button>
@@ -428,18 +428,18 @@
           <dt class="muted">Template</dt><dd>{{if $vm.TemplateHref}}<a id="vm-template" href="{{$vm.TemplateHref}}">{{$vm.Template}} v{{$vm.TemplateVersion}}</a>{{else}}{{$vm.Template}} v{{$vm.TemplateVersion}}{{end}}</dd>
           <dt class="muted">Provider</dt><dd>{{$vm.Provider}}{{with $vm.Region}} {{.}}{{end}}</dd>
           {{- with $vm.Repo}}
-          <dt class="muted">Repository</dt><dd class="mono wrap" data-repo>{{.}}{{with $vm.Branch}} ({{.}}){{end}}</dd>
+          <dt class="muted">Repository</dt><dd class="mono wrap" data-repo>{{shown .}}{{with $vm.Branch}} ({{shown .}}){{end}}</dd>
           {{- end}}
           <dt class="muted">Arch</dt><dd>{{$vm.Arch}}</dd>
           <dt class="muted">Created</dt><dd><time datetime="{{$vm.Created.ISO}}">{{$vm.CreatedAt}}</time></dd>
           {{- with $vm.InstanceID}}
-          <dt class="muted">Instance</dt><dd class="mono wrap">{{.}}</dd>
+          <dt class="muted">Instance</dt><dd class="mono wrap">{{named .}}</dd>
           {{- end}}
           {{- with $vm.Public}}
-          <dt class="muted">Public</dt><dd class="mono wrap">{{.}}</dd>
+          <dt class="muted">Public</dt><dd class="mono wrap">{{shown .}}</dd>
           {{- end}}
           {{- with $vm.Private}}
-          <dt class="muted">Private</dt><dd class="mono wrap">{{.}}</dd>
+          <dt class="muted">Private</dt><dd class="mono wrap">{{shown .}}</dd>
           {{- end}}
           <dt class="muted">ID</dt><dd class="mono wrap">{{$vm.ID}}</dd>
         </dl>

@@ -29,9 +29,9 @@
         {{- end}}
         <div><dt>When</dt><dd><time datetime="{{.From.ISO}}" data-local>{{.From.Text}}</time> to <time datetime="{{.Until.ISO}}" data-local>{{.Until.Text}}</time>{{if .Early}}, ended early{{end}}</dd></div>
         {{- with .Token}}
-        <div><dt>With</dt><dd>API token <q>{{.}}</q></dd></div>
+        <div><dt>With</dt><dd>API token <q>{{named .}}</q></dd></div>
         {{- end}}
-        <div><dt>{{.User}}'s reason</dt><dd><blockquote class="access-quote" data-reason>{{.Reason}}</blockquote></dd></div>
+        <div><dt>{{.User}}'s reason</dt><dd><blockquote class="access-quote" data-reason>{{shown .Reason}}</blockquote></dd></div>
       </dl>
       {{- range .Lost}}
       <p class="notice notice-warn" data-admin-lost>{{.User}} stopped being an admin (<time datetime="{{.At.ISO}}" data-local>{{.At.Text}}</time>): {{.How}}{{with .By}} by {{.}}{{end}}.</p>
@@ -43,7 +43,7 @@
     {{- if .Sessions}}
     <ul class="access-hosts access-sessions">
       {{- range .Sessions}}
-      <li data-session="{{.ID}}"><span class="access-session"><strong>{{.Kind}}</strong> <span class="muted">as {{.Login}}{{with .Host}} on {{.}}{{end}}, <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time>, {{.Took}}{{with .Moved}}, {{.}}{{end}}</span>{{with .Command}} <code>{{.}}</code>{{end}}{{with .Cut}} <span class="muted small">({{.}})</span>{{end}}{{with .Vars}} <span class="muted small">{{.}}</span>{{end}}</span><span class="grow"></span>
+      <li data-session="{{.ID}}"><span class="access-session"><strong>{{.Kind}}</strong> <span class="muted">as {{.Login}}{{with .Host}} on {{.}}{{end}}, <time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time>, {{.Took}}{{with .Moved}}, {{.}}{{end}}</span>{{with .Command}} <code class="as-sent" dir="ltr">{{shown .}}</code>{{end}}{{with .Cut}} <span class="muted small">({{.}})</span>{{end}}{{with .Vars}} <span class="muted small">{{.}}</span>{{end}}</span><span class="grow"></span>
         {{- if .Recorded}}<a href="{{.Href}}">Watch<span class="visually-hidden"> the {{.Kind}} session</span></a>{{else}}<span class="muted small">not recorded</span>{{end}}</li>
       {{- end}}
     </ul>
@@ -63,11 +63,11 @@
       {{- if .Done}}
       <p>{{.Reviewer}} found it {{.State}} on <time datetime="{{.Completed.ISO}}" data-local>{{.Completed.Text}}</time>.{{if .OwnReview}} It was their own use, as there was no other admin.{{end}}</p>
       {{- with .Notes}}
-      <blockquote class="access-quote access-lines" data-notes>{{.}}</blockquote>
+      <blockquote class="access-quote" data-notes>{{shown .}}</blockquote>
       {{- end}}
       {{- with .Unsaved}}
       <p>Your notes, not saved:</p>
-      <blockquote class="access-quote access-lines" data-unsaved>{{.}}</blockquote>
+      <blockquote class="access-quote" data-unsaved>{{shown .}}</blockquote>
       {{- end}}
       {{- if .Open}}
       {{template "review-open" .Open}}

@@ -9,6 +9,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The sharing commands (PRD §7.17.1): `sharing add`, `sharing remove`
@@ -88,7 +89,7 @@ func (c *ShareCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(out)
 		}
-		c.Success(fmt.Sprintf("Shared server %s with %s %s as %s: %s", v.Name, out.Kind, out.Subject, out.PermissionSet, actionsText(out.Actions)))
+		c.Success(fmt.Sprintf("Shared server %s with %s %s as %s: %s", v.Name, out.Kind, visible.Line(out.Subject), visible.Line(out.PermissionSet), actionsText(out.Actions)))
 		return nil
 	})
 }
@@ -145,7 +146,7 @@ func (c *UnshareCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(map[string]string{"server": v.Id, "kind": kind, "subject": subject})
 		}
-		c.Success(fmt.Sprintf("Stopped sharing server %s with %s %s", v.Name, kind, subject))
+		c.Success(fmt.Sprintf("Stopped sharing server %s with %s %s", v.Name, kind, visible.Line(subject)))
 		return nil
 	})
 }

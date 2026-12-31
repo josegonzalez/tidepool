@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/loginshell"
 	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The account pages (PRD §7.24, §7.26.2, §7.26.3; ui-layout.md): an
@@ -491,7 +492,7 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request) {
 		u.showTokens(w, r, "", "", err, keep)
 		return
 	}
-	u.showTokens(w, r, "Made the token "+t.Name+".", value, nil, nil)
+	u.showTokens(w, r, "Made the token "+visible.Name(t.Name)+".", value, nil, nil)
 }
 
 func (u *UI) revokeToken(w http.ResponseWriter, r *http.Request) {

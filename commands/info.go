@@ -12,6 +12,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // InfoCommand shows a server.
@@ -95,7 +96,7 @@ func eventText(e gen.VMEvent) string {
 	if e.Step != nil && e.Status != nil {
 		what = string(*e.Step) + " " + string(*e.Status)
 	}
-	detail := strings.ReplaceAll(strings.TrimRight(e.Detail, "\n"), "\n", "\n"+strings.Repeat(" ", 36)+"| ")
+	detail := shownUnder(strings.TrimRight(e.Detail, "\n"), 36)
 	return strings.TrimRight(fmt.Sprintf("  %s  %-20s %s", e.At.UTC().Format("2006-01-02T15:04:05Z"), what, detail), " ")
 }
 
@@ -106,8 +107,8 @@ var serverArgument = command.Argument{Name: "server", Description: "the server's
 func vmText(v gen.VM) string {
 	addrs := append(append([]string{}, v.Addresses.Public...), v.Addresses.Private...)
 	text := fmt.Sprintf("ID:           %s\nName:         %s\nOwner:        %s\nState:        %s\nTemplate:     %s v%d\nRegion:       %s\nArch:         %s\nInstance:     %s\nAddresses:    %s\nCreated:      %s\nRunning since: %s",
-		v.Id, v.Name, v.Owner, v.State, v.Template, v.TemplateVersion, v.Region, v.Arch, orDash(stringValue(v.InstanceId)),
-		orDash(strings.Join(addrs, ", ")), timeValue(&v.CreatedAt), timeValue(v.RunningSince))
+		v.Id, v.Name, v.Owner, v.State, v.Template, v.TemplateVersion, v.Region, v.Arch, orDash(visible.Line(stringValue(v.InstanceId))),
+		orDash(strings.Join(shownLines(addrs), ", ")), timeValue(&v.CreatedAt), timeValue(v.RunningSince))
 	if v.TerminatedAt != nil {
 		text += "\nTerminated:   " + timeValue(v.TerminatedAt)
 	}
@@ -147,7 +148,7 @@ func vmText(v gen.VM) string {
 				text = strings.Replace(text, "the last 1 scheduled refreshes", "the last scheduled refresh", 1)
 			}
 			if h.Error != nil {
-				text += ": " + *h.Error
+				text += ": " + visible.Line(*h.Error)
 			}
 		}
 	}
@@ -155,18 +156,18 @@ func vmText(v gen.VM) string {
 		text += "\nWaiting:      for the template's provider to recover"
 	}
 	if v.Error != nil {
-		text += "\nError:        " + *v.Error
+		text += "\nError:        " + visible.Line(*v.Error)
 	}
 	if v.Access != nil {
 		text += "\nShared with you: " + actionsText(*v.Access)
 	}
 	if v.Grants != nil {
 		for _, g := range *v.Grants {
-			set := g.PermissionSet + " (" + actionsText(g.Actions) + ")"
+			set := visible.Line(g.PermissionSet) + " (" + actionsText(g.Actions) + ")"
 			if g.PermissionSet == "" {
 				set = "a set that no longer exists (gives nothing)"
 			}
-			text += fmt.Sprintf("\nShared with:  %s %s: %s, by %s", g.Kind, orDash(g.Subject), set, orDash(g.GrantedBy))
+			text += fmt.Sprintf("\nShared with:  %s %s: %s, by %s", g.Kind, orDash(visible.Line(g.Subject)), set, orDash(g.GrantedBy))
 		}
 	}
 	return text

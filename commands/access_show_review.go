@@ -12,6 +12,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 var glassGrantArgument = command.Argument{Name: "grant", Description: "the break-glass grant's id", Type: command.ArgumentString}
@@ -203,7 +204,7 @@ func reviewText(r gen.BreakGlassReview, now time.Time, all bool) string {
 		}
 	}
 	if r.Notes != nil {
-		out += "\nNotes:     " + reasonText(*r.Notes)
+		out += "\nNotes:     " + reasonText(visible.Lines(*r.Notes))
 	}
 	names := map[string]string{}
 	for _, h := range r.Hosts {

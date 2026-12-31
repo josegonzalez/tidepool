@@ -60,7 +60,7 @@
       {{- range .Files}}
       <li class="home-file" data-file="{{.Path}}">
         <details{{if eq .ID $edit}} open{{end}}>
-          <summary><span class="mono">{{.Path}}</span> <span class="muted small mono">{{.Mode}}</span>{{with .Secret}} <span class="chip" data-secret>secret {{.}}</span>{{end}} <span class="muted small">updated <time datetime="{{.Updated.ISO}}">{{.Updated.Text}}</time></span></summary>
+          <summary><span class="mono as-sent">{{shown .Path}}</span> <span class="muted small mono">{{.Mode}}</span>{{with .Secret}} <span class="chip" data-secret>secret {{.}}</span>{{end}} <span class="muted small">updated <time datetime="{{.Updated.ISO}}">{{.Updated.Text}}</time></span></summary>
           <form method="post" action="/account/home/files/{{.ID}}" hx-post="/account/home/files/{{.ID}}" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors>
             <div class="form-row">
               <label class="caption" for="path-{{.ID}}">Path</label>
@@ -89,8 +89,8 @@
             <div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
           </form>
           <form method="post" action="/account/home/files/{{.ID}}/delete" hx-post="/account/home/files/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                hx-confirm="Delete the home file {{.Path}}? Homes it was written into keep it.">
-            <button class="btn btn-danger" type="submit" aria-label="Delete the home file {{.Path}}">Delete</button>
+                hx-confirm="Delete the home file {{named .Path}}? Homes it was written into keep it.">
+            <button class="btn btn-danger" type="submit" aria-label="Delete the home file {{named .Path}}">Delete</button>
           </form>
         </details>
       </li>
@@ -117,14 +117,14 @@
       <tbody role="rowgroup">
         {{- range .Archives}}
         <tr role="row">
-          <td role="cell" data-label="Name" class="mono wrap" title="SHA-256 {{.SHA256}}">{{.Name}}</td>
+          <td role="cell" data-label="Name" class="mono wrap" title="SHA-256 {{.SHA256}}">{{named .Name}}</td>
           <td role="cell" data-label="Format">{{.Format}}</td>
           <td role="cell" data-label="Size">{{.Size}}</td>
           <td role="cell" data-label="Uploaded"><time datetime="{{.Uploaded.ISO}}">{{.Uploaded.Text}}</time></td>
           <td role="cell" class="row-actions">
             <form method="post" action="/account/home/archives/{{.ID}}/delete" hx-post="/account/home/archives/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Delete the archive {{.Name}}? Homes it was unpacked into keep its files.">
-              <button class="btn btn-danger" type="submit" aria-label="Delete the archive {{.Name}}">Delete</button>
+                  hx-confirm="Delete the archive {{named .Name}}? Homes it was unpacked into keep its files.">
+              <button class="btn btn-danger" type="submit" aria-label="Delete the archive {{named .Name}}">Delete</button>
             </form>
           </td>
         </tr>

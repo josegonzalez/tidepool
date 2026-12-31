@@ -67,7 +67,7 @@
   white-space: nowrap;
 }
 .feed-target { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.feed-summary { overflow-wrap: anywhere; }
+.feed-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .feed-more { display: flex; justify-content: center; padding: var(--space-3) var(--space-4); }
 .empty-state {
   padding: var(--space-6) var(--space-4);

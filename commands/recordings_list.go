@@ -79,12 +79,8 @@ func (c *RecordingsListCommand) Run(args []string) int {
 		}
 		rows := make([][]string, 0, len(page.Items))
 		for _, s := range page.Items {
-			row := []string{s.Id, s.User, s.Target, string(s.Kind), s.StartedAt.UTC().Format("2006-01-02 15:04"),
-				sessionLength(s), firstMatch(s.Search)}
-			for i := range row {
-				row[i] = cell(row[i])
-			}
-			rows = append(rows, row)
+			rows = append(rows, []string{s.Id, s.User, s.Target, string(s.Kind), s.StartedAt.UTC().Format("2006-01-02 15:04"),
+				sessionLength(s), firstMatch(s.Search)})
 		}
 		if err := c.OutputTable([]string{"ID", "User", "Server", "Kind", "Started", "Length", "Match"}, rows); err != nil {
 			return err
@@ -121,7 +117,10 @@ func firstMatch(s *gen.SessionSearch) string {
 	m := s.Matches[0]
 	var sb strings.Builder
 	for _, p := range m.Parts {
-		t := cell(p.Text)
+		t := p.Text
+		if m.Source != gen.SearchMatchCommands {
+			t = cell(t)
+		}
 		if p.Hit != nil && *p.Hit {
 			t = "[" + t + "]"
 		}
@@ -134,9 +133,7 @@ func firstMatch(s *gen.SessionSearch) string {
 	return fmt.Sprintf("%s %s", (time.Duration(m.At) * time.Second).String(), string(text))
 }
 
-// cell is text about to be printed in a table cell: its control
-// characters dropped, so recorded text can't move the cursor or rewrite
-// what the terminal shows, and its line ends and tabs made spaces.
-func cell(s string) string {
-	return printable(strings.NewReplacer("\n", " ", "\t", " ").Replace(s))
-}
+// cell is a piece of a recording's output for a table cell, with its line ends
+// and tabs made spaces. The table escapes what else can't be seen, and all of
+// it in a command, whose line breaks matter.
+func cell(s string) string { return strings.NewReplacer("\n", " ", "\t", " ").Replace(s) }
