@@ -419,7 +419,7 @@ func (a *Agent) cleanUp(ctx context.Context, host string, removeHomes bool, soFa
 
 // leavingSteps are the steps that take the agent's settings out of sshd's.
 func (a *Agent) leavingSteps() steps {
-	return steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock}
+	return steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, unchecked: true}
 }
 
 // reopen tries openLate where the clean-up left the host closed, seldom

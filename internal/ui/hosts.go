@@ -719,7 +719,7 @@ func hostWarnings(h hosts.Host, e hosts.Enforcement, v hostView, admin bool) []h
 	if e.Direct.Reason == hosts.DirectFailed {
 		add("Its sshd doesn't take direct logins with Tidepool's certificates.", e.Direct.Error)
 	}
-	if e.Problem == hosts.ProblemFailed {
+	if e.Problem == hosts.ProblemFailed || e.Error != "" {
 		add("Its agent couldn't set how users log in, or found something that undoes it.", e.Error)
 	}
 	return out

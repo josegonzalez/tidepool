@@ -619,6 +619,13 @@ func TestWaysIn(t *testing.T) {
 	if ws := hostWarnings(agent, hosts.Enforcement{Problem: hosts.ProblemFailed, Error: "x\ny"}, hostView{}, true); len(ws) != 1 || ws[0].Said != "x y" {
 		t.Errorf("warnings = %+v", ws)
 	}
+	beside := hosts.Enforcement{Problem: hosts.ProblemUnconfirmed, Closed: true, Error: "wasn't reloaded"}
+	if ws := hostWarnings(agent, beside, hostView{}, true); len(ws) != 1 || ws[0].Said != "wasn't reloaded" {
+		t.Errorf("warnings beside another problem = %+v", ws)
+	}
+	if ws := hostWarnings(agent, beside, hostView{}, false); len(ws) != 0 {
+		t.Errorf("a user's warnings = %+v", ws)
+	}
 }
 
 // TestHostDirect sets where users reach a host themselves.

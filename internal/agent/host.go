@@ -303,6 +303,23 @@ func (a *Agent) forHost() bool {
 	return isHost(id)
 }
 
+// isServer reports whether the agent is a server's, whose sshd it keeps
+// running and has read its settings (sshdSupervisor). A registered host's is
+// started by the host alone, and read only what a plan checked (keepsClosed).
+// While the identity can't be read, as for a permission, it waits, until ctx
+// ends: identity tries again too, and may find a host's.
+func (a *Agent) isServer(ctx context.Context) bool {
+	for a.enroll == nil && ctx.Err() == nil {
+		id, err := loadIdentity(a.dir)
+		if err == nil || errors.Is(err, errNoIdentity) || errors.Is(err, errBadIdentity) {
+			// Without one it joins as a server.
+			return err != nil || !isHost(id)
+		}
+		a.sleep(ctx, sshdCheckEvery)
+	}
+	return false
+}
+
 // hostWork is what a registered host's agent does while a tunnel is
 // open, in place of tunnelWork: it sends heartbeats, and reads the
 // host's plan and applies the keys it names, at once, each time the
@@ -399,7 +416,8 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	defer cancel()
 	// Without the sshd supervisor: on a registered host the agent never
 	// installs or starts sshd.
-	s := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, logins: hostLogins{own: p.OwnLogins}}
+	s := steps{sys: a.boot.steps.sys, stateDir: a.dir, clock: a.clock, logins: hostLogins{mode: string(p.LoginMode), own: p.OwnLogins},
+		unchecked: p.Enforcement == gen.AgentHostPlanEnforcementDirectAllowed}
 	if p.CertificateName != nil {
 		s.names = nameCommand(*p.CertificateName)
 	}

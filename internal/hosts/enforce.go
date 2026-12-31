@@ -48,8 +48,9 @@ type Enforcement struct {
 	// Closed says that the agent's settings for that are in place, also
 	// while something undoes them.
 	Closed bool
-	// Problem is what stands between Policy and the host, "" for nothing,
-	// and Error the agent's words for it, for admins only.
+	// Problem is what stands between Policy and the host, "" for nothing.
+	// Error is what the agent said is wrong, for admins only: for
+	// ProblemFailed, and for a Closed host beside any other problem.
 	Problem, Error string
 	// ChangedAt is when the agent's report last changed, and ReportedAt
 	// when it was last made. Stale says that the agent wasn't seen for
@@ -154,6 +155,10 @@ func enforcementOf(h Host, p Profile, keys []string, now time.Time) Enforcement 
 		e.Problem, e.Error = ProblemFailed, h.EnforceError
 	case e.InForce != (e.Policy == EnforceGatewayOnly) || e.Closed && e.Policy == EnforceDirectAllowed:
 		e.Problem = ProblemWaiting
+	}
+	if e.Closed {
+		// Beside another problem too: nobody may get in to a closed host.
+		e.Error = h.EnforceError
 	}
 	return e
 }

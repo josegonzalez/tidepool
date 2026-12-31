@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -647,11 +648,15 @@ func (s steps) hangUpSSHD(ctx context.Context) (did string, runs bool, err error
 	told := sshdToldNote{Settings: s.settingsStamp(), Told: maps.Clone(l.sockets)}
 	maps.Copy(told.Told, n.Told)
 	sent := false
-	var noted error
+	var noted, changed error
 	err = s.sys.SignalIf(l.pid, syscall.SIGHUP, func() bool {
 		told.Sockets = s.listeningSockets()
 		now, ok := s.sshdListener(l.pid, told.Sockets)
 		sent = ok && now.is(l) && now.conf == l.conf && ctx.Err() == nil
+		if s.approved != "" && sent {
+			changed = s.mayRead(s.settingsStamp())
+			sent = changed == nil
+		}
 		if sent {
 			had = append(s.addrsOf(now.sockets), had...)
 			told.Lost = had
@@ -669,7 +674,7 @@ func (s steps) hangUpSSHD(ctx context.Context) (did string, runs bool, err error
 		return "", true, fmt.Errorf("sshd runs (pid %d) but the agent can't signal it to read its settings: %w", l.pid, err)
 	}
 	if !sent {
-		return "", true, ctx.Err()
+		return "", true, cmp.Or(changed, ctx.Err())
 	}
 	// sshd binds one address after the other.
 	var now sshdListener

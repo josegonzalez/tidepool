@@ -410,7 +410,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.stopUpgrade()
 	sctx, stopSSHD := context.WithCancel(ctx)
 	supervised := make(chan struct{})
-	go func() { a.sshd.run(sctx); close(supervised) }()
+	go func() {
+		defer close(supervised)
+		if a.isServer(sctx) {
+			a.sshd.run(sctx)
+		}
+	}()
 	defer func() { stopSSHD(); <-supervised }()
 	recorded := make(chan struct{})
 	go func() { a.direct.run(sctx); close(recorded) }()

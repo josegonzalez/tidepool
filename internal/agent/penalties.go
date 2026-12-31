@@ -172,7 +172,7 @@ func (s steps) notExempt(ctx context.Context, sshd string, why error) string {
 	out := "failed logins on this machine can keep the gateway out for a while, and with it everyone who uses it, by sshd's PerSourcePenalties: "
 	switch {
 	case list != "" && !strings.EqualFold(list, "none"):
-		out += "the machine's own " + exemptOption + " leaves out " + agentAddr + "; add " + loopbackExempt + " to it and reload sshd"
+		out += "the machine's own " + exemptOption + " leaves out " + agentAddr + "; add " + loopbackExempt + " to it and " + s.askReload()
 		if len(list) <= maxOwnList {
 			out += ": " + strings.TrimSpace(exemption(list))
 		}
@@ -183,7 +183,17 @@ func (s steps) notExempt(ctx context.Context, sshd string, why error) string {
 	case why == nil:
 		why = errors.New("sshd's settings set " + exemptOption + " to none")
 	}
-	return out + why.Error() + "; put this line at the top of " + SSHDConfig + " and reload sshd: " + strings.TrimSpace(exemption(""))
+	return out + why.Error() + "; put this line at the top of " + SSHDConfig + " and " + s.askReload() + ": " + strings.TrimSpace(exemption(""))
+}
+
+// askReload asks for a reload by hand. A closed host's sshd may read settings
+// by it that the agent didn't have it read, as they keep the gateway out
+// (keepsClosed).
+func (s steps) askReload() string {
+	if closed, err := s.closed(); err == nil && !closed {
+		return "reload sshd"
+	}
+	return "fix what gateway_only's error says, if it has one, before you reload sshd"
 }
 
 // olderError is that the agent doesn't set exemptOption, for the sshd it
@@ -255,7 +265,7 @@ func (s steps) hostExempt(ctx context.Context) (did, warning string) {
 // without any of them has started over since (sshdToldNote).
 const sshdWarnedName = "sshd-warned"
 
-// exemptUnread and exemptReload end readExemption's warning.
+// exemptUnread and exemptReload end readExemption's warning on an open host.
 const (
 	exemptUnread = "sshd's settings exempt the gateway now, but the running sshd hasn't read them"
 	exemptReload = "; reload sshd"
@@ -285,7 +295,7 @@ func (s steps) readExemption(ctx context.Context) (did, warning string) {
 		}
 		if unread {
 			return "", "failed logins on this machine can keep the gateway out for a while, and with it everyone who uses it, by sshd's PerSourcePenalties: " +
-				exemptUnread + exemptReload
+				exemptUnread + "; " + s.askReload()
 		}
 	}
 	if err := os.Remove(filepath.Join(s.stateDir, sshdWarnedName)); err != nil {
@@ -315,7 +325,7 @@ func (f ownFile) withSettings(settings string) ([]byte, error) {
 	}
 	start, end := blockIn(f.old)
 	if end < 0 {
-		return nil, fmt.Errorf("%s has Tidepool's settings, but not the line %q after them, so the agent can't tell which are its own; remove them and reload sshd",
+		return nil, fmt.Errorf("%s has Tidepool's settings, but not the line %q after them, so the agent can't tell which are its own; add that line after the last of them",
 			f.path, sshdBlockEnd)
 	}
 	return slices.Concat(f.old[:start], []byte(sshdBlockBegin+"\n"+settings+sshdBlockEnd+"\n"), f.old[end:]), nil

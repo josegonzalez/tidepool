@@ -252,8 +252,12 @@ func loginsNow(e gen.HostEnforcement) string {
 	if e.Policy != nil {
 		policy = *e.Policy
 	}
-	why := notEnforced[problem]
+	said := ""
 	if e.Error != nil {
+		said = "; its agent said: " + *e.Error
+	}
+	why := notEnforced[problem] + said
+	if e.Error != nil && problem == gen.HostEnforcementProblemFailed {
 		why = *e.Error
 	}
 	const only = "only through the gateway"
@@ -264,7 +268,7 @@ func loginsNow(e gen.HostEnforcement) string {
 	case e.InForce && problem == "":
 		return only + ", on port 22; connections made before that stay open"
 	case e.InForce && problem == gen.HostEnforcementProblemUnconfirmed:
-		return only + ". It was enrolled again since an admin confirmed that, so it stays closed until one confirms it or gives it a profile with direct_allowed"
+		return only + ". It was enrolled again since an admin confirmed that, so it stays closed until one confirms it or gives it a profile with direct_allowed" + said
 	case e.InForce:
 		return only + ", which may not get in now: " + why
 	case direct && e.Closed:
