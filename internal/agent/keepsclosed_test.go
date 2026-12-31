@@ -689,6 +689,55 @@ func (e *planned) listening() {
 	})
 }
 
+// bindsOther are addresses, as the errors list them, of which sshd binds one
+// before the gateway's that overlaps it, and what is said of them.
+var bindsOther = map[string]string{
+	"0.0.0.0:22, 192.0.2.5:22":                "sshd's settings have it listen on 0.0.0.0:22, 192.0.2.5:22, and it may open 192.0.2.5:22 first and then not get 0.0.0.0:22" + comesInOn,
+	"127.0.0.1:22 rdomain vrf1, 127.0.0.1:22": "sshd's settings have it listen on 127.0.0.1:22 rdomain vrf1, 127.0.0.1:22, and it may open 127.0.0.1:22 rdomain vrf1 first and then not get 127.0.0.1:22" + comesInOn,
+}
+
+const comesInOn = " for the gateway's connections, which come in on 127.0.0.1:22; put ListenAddress 127.0.0.1:22 before every other ListenAddress"
+
+// TestGatewayUnheard: of addresses that overlap, sshd gets the one that it
+// binds first.
+func TestGatewayUnheard(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ at, first, lost string }{
+		{"", "", ""},
+		{"[::]:22, 0.0.0.0:22", "", ""}, {"0.0.0.0:22, [::]:22", "", ""}, {"127.0.0.1:22, [::]:22", "", ""},
+		{"0.0.0.0:22, 192.0.2.5:22", "192.0.2.5:22", "0.0.0.0:22"}, {"192.0.2.5:22, 0.0.0.0:22", "", ""},
+		{"0.0.0.0:22, 127.0.0.2:22", "127.0.0.2:22", "0.0.0.0:22"},
+		{"0.0.0.0:22, 127.0.0.1:22", "", ""}, {"127.0.0.1:22, 0.0.0.0:22", "", ""}, {"127.0.0.1:22, 127.0.0.1:22", "", ""},
+		{"127.0.0.1:22, 192.0.2.5:22", "", ""}, {"0.0.0.0:22, 192.0.2.5:22, 0.0.0.0:22", "", ""},
+		{"0.0.0.0:22, [::ffff:127.0.0.1]:22", "", ""},
+		// What the error says to do.
+		{"127.0.0.1:22, 0.0.0.0:22, 192.0.2.5:22", "", ""}, {"127.0.0.1:22, 192.0.2.5:22, 0.0.0.0:22 rdomain eth0", "", ""},
+		// Only port 22 counts.
+		{"0.0.0.0:22, 0.0.0.0:2222, 192.0.2.5:2222", "", ""}, {"0.0.0.0:22, 0.0.0.0:2222, 192.0.2.5:22, 192.0.2.5:2222", "192.0.2.5:22", "0.0.0.0:22"},
+		// One with rdomain is bound before those without that sshd -T prints after it.
+		{"127.0.0.1:22 rdomain eth0, 127.0.0.1:22", "127.0.0.1:22 rdomain eth0", "127.0.0.1:22"}, {"127.0.0.1:22, 127.0.0.1:22 rdomain eth0", "", ""},
+		{"0.0.0.0:22 rdomain eth0, 192.0.2.5:22, 127.0.0.1:22", "0.0.0.0:22 rdomain eth0", "127.0.0.1:22"},
+		// sshd may get either of these two, and then not the one without.
+		{"0.0.0.0:22 rdomain eth0, 192.0.2.5:22 rdomain eth0, 127.0.0.1:22", "0.0.0.0:22 rdomain eth0", "127.0.0.1:22"},
+		{"192.0.2.5:22 rdomain eth0, 0.0.0.0:22", "192.0.2.5:22 rdomain eth0", "0.0.0.0:22"}, {"192.0.2.5:22 rdomain eth0, 127.0.0.1:22", "", ""},
+		{"0.0.0.0:22, 192.0.2.5:22, 0.0.0.0:22 rdomain eth0", "192.0.2.5:22", "0.0.0.0:22"},
+		{"[::]:22 rdomain eth0, 0.0.0.0:22", "", ""}, {"0.0.0.0:2222 rdomain eth0, 0.0.0.0:22", "", ""},
+		{"127.0.0.1:22 rdomain, 127.0.0.1:22", "127.0.0.1:22 rdomain", "127.0.0.1:22"},
+	} {
+		want := ""
+		if tc.first != "" {
+			want = "sshd's settings have it listen on " + tc.at + ", and it may open " + tc.first + " first and then not get " + tc.lost + comesInOn
+		}
+		got := ""
+		if err := gatewayUnheard(strings.ReplaceAll(tc.at, ", ", addrSep)); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%s: %q, not %q", tc.at, got, want)
+		}
+	}
+}
+
 // TestPlanListens: sshd isn't told to read addresses without the one that the
 // gateway comes in on, unless systemd holds its socket.
 func TestPlanListens(t *testing.T) {
@@ -701,9 +750,13 @@ func TestPlanListens(t *testing.T) {
 		". Until this is fixed the gateway may not get in. Fix it on the host, through the gateway while that works. " +
 		"With direct_allowed in its profile the agent has sshd read its settings as they are, if sshd can: that may open passwords, and lets in only whom they allow. " +
 		"If the agent can't reload sshd safely, do that by hand after the switch"
+	const unsure = "the agent can't tell whether the gateway can log in"
 	says := func(at string) (what, why string) {
+		if why := bindsOther[at]; why != "" {
+			return unsure, why
+		}
 		if strings.Contains(at, "rdomain") {
-			return "the agent can't tell whether the gateway can log in", "sshd's settings have it listen on " + at + mayLeaveOut
+			return unsure, "sshd's settings have it listen on " + at + mayLeaveOut
 		}
 		return "the gateway can't log in", "sshd's settings have it listen on " + at + leavesOut
 	}
@@ -720,7 +773,10 @@ func TestPlanListens(t *testing.T) {
 		// sshd checks 15 bytes of the name and prints all of it.
 		{[]string{"127.0.0.1:22 rdomain br-0123456789ab, 127.0.0.1:22"}, true},
 		{[]string{"192.0.2.5:22", "0.0.0.0:22 rdomain vrf1"}, true},
-		{[]string{"127.0.0.1:22 rdomain vrf1", "127.0.0.1:22"}, false}, {[]string{"0.0.0.0:22", "127.0.0.1:22 rdomain vrf1"}, false},
+		{[]string{"0.0.0.0:22", "127.0.0.1:22 rdomain vrf1"}, false},
+		// sshd binds the last one without rdomain first, and one with it in the order they are in.
+		{[]string{"0.0.0.0:22", "192.0.2.5:22"}, true}, {[]string{"127.0.0.1:22 rdomain vrf1", "127.0.0.1:22"}, true},
+		{[]string{"192.0.2.5:22", "0.0.0.0:22"}, false},
 		{[]string{"127.0.0.1:22"}, false}, {[]string{"0.0.0.0:22"}, false}, {[]string{"192.0.2.5:22", "[::1]:22", "127.0.0.1:22"}, false},
 	} {
 		lines := "ListenAddress " + strings.Join(tc.at, "\nListenAddress ") + "\n"
@@ -763,14 +819,50 @@ func TestPlanListens(t *testing.T) {
 		}
 	}
 	// A host whose sshd has read it already stays closed.
-	e = closed(t)
-	e.listening()
-	e.top(vrf)
-	e.byHand()
-	toldNow(t, e.s)
-	what, why := says("127.0.0.1:22 rdomain vrf1")
-	if n := e.plan(); n != 0 || e.told() != (told{force: what + ": " + why, only: true, closed: true}) || !e.has(ownLine) {
-		t.Errorf("read already: %d reloads, %+v", n, e.told())
+	for _, at := range []string{"127.0.0.1:22 rdomain vrf1", "0.0.0.0:22, 192.0.2.5:22"} {
+		e = closed(t)
+		e.listening()
+		e.top("ListenAddress " + strings.ReplaceAll(at, ", ", "\nListenAddress ") + "\n")
+		e.byHand()
+		toldNow(t, e.s)
+		what, why := says(at)
+		if n := e.plan(); n != 0 || e.told() != (told{force: what + ": " + why, only: true, closed: true}) || !e.has(ownLine) {
+			t.Errorf("%s, read already: %d reloads, %+v", at, n, e.told())
+		}
+	}
+	// Nor does an unfinished closing have sshd read it, but once it has, the
+	// host is opened, and so it is when an opening is taken back, although
+	// the gateway gets in. TestFirstLook and TestFinishOpening have the ones
+	// where it doesn't.
+	const both = "0.0.0.0:22, 192.0.2.5:22"
+	for _, tc := range []struct {
+		way  string
+		read bool
+		n    int
+		left string
+		says [2]told
+	}{
+		{wayClosing, false, 0, wayClosing, [2]told{{force: unsure + once + bindsOther[both] + whatToDo, closed: true}, {force: unsure + once + bindsOther[both] + whatToDo, closed: true}}},
+		{wayClosing, true, 1, "", [2]told{{force: unsure + ": " + bindsOther[both]}, {force: bindsOther[both]}}},
+		{wayOpening, false, 1, "", [2]told{{}, {force: bindsOther[both]}}},
+		{wayOpening, true, 1, "", [2]told{{}, {force: bindsOther[both]}}},
+	} {
+		e := closed(t)
+		e.listening()
+		e.top("ListenAddress " + strings.ReplaceAll(both, ", ", "\nListenAddress ") + "\n")
+		if tc.read {
+			e.byHand()
+			toldNow(t, e.s)
+		}
+		if err := e.s.setWay(tc.way); err != nil {
+			t.Fatal(err)
+		}
+		for i, n := range []int{tc.n, 0} {
+			got := e.plan()
+			if got != n || e.told() != tc.says[i] || e.s.way() != tc.left || e.has(ownLine) != tc.says[i].closed {
+				t.Errorf("%s, read %v, plan %d: %d reloads, way %q, lines %v, %+v", tc.way, tc.read, i+1, got, e.s.way(), e.has(ownLine), e.told())
+			}
+		}
 	}
 	e = closed(t)
 	e.listening()
@@ -786,8 +878,8 @@ func TestPlanListens(t *testing.T) {
 	o.listening()
 	o.p.Enforcement = planDirect
 	o.plan()
-	for _, at := range []string{"192.0.2.5:22", "127.0.0.1:22 rdomain vrf1"} {
-		line := "ListenAddress " + at + "\n"
+	for _, at := range []string{"192.0.2.5:22", "127.0.0.1:22 rdomain vrf1", "0.0.0.0:22, 192.0.2.5:22"} {
+		line := "ListenAddress " + strings.ReplaceAll(at, ", ", "\nListenAddress ") + "\n"
 		o.top(line)
 		o.note()
 		if o.p.Enforcement = planDirect; o.plan() != 1 || o.told() != (told{}) {

@@ -6,7 +6,7 @@
 
 ## What was done
 
-An address counts only without an `rdomain` after it, and one without beside it is enough. The error says that the agent can't tell whether the gateway reaches such an address. PRD §7.35.4 says so, and also that an unfinished closing opens the host when the agent recognizes that sshd has read settings that fail the check. Opening and deregistering a host are never held up by it.
+An address counts only without an `rdomain` after it, and one without beside it was enough. Since #471 the order counts too: one with `rdomain` that comes first and overlaps it is refused. The error says that the agent can't tell whether the gateway reaches such an address. PRD §7.35.4 says so, and also that an unfinished closing opens the host when the agent recognizes that sshd has read settings that fail the check. Opening and deregistering a host are never held up by it.
 
 `rdomain` also takes a device that isn't a VRF. With `rdomain lo` the gateway does get in, and the agent refuses it all the same. A closed host stays closed then, with the error. In two states the agent now opens a host with only such an address, where it kept it closed before:
 
