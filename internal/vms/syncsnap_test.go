@@ -549,6 +549,9 @@ func TestSyncSnapshotFailures(t *testing.T) {
 		return 0
 	}
 	j := e.pending(vms.KindSnapshotCreate)[0]
+	if j.MaxAttempts != 0 {
+		t.Errorf("the queue gives up after %d attempts", j.MaxAttempts)
+	}
 	if err := e.run(j); err == nil || !strings.Contains(err.Error(), "replaced the home") {
 		t.Errorf("first attempt = %v", err)
 	}

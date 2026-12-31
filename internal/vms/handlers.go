@@ -113,11 +113,20 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 	}
 }
 
+// errNoProvider is what a noProvider is: the provider to call isn't there,
+// so nothing was asked of it.
+var errNoProvider = errors.New("vms: the provider doesn't exist")
+
+type noProvider string
+
+func (e noProvider) Error() string        { return string(e) }
+func (e noProvider) Is(target error) bool { return target == errNoProvider }
+
 // providerName is the name the server's provider is called by.
 func (s *Service) providerName(ctx context.Context, v VM) (string, error) {
 	in, err := s.provs.Get(ctx, v.ProviderID)
 	if err != nil {
-		return "", jobs.Safe(fmt.Errorf("the server's provider %s doesn't exist", v.ProviderID))
+		return "", jobs.Safe(noProvider("the server's provider " + v.ProviderID + " doesn't exist"))
 	}
 	return in.Name, nil
 }
@@ -144,7 +153,8 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	}
 	if errors.Is(err, providers.ErrDegraded) {
 		// The provider degraded while the job ran: it waits from here.
-		return providers.Response{}, jobs.Hold(name)
+		// Nothing was asked of it, which the error says too (unmarkCreate).
+		return providers.Response{}, fmt.Errorf("%w: %w", jobs.Hold(name), err)
 	}
 	if errors.Is(err, providers.ErrUnsupported) && (req.Mode == providers.ModeModes || strings.HasPrefix(string(req.Mode), "volume-")) {
 		// A provider without a volume mode, or without modes, is no
@@ -207,14 +217,14 @@ func lastAttempt(ctx context.Context, job jobs.Job, err error) bool {
 	return jobs.IsPermanent(err) || (job.MaxAttempts > 0 && job.Attempts >= job.MaxAttempts)
 }
 
-// restoreAttempts is how many attempts a restore makes before it gives
-// up. Restores retry forever in the queue, so one the queue would fail
-// without running its handler (its worker stopped on its last attempt)
-// runs again and ends itself; the handler counts its own attempts.
+// restoreAttempts is how many attempts a restore, or a snapshot, makes
+// before it gives up. They retry forever in the queue, so one the queue
+// would fail without running its handler (its worker stopped on its last
+// attempt) runs again and ends itself; the handler counts its own attempts.
 const restoreAttempts = 3
 
-// restoreGiveUp is lastAttempt for a restore job: true once err is
-// permanent or the job has made restoreAttempts attempts.
+// restoreGiveUp is lastAttempt for a restore's or a snapshot's job: true
+// once err is permanent or the job has made restoreAttempts attempts.
 func restoreGiveUp(ctx context.Context, job jobs.Job, err error) bool {
 	if ctx.Err() != nil && !jobs.IsTimeout(context.Cause(ctx)) {
 		return false

@@ -588,17 +588,13 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			req.Mode, req.SnapshotID = providers.ModeVolumeFromSnapshot, snap.ProviderSnapshotID
 		}
 		// From here the provider may make it even if its answer is lost.
-		first, err := s.markCreateCalled(ctx, vol.ID)
+		first, err := s.markCreateCalled(ctx, "volumes", vol.ID)
 		if err != nil {
 			return false, err
 		}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
-		if first && definite(err) {
-			// The provider answered that it made nothing.
-			if _, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`,
-				vol.ID); err != nil {
-				return false, err
-			}
+		if _, uerr := s.unmarkCreate(ctx, "volumes", vol.ID, first, err); uerr != nil {
+			return false, uerr
 		}
 		if req.Mode == providers.ModeVolumeFromSnapshot && errors.Is(err, providers.ErrUnsupported) {
 			return false, jobs.Permanent(jobs.Safe(errors.New("the provider can't make a volume from a snapshot")))
@@ -623,10 +619,10 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 	return true, nil
 }
 
-// markCreateCalled records that volume-create is called for the volume,
-// reporting whether this is the first call.
-func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error) {
-	res, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
+// markCreateCalled records that the provider is asked to make the row of
+// table, volumes or snapshots, reporting whether this is the first call.
+func (s *Service) markCreateCalled(ctx context.Context, table, id string) (bool, error) {
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE `+table+` SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
 		s.clock.Now().UTC(), id)
 	if err != nil {
 		return false, err
@@ -635,13 +631,42 @@ func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error)
 	return n == 1, nil
 }
 
+// unmarkCreate forgets markCreateCalled's mark when that call, the first
+// one, failed with err and made nothing: the provider said so, or it
+// wasn't asked. An earlier call's mark stays. It reports whether the mark
+// stays: the provider may have made the volume or snapshot.
+func (s *Service) unmarkCreate(ctx context.Context, table, id string, first bool, err error) (bool, error) {
+	if !first || !definite(err) && !errors.Is(err, providers.ErrDegraded) && !errors.Is(err, errNoProvider) {
+		return true, nil
+	}
+	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE `+table+` SET create_called_at = NULL WHERE id = ?`, id)
+	return false, err
+}
+
+// createCalled reports whether the row of table has markCreateCalled's
+// mark, so that the provider may have made it.
+func (s *Service) createCalled(ctx context.Context, table, id string) (bool, error) {
+	var called bool
+	err := s.st.DB().QueryRowContext(ctx, `SELECT create_called_at IS NOT NULL FROM `+table+` WHERE id = ?`, id).Scan(&called)
+	return called, err
+}
+
 // definite reports whether a provider call failed with an answer that
 // it did nothing: an error from the provider that isn't a timeout, a
 // cancellation or a response that couldn't be read, any of which may
-// follow a change the provider made.
+// follow a change the provider made, or any from before the provider
+// could begin (supportUnknown).
 func definite(err error) bool {
 	perr, ok := errors.AsType[*providers.Error](err)
-	return ok && perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse
+	return ok && (perr.SupportUnknown ||
+		perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse)
+}
+
+// supportUnknown reports whether a provider call failed before it was
+// known whether the provider supports the mode.
+func supportUnknown(err error) bool {
+	perr, ok := errors.AsType[*providers.Error](err)
+	return ok && perr.SupportUnknown
 }
 
 // volumeResource is a volume's provider resource (§7.3.2).
@@ -674,16 +699,30 @@ func (s *Service) volumeMade(ctx context.Context, v VM, vol Volume, providerID s
 }
 
 // noVolumes releases a server's volumes when its provider has none: the
-// ones never made are deleted, and the server gets no home or data
-// volume.
+// ones never made are deleted, one an earlier attempt may have made is
+// kept as lost, a snapshot_copy home, the server's own, is deleted, made
+// or not, and the server gets no home or data volume.
 func (s *Service) noVolumes(ctx context.Context, v VM) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE attached_vm_id = ? AND provider_volume_id IS NULL`, v.ID); err != nil {
+		vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ? AND (o.scratch = 1 OR o.provider_volume_id IS NULL)`, v.ID)
+		if err != nil {
 			return err
 		}
+		now := s.clock.Now().UTC()
+		expires := now.Add(s.dataExpiry(ctx, v))
+		for _, vol := range vols {
+			if vol.Scratch {
+				err = s.dropCopyTx(ctx, tx, v, vol)
+			} else {
+				err = s.dropUnmadeTx(ctx, tx, v, vol, now, expires)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = 'available', updated_at = ?
-			WHERE attached_vm_id = ?`, s.clock.Now().UTC(), v.ID); err != nil {
+			WHERE attached_vm_id = ?`, now, v.ID); err != nil {
 			return err
 		}
 		// A network home isn't a volume, and stays (§7.9.6).
@@ -846,8 +885,9 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 		}
 		unsupported := errors.Is(err, providers.ErrUnsupported)
 		// One that failed may have the mode, whatever it lists: the next
-		// attempt stops first. One cut short with the job says nothing.
-		if err == nil || unsupported || ctx.Err() == nil {
+		// attempt stops first. One cut short with the job, or from before
+		// the mode's support was known, says nothing.
+		if err == nil || unsupported || ctx.Err() == nil && !supportUnknown(err) {
 			s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
 		}
 		switch {

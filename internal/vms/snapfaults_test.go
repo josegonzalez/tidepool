@@ -224,7 +224,7 @@ func TestSnapshotJobFaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		j := e.pending(vms.KindSnapshotCreate)[0]
-		j.Attempts = j.MaxAttempts
+		j.Attempts = 3
 		e.fake.FailNext(providers.ModeSnapshotCreate, c.err)
 		when := ""
 		if c.event == "UPDATE ON snapshots" {

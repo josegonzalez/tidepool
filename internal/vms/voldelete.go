@@ -125,8 +125,9 @@ func (s *Service) markDeletingTx(ctx context.Context, tx *sql.Tx, vol Volume, re
 	return err
 }
 
-// dropCopyTx deletes a terminated server's snapshot_copy home: one never
-// asked for is dropped, and any other deleted at the provider.
+// dropCopyTx deletes the snapshot_copy home of a server that is terminated
+// or goes on without volumes: one never asked for is dropped, and any
+// other deleted at the provider.
 func (s *Service) dropCopyTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume) error {
 	var called sql.NullTime
 	if err := tx.QueryRowContext(ctx, `SELECT create_called_at FROM volumes WHERE id = ?`, vol.ID).Scan(&called); err != nil {

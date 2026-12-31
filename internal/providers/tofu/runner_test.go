@@ -248,7 +248,7 @@ func TestFakeFailures(t *testing.T) {
 	}{
 		{"fail", "", providers.KindExit, "boom"},
 		{"fail-init", "", providers.KindExit, "init failed"},
-		{"fail-output", "", providers.KindExit, "$ tofu output"},
+		{"fail-output", "", providers.KindResponse, "$ tofu output"},
 		{"big-output", "", providers.KindResponse, ""},
 		{"ok", "nope", providers.KindResponse, ""},
 		{"ok", `{"instance_id":{"value":1}}`, providers.KindResponse, ""},

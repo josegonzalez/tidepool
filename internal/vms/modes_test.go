@@ -224,6 +224,16 @@ func TestFailedDetachTeaches(t *testing.T) {
 				e.t.Fatal("the terminate finished")
 			}
 		}, stops: true},
+		// As when a module couldn't be fetched: a provider that can't stop
+		// either would hold every later attempt up.
+		"support unknown": {fails: func(e *env, job jobs.Job) {
+			e.fake.FailNext(providers.ModeVolumeDetach, &providers.Error{Provider: "fake", Mode: providers.ModeVolumeDetach,
+				Kind: providers.KindExit, SupportUnknown: true, Err: errors.New("no route to host")})
+			if err := e.run(job); err == nil {
+				e.t.Fatal("the terminate finished")
+			}
+			e.fake.FailNext(providers.ModeStop, errors.New("no power"))
+		}},
 		"cut short":              {fails: func(e *env, job jobs.Job) { e.cutShort(job, providers.ModeVolumeDetach) }},
 		"cut short in the modes": {fails: func(e *env, job jobs.Job) { e.cutShort(job, providers.ModeModes) }},
 	} {
