@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // link is a labelled URL in the top bar, the slide-in menu or the account
@@ -107,9 +109,11 @@ type pages struct {
 
 // loadPages parses the layout and every page, and renders each page once
 // so a template that links a static file that doesn't exist fails at
-// startup.
+// startup. Templates show what others wrote with {{shown .Field}}, which
+// escapes what can't be seen in it (internal/visible); fields that send it
+// back, such as a hidden input's value, take it as it is.
 func loadPages(fsys fs.FS, asset func(string) (string, error)) (*pages, error) {
-	base, err := template.New("").Funcs(template.FuncMap{"asset": asset}).ParseFS(fsys, "layout.html")
+	base, err := template.New("").Funcs(template.FuncMap{"asset": asset, "shown": visible.Text}).ParseFS(fsys, "layout.html")
 	if err != nil {
 		return nil, err
 	}

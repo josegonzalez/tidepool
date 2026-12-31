@@ -201,7 +201,7 @@ func TestHostPage(t *testing.T) {
 
 	// Unreachable: the reason is the admins', on one line and quoted.
 	s.exec(`UPDATE hosts SET health = 'unreachable', health_error = 'dial' || char(10) || ' tcp:' || char(8238) || ' <b>refused', health_changed_at = ?`, s.Clock.Now().Add(-time.Hour))
-	has(t, s.asAda(page), "hasn&#39;t been able to reach this host for 1h", "You can still try to connect.", "<q>dial tcp: &lt;b&gt;refused</q>")
+	has(t, s.asAda(page), "hasn&#39;t been able to reach this host for 1h", "You can still try to connect.", `<q class="as-sent">dial`+"\n"+` tcp:\u202e &lt;b&gt;refused</q>`)
 	s.setPerms(onProd("deploy"), nil)
 	w = s.send(http.MethodGet, page, nil)
 	expectPage(t, w, http.StatusOK, "You can still try to connect.")
@@ -298,7 +298,7 @@ func TestHostPageAgent(t *testing.T) {
 	// What the agent reported is wrong is shown to admins alone.
 	s.exec(`UPDATE hosts SET trust_error = 'no <b>line', trust_match_ca = '/etc/ca', sshd_warning = 'two sshds', names_error = 'old sshd', agent_last_seen_at = ?`, s.Clock.Now())
 	body := s.asAda(page)
-	has(t, body, "<q>no &lt;b&gt;line</q>", "<q>/etc/ca</q>", "<q>two sshds</q>", "<q>old sshd</q>", "Agent seen", "Other ways in are still open",
+	has(t, body, ">no &lt;b&gt;line</q>", ">/etc/ca</q>", ">two sshds</q>", ">old sshd</q>", "Agent seen", "Other ways in are still open",
 		"backups, deploys, Ansible and git over SSH", "still open; ", `name="fingerprint"`)
 	hasNot(t, body, "Its sshd</h2>", "data-host-key=")
 	s.setPerms(onProd("deploy"), nil)
@@ -616,7 +616,7 @@ func TestWaysIn(t *testing.T) {
 			t.Errorf("waysIn(%+v) = %q, want %q", tc.e, got, tc.want)
 		}
 	}
-	if ws := hostWarnings(agent, hosts.Enforcement{Problem: hosts.ProblemFailed, Error: "x\ny"}, hostView{}, true); len(ws) != 1 || ws[0].Said != "x y" {
+	if ws := hostWarnings(agent, hosts.Enforcement{Problem: hosts.ProblemFailed, Error: "x\ny"}, hostView{}, true); len(ws) != 1 || ws[0].Said != "x\ny" {
 		t.Errorf("warnings = %+v", ws)
 	}
 	beside := hosts.Enforcement{Problem: hosts.ProblemUnconfirmed, Closed: true, Error: "wasn't reloaded"}
@@ -685,7 +685,7 @@ func TestHostDirect(t *testing.T) {
 	expectRedirect(t, s.send(http.MethodPost, page+"/settings", f, asAdmin...), page+"?done=settings")
 
 	failed := hosts.Enforcement{Direct: hosts.Direct{Reason: hosts.DirectFailed, Error: "old\nsshd"}}
-	if ws := hostWarnings(h, failed, hostView{}, true); len(ws) != 1 || ws[0].Said != "old sshd" {
+	if ws := hostWarnings(h, failed, hostView{}, true); len(ws) != 1 || ws[0].Said != "old\nsshd" {
 		t.Errorf("warnings = %+v", ws)
 	}
 }

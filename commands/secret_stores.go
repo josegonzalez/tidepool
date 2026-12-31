@@ -121,7 +121,7 @@ func (c *SecretStoresListCommand) Run(args []string) int {
 			if s.CredentialSet {
 				login = "stored credential"
 			}
-			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, login, printable(s.Audience)})
+			rows = append(rows, []string{s.Id, s.Name, string(s.Type), storeSource(s), users, login, s.Audience})
 		}
 		return c.OutputTable([]string{"ID", "Name", "Type", "Source", "User refs", "Login", "Audience"}, rows)
 	})
@@ -467,7 +467,7 @@ func (c *SecretsListCommand) Run(args []string) int {
 			case r.File != "":
 				target = "~/" + r.File
 			}
-			rows = append(rows, []string{r.Name, r.Store, printable(r.Path), printable(r.Key), printable(target)})
+			rows = append(rows, []string{r.Name, r.Store, r.Path, r.Key, target})
 		}
 		return c.OutputTable([]string{"Name", "Store", "Path", "Key", "Given as"}, rows)
 	})

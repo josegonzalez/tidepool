@@ -10,7 +10,7 @@
 .job-state-canceled { color: var(--text-muted); }
 .job-state-canceled::before { background: var(--state-stopped); }
 
-.job-command code { display: inline-block; max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.job-command code { display: inline-block; max-width: 28rem; }
 .job-output {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -29,6 +29,6 @@
 p.rows-more { margin: 0; padding: var(--space-3); text-align: center; }
 
 @media (max-width: 640px) {
-  .job-command code { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .job-command code { max-width: 100%; }
   .job-output { padding: 10px 14px; max-height: 24rem; }
 }

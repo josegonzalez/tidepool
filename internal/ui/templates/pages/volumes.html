@@ -37,7 +37,7 @@
           <td role="cell" data-label="Provider">{{.Provider}}</td>
           <td role="cell" data-label="Region">{{.Region}}</td>
           <td role="cell" data-label="Size">{{.Size}}</td>
-          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}{{if .Expires}}<br><span class="muted small" data-expires>deleted after <time datetime="{{.ExpiresISO}}">{{.Expires}}</time> unless attached</span>{{end}}</td>
+          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{shown .}})</span>{{end}}{{if .Expires}}<br><span class="muted small" data-expires>deleted after <time datetime="{{.ExpiresISO}}">{{.Expires}}</time> unless attached</span>{{end}}</td>
           <td role="cell" data-label="Attached to">{{if .ServerHref}}<a href="{{.ServerHref}}">{{.Server}}</a>{{else}}-{{end}}</td>
           <td role="cell" data-label="Cost">{{or .Cost "-"}}</td>
           <td role="cell" class="row-actions"><div class="volume-actions">
@@ -83,8 +83,8 @@
           <td role="cell" data-label="Server name">{{or .Name "-"}}</td>
           <td role="cell" data-label="Region">{{or .Region "-"}}</td>
           <td role="cell" data-label="Size">{{.Size}}</td>
-          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{.}})</span>{{end}}</td>
-          <td role="cell" data-label="Taken by">{{or .By "-"}}{{with .Note}} <span class="muted" data-snapshot-note>({{.}})</span>{{end}}</td>
+          <td role="cell" data-label="State">{{.State}}{{with .Error}} <span class="muted">({{shown .}})</span>{{end}}</td>
+          <td role="cell" data-label="Taken by">{{or .By "-"}}{{with .Note}} <span class="muted" data-snapshot-note>({{shown .}})</span>{{end}}</td>
           <td role="cell" data-label="Taken"><time datetime="{{.TakenISO}}">{{.Taken}}</time></td>
           <td role="cell" class="row-actions"><div class="volume-actions">
             {{- if and .CanRestore .Sync}}

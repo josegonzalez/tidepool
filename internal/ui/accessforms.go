@@ -393,6 +393,6 @@ func (u *UI) cover(r *http.Request, c hosts.Caller, d *askView, n hosts.NewReque
 		}
 	}
 	d.Duration = config.FormatDuration(n.Duration.Truncate(time.Second))
-	d.Reason = plainLine(n.Reason)
+	d.Reason = n.Reason
 	return nil
 }

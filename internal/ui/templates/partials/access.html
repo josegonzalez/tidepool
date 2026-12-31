@@ -11,7 +11,7 @@
   {{- with .Labels}}
   <div><dt>Hosts matching</dt><dd><code>{{.}}</code></dd></div>
   {{- end}}
-  <div><dt>{{if .Own}}Your{{else}}{{.User}}'s{{end}} reason</dt><dd><blockquote class="access-quote" data-reason>{{.Reason}}</blockquote></dd></div>
+  <div><dt>{{if .Own}}Your{{else}}{{.User}}'s{{end}} reason</dt><dd><blockquote class="access-quote" data-reason>{{shown .Reason}}</blockquote></dd></div>
 </dl>
 <ul class="access-hosts" aria-label="Hosts">
   {{- range .Hosts}}
@@ -24,7 +24,7 @@
   {{- end}}
 </ul>
 {{- range .Decisions}}
-<div class="small" data-decision><span class="muted">{{.User}} {{.Did}}, {{.Ago}}.</span>{{with .Reason}} <blockquote class="access-quote">{{.}}</blockquote>{{end}}</div>
+<div class="small" data-decision><span class="muted">{{.User}} {{.Did}}, {{.Ago}}.</span>{{with .Reason}} <blockquote class="access-quote">{{shown .}}</blockquote>{{end}}</div>
 {{- end}}
 {{- end}}
 
@@ -55,7 +55,7 @@
 {{define "review-row" -}}
 <tr role="row" data-review>
   <td role="cell" data-label="Who"><strong>{{.User}}</strong></td>
-  <td role="cell" data-label="Access"><span>{{.What}}<blockquote class="access-quote">{{.Reason}}</blockquote></span></td>
+  <td role="cell" data-label="Access"><span>{{.What}}<blockquote class="access-quote">{{shown .Reason}}</blockquote></span></td>
   <td role="cell" data-label="From"><time datetime="{{.From.ISO}}" data-local>{{.From.Text}}</time></td>
   <td role="cell" data-label="State"><span class="state state-{{.Dot}}">{{.State}}</span></td>
   <td role="cell" class="row-actions"><a class="btn btn-small" href="{{.Href}}">Open<span class="visually-hidden"> the review of {{.User}}, {{.What}}</span></a></td>

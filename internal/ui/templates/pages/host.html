@@ -51,7 +51,7 @@
   <p class="notice notice-warn">This host was deregistered on {{.}}. Nobody connects to it through Tidepool any more.</p>
   {{- end}}
   {{- range .Warnings}}
-  <div class="notice notice-warn" data-host-warning>{{.Text}}{{with .Said}} Reported: <q>{{.}}</q>{{end}}</div>
+  <div class="notice notice-warn" data-host-warning>{{.Text}}{{with .Said}} Reported: <q class="as-sent">{{shown .}}</q>{{end}}</div>
   {{- end}}
   {{- with .Key}}
   <section class="card card-danger" aria-labelledby="host-key-heading" data-host-key="{{.MachineID}}">
@@ -141,11 +141,11 @@
           {{- else}}
           <p>{{if .Removed}}Its agent reported {{.At}} that it removed:{{else}}Its agent reported {{.At}} that it {{if .Left}}removed nothing{{else}}found nothing to remove{{end}}.{{end}}</p>
           {{- with .Removed}}
-          <ul class="host-cleanup">{{range .}}<li><q>{{.}}</q></li>{{end}}</ul>
+          <ul class="host-cleanup">{{range .}}<li><q class="as-sent">{{shown .}}</q></li>{{end}}</ul>
           {{- end}}
           {{- with .Left}}
           <p>It left, for you to look at:</p>
-          <ul class="host-cleanup" data-host-left>{{range .}}<li><q>{{.}}</q></li>{{end}}</ul>
+          <ul class="host-cleanup" data-host-left>{{range .}}<li><q class="as-sent">{{shown .}}</q></li>{{end}}</ul>
           {{- end}}
           {{- end}}
         </div>

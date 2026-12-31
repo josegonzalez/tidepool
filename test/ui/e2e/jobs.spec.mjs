@@ -7,6 +7,13 @@ import { test } from "../join.mjs";
 import { expect } from "../fixtures.mjs";
 import { serverMember } from "../servers.mjs";
 
+// copied is the text that selecting el gives to a copy.
+const copied = (el) =>
+  el.evaluate((e) => {
+    getSelection().selectAllChildren(e);
+    return getSelection().toString();
+  });
+
 test("running a job from the form and canceling it", async ({ join, request }) => {
   const { member, template } = await serverMember(join, request);
   const { page } = member;
@@ -22,7 +29,7 @@ test("running a job from the form and canceling it", async ({ join, request }) =
   await expect(page.getByLabel("Template", { exact: true }).locator("option:checked")).toHaveText(template);
   await expect(page.getByLabel("Region", { exact: true })).toHaveValue("nyc3");
   await page.getByLabel("Region", { exact: true }).selectOption("sfo3");
-  await page.getByLabel("Command", { exact: true }).fill("make test");
+  await page.getByLabel("Command", { exact: true }).fill("make  test\u202e -k\\u202e" + " x".repeat(120) + "\u200bend");
   await page.getByLabel("Artifacts", { exact: true }).fill("dist");
   await page.screenshot({ path: "test-results/screenshots/job-new.png", fullPage: true });
   await page.getByRole("button", { name: "Run job" }).click();
@@ -30,7 +37,12 @@ test("running a job from the form and canceling it", async ({ join, request }) =
   await expect(page).toHaveURL(/\/jobs\/[a-z2-7]{26}$/);
   const state = page.locator(".server-title [data-job-state]");
   await expect(state).toHaveText("starting");
-  await expect(page.locator(".details")).toContainText("make test");
+  // What can't be seen in the command is shown, all of it is there with its
+  // spaces, and copying gives what the page shows.
+  const shown = "make  test\\u202e -k\\u005cu202e" + " x".repeat(120) + "\\u200bend";
+  const command = page.locator(".details code").first();
+  expect(await command.innerText()).toBe(shown);
+  expect(await copied(command)).toBe(shown);
   await expect(page.locator("[data-artifacts]")).toContainText("Not collected yet");
   await page.screenshot({ path: "test-results/screenshots/job.png", fullPage: true });
 
@@ -43,6 +55,10 @@ test("running a job from the form and canceling it", async ({ join, request }) =
 
   await page.goto("/jobs");
   const row = page.getByRole("row").filter({ hasText: "make test" });
+  // The list cuts a long command, says so, and hides nothing of the rest.
+  const brief = row.locator(".job-command code");
+  expect(await brief.innerText()).toMatch(/^make  test\\u202e -k\\u005cu202e( x)+ ?\.\.\.$/);
+  expect(await brief.evaluate((e) => getComputedStyle(e).textOverflow)).toBe("clip");
   await expect(row).toContainText("canceled");
   await expect(row).toContainText(template);
   await page.screenshot({ path: "test-results/screenshots/jobs.png", fullPage: true });

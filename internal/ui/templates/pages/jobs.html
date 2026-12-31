@@ -38,7 +38,7 @@
         {{- range .Jobs}}
         <tr role="row" data-job="{{.ID}}">
           <td role="cell" data-label="Job"><a href="{{.Href}}"><code>{{.Short}}</code></a></td>
-          <td role="cell" data-label="Command" class="job-command"><code>{{.Command}}</code></td>
+          <td role="cell" data-label="Command" class="job-command"><code class="as-sent">{{shown .Brief}}</code></td>
           {{- if $all}}
           <td role="cell" data-label="Owner">{{.Owner}}</td>
           {{- end}}

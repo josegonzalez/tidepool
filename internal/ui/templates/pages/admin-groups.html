@@ -21,8 +21,8 @@
           {{- range .Groups}}
           <tr role="row">
             <td role="cell" data-label="Name"><a href="/admin/groups/{{.ID}}">{{.Name}}</a></td>
-            <td role="cell" data-label="Description">{{if .Description}}{{.Description}}{{else}}<span class="muted">-</span>{{end}}</td>
-            <td role="cell" data-label="Proxy group">{{if .ProxyGroup}}<span class="mono">{{.ProxyGroup}}</span>{{else}}<span class="muted">not linked</span>{{end}}</td>
+            <td role="cell" data-label="Description">{{if .Description}}{{shown .Description}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Proxy group">{{if .ProxyGroup}}<span class="mono">{{shown .ProxyGroup}}</span>{{else}}<span class="muted">not linked</span>{{end}}</td>
             <td role="cell" data-label="Members">{{.MemberCount}}</td>
           </tr>
           {{- end}}

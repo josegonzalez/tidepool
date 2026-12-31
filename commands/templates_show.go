@@ -9,12 +9,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // TemplatesShowCommand shows a template and the settings in effect.
@@ -96,17 +96,11 @@ func (c *TemplatesShowCommand) Run(args []string) int {
 	})
 }
 
-// printable drops the control characters other than newline and tab
-// from text about to be printed, so a template's values can't move the
-// cursor, clear the screen or rewrite what the terminal shows.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, s)
-}
+// printable is text about to be printed, put together from Tidepool's words
+// and pieces that went through visible.Line or its like, with whatever is
+// still hidden in it escaped, so nothing in it can move the cursor, clear the
+// screen or rewrite what the terminal shows.
+func printable(s string) string { return visible.Rest(s) }
 
 // templateArgument is a template named by its name or id.
 var templateArgument = command.Argument{Name: "template", Description: "the template's name or id", Type: command.ArgumentString}
@@ -162,7 +156,16 @@ func listOrNone(items []string) string {
 	if len(items) == 0 {
 		return "none"
 	}
-	return "\n  " + strings.Join(items, "\n  ")
+	return "\n  " + strings.Join(shownLines(items), "\n  ")
+}
+
+// shownLines shows each of items on a line of its own.
+func shownLines(items []string) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = visible.Line(it)
+	}
+	return out
 }
 
 // specKeys is the dotted keys a spec sets.
@@ -211,7 +214,7 @@ func valuesText(v any, skip, set []string) string {
 		if slices.Contains(set, k) {
 			mark = "*"
 		}
-		fmt.Fprintf(&b, " %s %s: %s\n", mark, k, flat[k])
+		fmt.Fprintf(&b, " %s %s: %s\n", mark, k, visible.Text(flat[k]))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

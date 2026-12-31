@@ -11,6 +11,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // HostsShowCommand shows a registered host.
@@ -56,7 +57,7 @@ func hostText(h gen.Host) string {
 	if h.Mode == gen.HostModeAgent {
 		out += "\nAgent seen:   " + seen + "\nSSH CA:       " + trustText(h)
 		if h.SshdWarning != nil {
-			out += "\nWarning:      " + *h.SshdWarning
+			out += "\nWarning:      " + visible.Line(*h.SshdWarning)
 		}
 	}
 	if h.PrincipalsLines != nil {
@@ -102,7 +103,7 @@ func healthText(h gen.Host) string {
 		out += " since " + at.UTC().Format("2006-01-02T15:04:05Z")
 	}
 	if h.Health.Error != nil {
-		out += ": " + *h.Health.Error
+		out += ": " + visible.Line(*h.Health.Error)
 	}
 	return out
 }
@@ -113,7 +114,7 @@ func certNamesText(h gen.Host) string {
 	switch {
 	case h.CertificateNames != nil && *h.CertificateNames == gen.HostCertificateNamesHost:
 		if h.CertificateNamesError != nil {
-			return "for this host alone, but its agent says: " + *h.CertificateNamesError + "\n" + principalsText(h)
+			return "for this host alone, but its agent says: " + visible.Line(*h.CertificateNamesError) + "\n" + principalsText(h)
 		}
 		return "for this host alone. " + principalsText(h)
 	case h.CertificateNamesApplied != nil && *h.CertificateNamesApplied:
@@ -210,7 +211,7 @@ func directText(h gen.Host) string {
 	}
 	out += ": " + cmp.Or(noDirect[why], string(why))
 	if d.Error != nil {
-		out += ": " + *d.Error
+		out += ": " + visible.Line(*d.Error)
 	}
 	if why == gen.HostDirectReasonNoAddress {
 		out += " (tidepool hosts edit " + h.Name + " --direct-address <address>)"
@@ -257,11 +258,11 @@ func loginsNow(e gen.HostEnforcement) string {
 	}
 	said := ""
 	if e.Error != nil {
-		said = "; its agent said: " + *e.Error
+		said = "; its agent said: " + visible.Line(*e.Error)
 	}
 	why := notEnforced[problem] + said
 	if e.Error != nil && problem == gen.HostEnforcementProblemFailed {
-		why = *e.Error
+		why = visible.Line(*e.Error)
 	}
 	const only = "only through the gateway"
 	direct := policy == gen.HostEnforcementPolicyDirectAllowed
@@ -330,7 +331,7 @@ func trustText(h gen.Host) string {
 	case h.CaTrust == nil:
 		return "not reported"
 	case *h.CaTrust == gen.HostCaTrustOk && h.CaTrustMatchFile != nil:
-		return "trusted by sshd, except logins of a Match block that uses " + *h.CaTrustMatchFile
+		return "trusted by sshd, except logins of a Match block that uses " + visible.Line(*h.CaTrustMatchFile)
 	case *h.CaTrust == gen.HostCaTrustOk && h.CaTrustMatchBlock != nil && *h.CaTrustMatchBlock:
 		return "trusted by sshd, except logins of a Match block that uses another file"
 	case *h.CaTrust == gen.HostCaTrustOk:
@@ -338,7 +339,7 @@ func trustText(h gen.Host) string {
 	case h.CaTrustError == nil:
 		return "not trusted by sshd"
 	}
-	return "not trusted by sshd: " + *h.CaTrustError
+	return "not trusted by sshd: " + visible.Line(*h.CaTrustError)
 }
 
 // Run runs the command.

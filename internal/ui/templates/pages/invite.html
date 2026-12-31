@@ -34,7 +34,7 @@
   <form class="auth-form" method="post" action="/invite">
     <input type="hidden" name="token" value="{{.Form.Token}}">
     {{- if .Form.Proxy}}
-    <p>You are signed in as {{.Account.Name}}. Accept the invite to take its role.</p>
+    <p>You are signed in as {{shown .Account.Name}}. Accept the invite to take its role.</p>
     {{- else if .Form.ProxyName}}
     <p>You join as <strong class="mono">{{.Form.ProxyName}}</strong>, signed in through your organization's auth proxy.</p>
     {{- else}}

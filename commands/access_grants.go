@@ -54,7 +54,7 @@ func (c *AccessGrantsCommand) Run(args []string) int {
 			for i, h := range g.Hosts {
 				hosts[i] = h.Name + " until " + h.EndsAt.UTC().Format("2006-01-02T15:04:05Z")
 			}
-			rows = append(rows, []string{g.Id, g.Username, accessLogin(g.Login, g.Sudo), printable(strings.Join(hosts, ", "))})
+			rows = append(rows, []string{g.Id, g.Username, accessLogin(g.Login, g.Sudo), strings.Join(hosts, ", ")})
 		}
 		return c.OutputTable([]string{"ID", "User", "Login", "Hosts"}, rows)
 	})

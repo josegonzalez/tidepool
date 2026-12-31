@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/homecreds"
 	"github.com/josegonzalez/tidepool/internal/permissions"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // usersPerPage is how many users the users page lists at a time.
@@ -484,7 +485,7 @@ func (u *UI) createUserToken(w http.ResponseWriter, r *http.Request) {
 		u.showUser(w, r, "", "", err, keep)
 		return
 	}
-	u.showUser(w, r, "Made the token "+t.Name+".", value, nil, nil)
+	u.showUser(w, r, "Made the token "+visible.Text(t.Name)+".", value, nil, nil)
 }
 
 func (u *UI) revokeUserToken(w http.ResponseWriter, r *http.Request) {

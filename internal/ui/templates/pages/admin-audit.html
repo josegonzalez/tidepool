@@ -50,9 +50,9 @@
           {{- range .Events}}
           <tr role="row" data-entry="{{.ID}}">
             <td role="cell" data-label="Time"><time datetime="{{.AtISO}}">{{.At}}</time></td>
-            <td role="cell" data-label="Actor">{{.Actor}}{{if ne .ActorKind "user"}} <span class="muted small">{{.ActorKind}}</span>{{end}}</td>
+            <td role="cell" data-label="Actor">{{shown .Actor}}{{if ne .ActorKind "user"}} <span class="muted small">{{.ActorKind}}</span>{{end}}</td>
             <td role="cell" data-label="Action" class="mono">{{.Action}}{{if gt .Repeat 1}} <span class="chip">×{{.Repeat}}</span>{{end}}</td>
-            <td role="cell" data-label="Target">{{if .Target}}{{with .TargetType}}<span class="muted small">{{.}}</span> {{end}}{{.Target}}{{else}}<span class="muted">-</span>{{end}}</td>
+            <td role="cell" data-label="Target">{{if .Target}}{{with .TargetType}}<span class="muted small">{{.}}</span> {{end}}{{shown .Target}}{{else}}<span class="muted">-</span>{{end}}</td>
             <td role="cell" data-label="Result">{{if eq .Outcome "failure"}}<span class="chip chip-danger">failed{{with .Status}} {{.}}{{end}}</span>{{with .Code}} <span class="mono small">{{.}}</span>{{end}}{{else}}<span class="muted">ok</span>{{end}}</td>
             <td role="cell" data-label="Details">
               <details class="entry-details">

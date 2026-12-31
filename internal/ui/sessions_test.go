@@ -153,9 +153,9 @@ func TestSessionPageFiles(t *testing.T) {
 
 	w := s.send(http.MethodGet, "/sessions/t1", nil)
 	expectPage(t, w, http.StatusOK, `<h2 id="files-heading">Files</h2>`, `data-transfer="sftp"`, "kept as metadata only",
-		"The file list is incomplete", `<td role="cell" data-label="Path" class="mono wrap">/srv/app/config.yml</td>`, "2 KiB",
+		"The file list is incomplete", `<td role="cell" data-label="Path" class="mono wrap as-sent">/srv/app/config.yml</td>`, "2 KiB",
 		"4 MiB of 10 MiB", `<span class="file-outcome file-partial">partial</span>`,
-		`<span class="file-outcome file-failed">failed</span><span class="file-error muted small">Permission denied</span>`,
+		`<span class="file-outcome file-failed">failed</span><span class="file-error muted small as-sent">Permission denied</span>`,
 		"and 12 more files, not listed")
 	lacks(t, w, "session-player-card", "asciinema-player.min")
 	expectPage(t, s.send(http.MethodGet, "/sessions/t2", nil), http.StatusOK, `data-empty="files"`, "No files were opened.")

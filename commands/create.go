@@ -422,7 +422,7 @@ func (f *follower) print(e gen.VMEvent) {
 			text += ": " + e.Detail
 		}
 	}
-	f.c.Ui.Info(e.At.Local().Format("15:04:05") + "  " + text)
+	f.c.Ui.Info(e.At.Local().Format("15:04:05") + "  " + printable(text))
 }
 
 // extend gives the wait the time one of the owner's own steps may take

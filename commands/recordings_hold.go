@@ -10,6 +10,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // Legal hold (PRD §7.30.4): an admin places recordings under hold, one
@@ -43,7 +44,7 @@ func holdText(r gen.Recording) string {
 	if r.LegalHold == nil {
 		return "Recording " + r.Id + " isn't under legal hold"
 	}
-	return "Recording " + r.Id + " is under legal hold: " + r.LegalHold.Reason
+	return "Recording " + r.Id + " is under legal hold: " + visible.Quote(r.LegalHold.Reason)
 }
 
 // changeHold places (hold) or lifts the hold of the recording named in

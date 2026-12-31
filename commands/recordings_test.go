@@ -88,12 +88,12 @@ func TestRecordingsListCLI(t *testing.T) {
 	}
 }
 
-func TestFirstMatchDropsControlCharacters(t *testing.T) {
+func TestFirstMatchIsOneLine(t *testing.T) {
 	t.Parallel()
 	hit := true
 	s := &gen.SessionSearch{Indexed: true, Matches: []gen.SearchMatch{{At: 2, Parts: []gen.SearchPart{
-		{Text: "deploy\x1b[1m", Hit: &hit}, {Text: " \x1b]52;c;cm0K\x07\tnow\r\nhidden\u009b"}}}}}
-	if got := firstMatch(s); got != "2s [deploy[1m] ]52;c;cm0K now hidden" {
+		{Text: "deploy", Hit: &hit}, {Text: "\tnow\nhidden\u202e"}}}}}
+	if got := firstMatch(s); got != "2s [deploy] now hidden\u202e" {
 		t.Errorf("firstMatch = %+q", got)
 	}
 }

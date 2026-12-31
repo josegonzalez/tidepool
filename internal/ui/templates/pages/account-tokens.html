@@ -69,7 +69,7 @@
       <tbody role="rowgroup">
         {{- range .Tokens}}
         <tr role="row">
-          <td role="cell" data-label="Name">{{.Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
+          <td role="cell" data-label="Name">{{shown .Name}}{{if .ByAdmin}} <span class="muted small">made by an admin</span>{{end}}</td>
           <td role="cell" data-label="Token" class="mono">{{.Prefix}}…</td>
           <td role="cell" data-label="Scope"><span class="chip">{{.Scope}}</span></td>
           <td role="cell" data-label="Servers">{{if .Servers}}<span class="mono">{{.Servers}}</span>{{else}}<span class="muted">all</span>{{end}}</td>
@@ -78,8 +78,8 @@
           <td role="cell" data-label="Last used">{{.LastUsed}}</td>
           <td role="cell" class="row-actions">
             <form method="post" action="/account/tokens/{{.ID}}/revoke" hx-post="/account/tokens/{{.ID}}/revoke" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Revoke the token {{.Name}}? Anything using it is refused from then on.">
-              <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{.Name}}">Revoke</button>
+                  hx-confirm="Revoke the token {{shown .Name}}? Anything using it is refused from then on.">
+              <button class="btn btn-danger" type="submit" aria-label="Revoke the token {{shown .Name}}">Revoke</button>
             </form>
           </td>
         </tr>

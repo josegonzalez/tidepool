@@ -29,7 +29,7 @@
       <div class="card-head"><h2 id="health-heading">Health</h2><span class="grow"></span>{{with .HealthSince.Text}}<span class="muted small">Since {{.}}</span>{{end}}</div>
       <dl class="facts">
         <dt>Health</dt><dd data-health>{{if .Hidden}}<span class="muted">not used</span>{{else if .Degraded}}<span class="chip chip-danger">degraded</span>{{else}}healthy{{end}}</dd>
-        {{- with .LastError}}<dt>Last failure</dt><dd><code>{{.}}</code></dd>{{end}}
+        {{- with .LastError}}<dt>Last failure</dt><dd><code class="as-sent">{{shown .}}</code></dd>{{end}}
         {{- with .Unsupported}}<dt>Unsupported modes</dt><dd>{{.}}</dd>{{end}}
       </dl>
     </section>

@@ -11,6 +11,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // Offboarding (PRD §7.26.2): an admin moves the date a disabled user's
@@ -27,7 +28,7 @@ func offboardText(u gen.User) string {
 	case u.OffboardedAt != nil:
 		return "its data was deleted " + timeValue(u.OffboardedAt)
 	case u.OffboardHold != nil:
-		return "its data is held: " + u.OffboardHold.Reason
+		return "its data is held: " + visible.Quote(u.OffboardHold.Reason)
 	case u.VolumesDeleteAfter != nil:
 		return "its data is deleted after " + timeValue(u.VolumesDeleteAfter)
 	}

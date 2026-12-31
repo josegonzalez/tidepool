@@ -39,7 +39,7 @@
   <p class="notice notice-warn" role="status" data-quota-warning>Quota warning: {{.}}.</p>
   {{- end}}
   {{- with .Error}}
-  <p class="server-failure" data-job-error>Errored: {{.}}</p>
+  <p class="server-failure" data-job-error>Errored: {{shown .}}</p>
   {{- end}}
   {{- if .ServerKept}}
   <p class="notice" role="status" data-server-kept>The command failed, so the job kept its server: <a href="{{.ServerHref}}">{{.Server}}</a> is now an ordinary server of yours, with its timers and cost.</p>
@@ -76,7 +76,7 @@
           <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">File</th><th scope="col" role="columnheader">Size</th></tr></thead>
           <tbody role="rowgroup">
             {{- range .Files}}
-            <tr role="row"><td role="cell" data-label="File"><span class="mono job-file">{{.Path}}</span></td><td role="cell" data-label="Size">{{.Size}}</td></tr>
+            <tr role="row"><td role="cell" data-label="File"><span class="mono job-file">{{shown .Path}}</span></td><td role="cell" data-label="Size">{{.Size}}</td></tr>
             {{- end}}
           </tbody>
         </table>
@@ -85,19 +85,19 @@
         <div class="empty-state" data-empty="artifacts">
           {{- if eq .ArtifactsState "collected"}}
           <p class="empty-title">No files</p>
-          <p class="muted"><span class="mono">{{.ArtifactPath}}</span> held no files.</p>
+          <p class="muted"><span class="mono">{{shown .ArtifactPath}}</span> held no files.</p>
           {{- else if eq .ArtifactsState "too_large"}}
           <p class="empty-title">Too large to collect</p>
-          <p class="muted">{{.ArtifactsError}}.</p>
+          <p class="muted">{{shown .ArtifactsError}}.</p>
           {{- else if eq .ArtifactsState "failed"}}
           <p class="empty-title">Not collected</p>
-          <p class="muted">{{.ArtifactsError}}</p>
+          <p class="muted">{{shown .ArtifactsError}}</p>
           {{- else if eq .ArtifactsState "expired"}}
           <p class="empty-title">Artifacts deleted</p>
           <p class="muted">They were deleted at their retention.</p>
           {{- else}}
           <p class="empty-title">{{if .Live}}Not collected yet{{else}}None collected{{end}}</p>
-          <p class="muted">{{if .Live}}The files under <span class="mono">{{.ArtifactPath}}</span> are collected when the command ends.{{else}}The job ended before its artifacts were read.{{end}}</p>
+          <p class="muted">{{if .Live}}The files under <span class="mono">{{shown .ArtifactPath}}</span> are collected when the command ends.{{else}}The job ended before its artifacts were read.{{end}}</p>
           {{- end}}
         </div>
         {{- end}}
@@ -108,13 +108,13 @@
       <section class="card side-card">
         <h2>Details</h2>
         <dl class="details">
-          <dt>Command</dt><dd class="wrap"><code>{{$job.Command}}</code></dd>
+          <dt>Command</dt><dd class="wrap"><code class="as-sent">{{shown $job.Command}}</code></dd>
           <dt>Server</dt><dd>{{if .ServerHref}}<a href="{{.ServerHref}}">{{.Server}}</a>{{else}}{{.Server}}{{end}}</dd>
           {{- with .Exit}}
           <dt>Exit status</dt><dd data-exit>{{.}}</dd>
           {{- end}}
           {{- with .Signal}}
-          <dt>Signal</dt><dd>{{.}}</dd>
+          <dt>Signal</dt><dd>{{shown .}}</dd>
           {{- end}}
           <dt>Created</dt><dd><time datetime="{{$job.Created.ISO}}" data-local="seconds">{{$job.Created.Text}}</time></dd>
           {{- with .Started}}{{if .ISO}}
@@ -129,7 +129,7 @@
           <dt>Max runtime</dt><dd>{{.MaxRuntime}}</dd>
           <dt>On failure</dt><dd>{{if .KeepOnFailure}}keep the server{{else}}terminate the server{{end}}</dd>
           {{- with .ArtifactPath}}
-          <dt>Artifacts</dt><dd class="wrap"><span class="mono">{{.}}</span>{{with $.Page.ArtifactsText}} ({{.}}){{end}}</dd>
+          <dt>Artifacts</dt><dd class="wrap"><span class="mono as-sent">{{shown .}}</span>{{with $.Page.ArtifactsText}} ({{.}}){{end}}</dd>
           {{- end}}
           {{- with .KeepUntil}}{{if .ISO}}
           <dt>Kept until</dt><dd><time datetime="{{.ISO}}">{{.Text}}</time></dd>

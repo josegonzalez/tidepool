@@ -9,7 +9,7 @@
   <div class="card-body">
   {{- if .Held}}
   <p data-hold-status>Held{{with .By}} by {{.}}{{end}}{{with .Since.ISO}} since <time datetime="{{.}}">{{$.Since.Text}}</time>{{end}}: no retention deletes it until the hold is lifted.</p>
-  <p class="session-hold-reason" data-hold-reason><span class="muted">Reason:</span> {{.Reason}}</p>
+  <p class="session-hold-reason" data-hold-reason><span class="muted">Reason:</span> <span class="as-sent">{{shown .Reason}}</span></p>
   {{- else if .Deleting}}
   <p class="muted" data-hold-status>The recording is being or was deleted under its retention, so it can't be held.</p>
   {{- else}}
@@ -41,7 +41,7 @@
   {{- end}}
   {{- if .Confirm}}
   {{- if .Count}}
-  <p data-hold-confirm>{{if eq .Action "lift"}}Lift the legal hold of{{else}}Place under legal hold{{end}} the {{.Count}} recording{{if ne .Count 1}}s{{end}} this search selects{{if eq .Action "place"}} that aren't held yet{{end}}, saying <q>{{.Reason}}</q>?</p>
+  <p data-hold-confirm>{{if eq .Action "lift"}}Lift the legal hold of{{else}}Place under legal hold{{end}} the {{.Count}} recording{{if ne .Count 1}}s{{end}} this search selects{{if eq .Action "place"}} that aren't held yet{{end}}, saying <q class="as-sent">{{shown .Reason}}</q>?</p>
   <form class="session-hold-form" method="post" action="/sessions/holds">
     <input type="hidden" name="q" value="{{.Query}}">
     <input type="hidden" name="action" value="{{.Action}}">
@@ -105,7 +105,7 @@
     <progress max="100" value="{{.Percent}}" aria-label="Fetched from the archive">{{.Percent}}%</progress>
   </div>
   {{- else if eq .State "failed"}}
-  <p class="session-incomplete small" role="alert" data-fetch-state="failed">Fetching the recording failed{{with .Error}}: {{.}}{{end}}</p>
+  <p class="session-incomplete small" role="alert" data-fetch-state="failed">Fetching the recording failed{{with .Error}}: {{shown .}}{{end}}</p>
   {{- end}}
   {{- end}}
   {{- if or (not .Fetch) (eq .Fetch.State "failed")}}
@@ -132,7 +132,7 @@
       {{- range .}}
       <tr role="row" data-session="{{.ID}}">
         <td role="cell" data-label="User">{{.User}}</td>
-        <td role="cell" data-label="Kind">{{.Kind}}{{with .CommandCut}} <span class="session-cut small">Command {{.}}</span>{{end}}{{with .Command}} <span class="muted mono session-command">{{.}}</span>{{end}}</td>
+        <td role="cell" data-label="Kind">{{.Kind}}{{with .CommandCut}} <span class="session-cut small">Command {{.}}</span>{{end}}{{with .Command}} <span class="muted mono session-command as-sent" dir="ltr">{{shown .}}</span>{{end}}</td>
         <td role="cell" data-label="Started"><time datetime="{{.Started.ISO}}" data-local="seconds">{{.Started.Text}}</time></td>
         <td role="cell" data-label="Duration">{{if .Live}}<span class="session-live">live</span> {{end}}{{.Duration}}</td>
         <td role="cell" data-label="Recording">{{.Recording}}{{if .Incomplete}} <span class="muted">(incomplete)</span>{{end}}</td>

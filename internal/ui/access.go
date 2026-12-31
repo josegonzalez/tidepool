@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/server"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The access pages (PRD §14.8, ui-layout.md): the user's requests and
@@ -216,7 +217,7 @@ func viewRequest(q hosts.Request, c hosts.Caller, now time.Time) requestView {
 	byName(q.Hosts)
 	v := requestView{ID: q.ID, Href: accessRequestsPage + "/" + url.PathEscape(q.ID), User: cmp.Or(q.Username, "a deleted user"), Own: own,
 		Login: loginWords(q.Login, q.Sudo, own), For: config.FormatDuration(q.Duration), Asked: ago(q.CreatedAt, now), State: q.State, Dot: requestDots[q.State],
-		Pending: q.State == hosts.RequestPending, Reason: plainLine(q.Reason), Hidden: q.Hidden, Count: len(q.Hosts) + q.Hidden}
+		Pending: q.State == hosts.RequestPending, Reason: q.Reason, Hidden: q.Hidden, Count: len(q.Hosts) + q.Hidden}
 	if v.Pending {
 		v.Expires = leftText(q.ExpiresAt, now)
 	}
@@ -240,7 +241,7 @@ func viewRequest(q hosts.Request, c hosts.Caller, now time.Time) requestView {
 	}
 	v.CanDecide, v.OnNames, v.Approved = q.CanDecide, namesText(on, 0), q.ApprovedBy(c.UserID)
 	for _, d := range q.Decisions {
-		row := decisionView{User: cmp.Or(d.Username, "a deleted user"), Did: "approved it", Ago: ago(d.At, now), Reason: plainLine(d.Reason)}
+		row := decisionView{User: cmp.Or(d.Username, "a deleted user"), Did: "approved it", Ago: ago(d.At, now), Reason: d.Reason}
 		switch {
 		case d.Decision == hosts.DecisionDeny:
 			row.Did = "denied it"
@@ -274,7 +275,7 @@ func myRequest(q hosts.Request, running map[string]hosts.GrantView, now time.Tim
 	case hosts.RequestDenied:
 		for _, d := range q.Decisions {
 			if d.Decision == hosts.DecisionDeny {
-				row.Note, row.Reply = "by "+cmp.Or(d.Username, "a deleted user"), plainLine(d.Reason)
+				row.Note, row.Reply = "by "+cmp.Or(d.Username, "a deleted user"), d.Reason
 			}
 		}
 	}
@@ -702,7 +703,7 @@ func reviewRows(list []hosts.Review, now time.Time) []reviewRow {
 	out := make([]reviewRow, len(list))
 	for i, v := range list {
 		out[i] = reviewRow{Href: accessReviewsPage + "/" + url.PathEscape(v.ID), User: cmp.Or(v.Username, "a deleted user"),
-			What: loginWords(v.Login, v.Sudo, false) + " on " + namesText(reviewHostNames(v.Hosts), 0), From: timeOf(v.StartsAt), Reason: plainLine(v.Reason)}
+			What: loginWords(v.Login, v.Sudo, false) + " on " + namesText(reviewHostNames(v.Hosts), 0), From: timeOf(v.StartsAt), Reason: v.Reason}
 		out[i].State, out[i].Dot = reviewState(v, now)
 	}
 	return out
@@ -769,7 +770,7 @@ func reviewSessionRows(list []hosts.ReviewSession, names map[string]string, now 
 	out := make([]reviewSessionView, len(list))
 	for i, s := range list {
 		v := reviewSessionView{ID: s.ID, Href: sessionsPage + "/" + url.PathEscape(s.ID), Host: names[s.HostID], Login: s.Login, Kind: cmp.Or(kindNames[s.Kind], s.Kind),
-			Command: plainLine(s.Command), Started: secondsOf(s.StartedAt), Recorded: s.RecordingID != "", Took: "still runs"}
+			Command: s.Command, Started: secondsOf(s.StartedAt), Recorded: s.RecordingID != "", Took: "still runs"}
 		if !s.EndedAt.IsZero() {
 			v.Took = recording.Short(s.EndedAt.Sub(s.StartedAt))
 		}
@@ -829,7 +830,7 @@ func (u *UI) showReview(w http.ResponseWriter, r *http.Request, actErr error) {
 		switch typed := r.PostForm.Get("notes"); {
 		case actErr != nil && d.Done:
 			status, d.Error = u.hostProblem(r, actErr)
-			d.Unsaved = plainLines(typed)
+			d.Unsaved = visible.Lines(typed)
 		case actErr != nil:
 			status, d.Error = u.hostProblem(r, actErr)
 			d.Notes = typed
@@ -848,9 +849,9 @@ func (u *UI) loadReview(r *http.Request, c hosts.Caller) (*reviewView, error) {
 		return nil, err
 	}
 	d := &reviewView{ID: v.ID, Href: accessReviewsPage + "/" + url.PathEscape(v.ID), User: cmp.Or(v.Username, "a deleted user"),
-		Login: loginWords(v.Login, v.Sudo, false), Token: plainLine(v.TokenName), Reason: plainLine(v.Reason), From: timeOf(v.StartsAt),
+		Login: loginWords(v.Login, v.Sudo, false), Token: v.TokenName, Reason: v.Reason, From: timeOf(v.StartsAt),
 		Until: timeOf(v.ExpiresAt), Running: v.EndedAt.IsZero(), Open: v.OpenSessions, Count: v.SessionCount, Own: v.UserID == c.UserID,
-		Done: v.Outcome != "", Notes: plainLines(v.Notes), Reviewer: cmp.Or(v.ReviewerName, "a deleted user"), Completed: timeOf(v.CompletedAt),
+		Done: v.Outcome != "", Notes: visible.Lines(v.Notes), Reviewer: cmp.Or(v.ReviewerName, "a deleted user"), Completed: timeOf(v.CompletedAt),
 		OwnReview: v.ReviewerID == v.UserID}
 	d.State, d.Dot = reviewState(v, now)
 	if !d.Running && v.EndedAt.Before(v.ExpiresAt) {

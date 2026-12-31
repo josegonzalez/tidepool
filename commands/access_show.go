@@ -7,14 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/josegonzalez/cli-skeleton/command"
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 var accessRequestArgument = command.Argument{Name: "request", Description: "the access request's id", Type: command.ArgumentString}
@@ -69,21 +68,9 @@ func (c *apiCommand) accessRequest(id string) (r gen.AccessRequest, err error) {
 }
 
 // reasonText is a reason, which its reader must be able to tell from what
-// Tidepool says: in quotes, and without what could make a part of it look
-// like a line of its own, such as many spaces in a row.
-func reasonText(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.Is(unicode.Cf, r):
-			return -1
-		case unicode.IsControl(r), strings.ContainsRune("\u2800\u115f\u1160\u3164\uffa0", r):
-			// The latter are letters and symbols that look like spaces.
-			return ' '
-		}
-		return r
-	}, s)
-	return strconv.Quote(strings.Join(strings.Fields(s), " "))
-}
+// Tidepool says: in quotes, on one line, and with what can't be seen in it
+// escaped.
+func reasonText(s string) string { return visible.Quote(s) }
 
 func labelList(l map[string]string) string {
 	out := make([]string, 0, len(l))

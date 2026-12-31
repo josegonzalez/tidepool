@@ -2,7 +2,7 @@
  * server's page and the session player, whose terminal sits on the
  * theme's panel colour in IBM Plex Mono; static/player/player.js gives the player
  * the terminal tokens' colours. */
-.sessions-table .session-command { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.sessions-table .session-command { font-size: var(--text-xs); }
 .session-live {
   display: inline-flex;
   align-items: center;
@@ -24,6 +24,7 @@
   background: var(--bg-panel);
   border-radius: var(--radius-control);
   font-size: var(--text-sm);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -70,7 +71,7 @@
 .found-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
 .found-title { font-weight: 600; overflow-wrap: anywhere; }
 .session-cut { margin: 0; font-weight: 600; }
-.found-command { margin: 0; overflow-wrap: anywhere; color: var(--text-muted); }
+.found-command { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); }
 .found-matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .found-matches li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
 .found-at { font-size: var(--text-sm); }

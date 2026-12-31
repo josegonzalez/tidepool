@@ -64,8 +64,8 @@ func (c *AccessReviewsCommand) Run(args []string) int {
 		}
 		rows := make([][]string, 0, len(list.Items))
 		for _, r := range list.Items {
-			rows = append(rows, []string{r.Id, r.Username, accessLogin(r.Login, r.Sudo), printable(glassNames(r.Hosts)), utc(r.StartsAt),
-				reviewState(r, time.Now()), reasonText(r.Reason)})
+			rows = append(rows, []string{r.Id, r.Username, accessLogin(r.Login, r.Sudo), glassNames(r.Hosts), utc(r.StartsAt),
+				reviewState(r, time.Now()), r.Reason})
 		}
 		if err := c.OutputTable([]string{"Grant", "User", "Login", "Hosts", "Since", "State", "Reason"}, rows); err != nil {
 			return err

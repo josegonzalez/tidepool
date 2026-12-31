@@ -207,6 +207,8 @@ On the web, the reviews are on the Access page under "Break-glass reviews", and 
 
 `access reviews` lists the open reviews, the oldest first, and with `--completed` the others. Completing one is for good and takes an `admin` token that the admin made themselves. Nobody reviews their own use, except an admin while they are the only one; the review then says so. Each review also names the other admins who were disabled, demoted or unlinked from their proxy identity in the 30 days before the grant and since, and who did it, and says how many of the sessions still run, which `access complete-review` shows before it asks. Both list what was recorded first, then file transfers, then forwards. They leave out forwards after the first 100 sessions, and say how many; `access show-review --all` shows them too. With `grant_expiry: continue`, sessions can go on after the review is completed. The user sees the outcome in `GET /api/breakglass`, but not the notes.
 
+Reasons and commands are shown as they were typed. A character that can't be seen, or that changes the direction of text, shows as an escape such as `\u202e`, on the web and in what the commands print, and a typed `\u202e` as `\u005cu202e`. Letters that look like others aren't marked.
+
 > **Note:** A use that wasn't justified has no consequences by itself. Take `break_glass` out of the user's permission sets if they shouldn't do it again, which also ends their break-glass grants that run.
 
 ## Health

@@ -54,12 +54,8 @@ func (u *UI) loadCleanup(r *http.Request, h hosts.Host, d *hostPageView) error {
 		return err
 	}
 	c := &hostCleanup{Pending: h.Cleanup.State == hosts.CleanupPending, RemoveHomes: h.Cleanup.RemoveHomes, Accounts: accounts}
-	for _, s := range h.Cleanup.Removed {
-		c.Removed = append(c.Removed, plainLine(s))
-	}
-	for _, s := range h.Cleanup.Left {
-		c.Left = append(c.Left, plainLine(s))
-	}
+	c.Removed = append(c.Removed, h.Cleanup.Removed...)
+	c.Left = append(c.Left, h.Cleanup.Left...)
 	if !h.Cleanup.At.IsZero() {
 		c.At = ago(h.Cleanup.At, u.clock.Now())
 	}
