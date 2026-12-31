@@ -4347,7 +4347,7 @@ type AgentOfflinePlanAction string
 
 // AgentRecordingResult What the agent recorded, when the session had a recording.
 type AgentRecordingResult struct {
-	// Incomplete The recording stopped early, or the agent couldn't send all of it.
+	// Incomplete The recording stopped early, its end may be missing, or the agent couldn't send all of it.
 	Incomplete bool   `json:"incomplete"`
 	Sha256     string `json:"sha256"`
 	SizeBytes  int64  `json:"size_bytes"`
@@ -7166,7 +7166,7 @@ type Recording struct {
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	Id        string     `json:"id"`
 
-	// Incomplete The recording stopped early, when a write failed or the control server stopped while it ran.
+	// Incomplete The recording stopped early, when a write failed or the control server stopped while it ran, or the end of a direct session may be missing.
 	Incomplete bool `json:"incomplete"`
 
 	// LegalHold A recording's legal hold (PRD §7.30.4), shown only to admins and

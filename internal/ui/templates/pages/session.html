@@ -63,7 +63,7 @@
     {{- end}}
   </section>
   {{- if .Incomplete}}
-  <p class="session-incomplete" role="note">The recording stopped before the session ended, so its end is missing.</p>
+  <p class="session-incomplete" role="note">The recording may not hold the end of the session.</p>
   {{- end}}
   {{- if or .CastURL (not .Transfer)}}
   <section class="card session-player-card" aria-label="Recording">

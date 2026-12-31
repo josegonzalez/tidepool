@@ -150,7 +150,7 @@ func stepDirect(t *testing.T, s *suite) {
 		out, _ := exec.Command("docker", "exec", name, "cat", "/etc/ssh/tidepool_authorized_keys/"+s.login).Output()
 		return strings.Count(string(out), "ssh-ed25519 ") == 2, string(out)
 	})
-	hold := s.direct(t, key2, "ssh", s.login+"@direct", "echo ready; sleep 300")
+	hold := s.direct(t, key2, "ssh", "-tt", s.login+"@direct", "echo ready; sleep 300")
 	out, err := hold.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,14 @@ func stepDirect(t *testing.T, s *suite) {
 		err  error
 	}
 	first := make(chan read, 1)
-	go func() { line, err := r.ReadString('\n'); first <- read{line, err} }()
+	go func() {
+		line, err := r.ReadString('\n')
+		// With a terminal, the recorder's own lines come with the output.
+		for err == nil && strings.HasPrefix(line, "tidepool: ") {
+			line, err = r.ReadString('\n')
+		}
+		first <- read{line, err}
+	}()
 	select {
 	case got := <-first:
 		if got.err != nil || strings.TrimSpace(got.line) != "ready" {
@@ -204,14 +211,25 @@ func stepDirect(t *testing.T, s *suite) {
 	case <-time.After(time.Minute):
 		t.Fatal("the direct session outlived its key by a minute")
 	}
+	var revoked gen.Session
 	eventually(t, time.Minute, "the revoked session's end", func() (bool, string) {
 		for _, sess := range s.directSessions(t) {
 			if sess.EndReason != nil && *sess.EndReason == gen.AccessRevoked {
+				revoked = sess
 				return true, ""
 			}
 		}
 		return false, "no session ended as access_revoked"
 	})
+	// The agent got everything until the recorder closed its connection.
+	if revoked.Recording == nil || revoked.Recording.Incomplete {
+		t.Fatalf("the revoked session's recording = %+v", revoked.Recording)
+	}
+	status, b = s.api.raw(t, http.MethodGet, "/api/recordings/"+revoked.Recording.Id+".cast", nil)
+	if got := strings.TrimSpace(string(b)); status != http.StatusOK || !strings.Contains(got, `"o", "ready\r\n"]`) ||
+		!strings.HasSuffix(got, `"m", "session ended: the owner's access to the server was taken away"]`) {
+		t.Errorf("the revoked session's recording = %d\n%s", status, b)
+	}
 	_, _ = io.WriteString(staysIn, "after\n")
 	waitOutput(t, &staysOut, "after")
 	_ = staysIn.Close()

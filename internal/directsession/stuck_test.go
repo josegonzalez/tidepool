@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -19,11 +21,14 @@ type ackTap struct {
 	mu     sync.Mutex
 	saved  uint64
 	closed chan string
+	// missing is set once the agent says that the end may be.
+	missing atomic.Bool
 }
 
 func (a *ackTap) Request(bool, string, []byte) error { return nil }
 func (a *ackTap) Output([]byte) error                { return nil }
 func (a *ackTap) Input([]byte) error                 { return nil }
+func (a *ackTap) EndMissing()                        { a.missing.Store(true) }
 func (a *ackTap) Close(reason string)                { a.closed <- reason }
 func (a *ackTap) Resumable() (string, string, bool)  { return "s-1", "token", true }
 func (a *ackTap) Suspend(uint64) error               { a.closed <- "suspended"; return nil }
@@ -99,20 +104,22 @@ func stick(t *testing.T, srv *Server, c net.Conn, sc *net.UnixConn) {
 func TestEndStuckRecorder(t *testing.T) {
 	t.Parallel()
 	taps := make(ackTapper, 4)
+	clk := clock.NewFake(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
 	path := filepath.Join(socketDir(t), "run", "s.sock")
-	srv, stop := serve(t, path, taps, nil)
+	srv, stop := serve(t, path, taps, clk)
 	srv.writeBy = func() time.Time { return time.Now().Add(time.Hour) }
-	// Long enough for the other's message on a busy machine.
-	srv.endWait = 5 * time.Second
 	c, sc, tap := startAcked(t, srv, path, taps)
 	other, _, otherTap := startAcked(t, srv, path, taps)
 	stick(t, srv, c, sc)
 	ended := make(chan int, 1)
 	go func() { ended <- srv.End(1000, "gone") }()
+	expectIn(t, other, FrameEnd)
+	// Each session has its ticker, and now the end of its time.
+	blockUntil(t, clk, 4)
+	clk.Advance(endTimeout)
 	if n := recv(t, ended, "the sessions' end"); n != 2 {
 		t.Errorf("ended %d sessions, want 2", n)
 	}
-	expectIn(t, other, FrameEnd)
 	for _, tp := range []*ackTap{tap, otherTap} {
 		if r := recv(t, tp.closed, "the session's end"); r != EndedReason {
 			t.Errorf("reason = %q, want %q", r, EndedReason)
@@ -159,8 +166,8 @@ func TestDropStuckRecorder(t *testing.T) {
 			t.Fatal("its connection is still open")
 		}
 	}
-	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndClient {
-		t.Errorf("reason = %q, want %q", r, gateway.EndClient)
+	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndClient || !tap.missing.Load() {
+		t.Errorf("reason = %q, want %q; missing %v, want true", r, gateway.EndClient, tap.missing.Load())
 	}
 	if n := srv.Notify(notice); n != 1 {
 		t.Errorf("notified %d sessions, want 1", n)

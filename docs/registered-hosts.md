@@ -407,6 +407,8 @@ Direct logins don't forward ports, and mosh isn't available. Connect through the
 
 When you lose the access to a login, your direct sessions with it end and the certificate is refused, also when you get the access back. `tidepool ssh-cert`, and so ssh with these entries, gets a new one once the last is a minute old. The same happens when you lose sudo on your own account or the permission to forward your agent. While the host's agent isn't connected, this waits: a certificate from before works until it expires, and open sessions go on.
 
+What was recorded until then goes up to the last moment, as far as the profile records it. When the host's agent can't be sure of that, the recording is marked incomplete.
+
 > **Warning:** Direct sessions are recorded on the host itself, and whoever logs in with a shell can avoid that. A program they start can go on outside the recorder, the account's own startup files run in the session, and root can change the agent and the recordings on the host. On a login that several people share, one of them can have a session recorded as another's. If you need complete recordings, as with `recording: output_input` or `standing_access: false`, use `enforcement: gateway_only`.
 
 A profile's session limits don't apply to direct sessions, and when its `recording` changes, those that are open are recorded as before.

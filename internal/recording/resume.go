@@ -80,6 +80,14 @@ func (t *tap) Resumable() (id, token string, ok bool) {
 // Lease is the lease that the session logged in with, "" on a server.
 func (t *tap) Lease() string { return t.info.Lease }
 
+// EndMissing says that the last of what the session passed on may not have
+// come to the agent, which its recording then says as it ends.
+func (t *tap) EndMissing() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.endMissing = true
+}
+
 // Checkpoint saves the session's first n frames: the recording reaches
 // its file, and the spool says how far.
 func (t *tap) Checkpoint(n uint64) error {
