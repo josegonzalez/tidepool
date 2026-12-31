@@ -941,7 +941,7 @@ func caKeysIn(b []byte) []string {
 }
 
 // errNotRead is that sshd may still have the agent's settings.
-var errNotRead = errors.New("the settings are out of its files, but the agent didn't see sshd read them; reload sshd")
+var errNotRead = errors.New("the settings are out of its files, but the agent didn't see sshd read them; check that sshd -t takes its settings and that they still let you in, then reload sshd")
 
 // dropSettings takes all of the agent's settings out of sshd's, has it
 // reload, and removes the SSH CA's keys, without which a setting that
@@ -998,7 +998,7 @@ func (s steps) dropFile(ctx context.Context, f ownFile) error {
 	if f.path == SSHDConfig {
 		start, end := blockIn(f.old)
 		if end < 0 {
-			return fmt.Errorf("it has Tidepool's settings, but not the line %q after them, so the agent can't tell which are its own; remove them and reload sshd", sshdBlockEnd)
+			return fmt.Errorf("it has Tidepool's settings, but not the line %q after them, so the agent can't tell which are its own; remove them, check that sshd -t takes its settings and that they still let you in, then reload sshd", sshdBlockEnd)
 		}
 		if to, err := s.sys.Readlink(SSHDConfig); err == nil {
 			return fmt.Errorf("it is a symbolic link to %s, so the agent doesn't change it", to)

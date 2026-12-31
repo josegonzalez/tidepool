@@ -215,7 +215,7 @@ func TestHostExempt(t *testing.T) {
 		"no include":           {conf: "Port 22\n", want: exemption("")},
 		"its own, enough":      {conf: included + ownList + "127.0.0.0/8\n"},
 		"its own, not enough":  {conf: included + ownList + "10.0.0.0/8\n", warns: "reload sshd: " + ownList + loopbackExempt + ",10.0.0.0/8"},
-		"its own, long":        {conf: included + ownList + strings.Repeat("10.0.0.0/8,", 40) + "10.0.0.0/8\n", warns: "add " + loopbackExempt + " to it and reload sshd"},
+		"its own, long":        {conf: included + ownList + strings.Repeat("10.0.0.0/8,", 40) + "10.0.0.0/8\n", warns: "add " + loopbackExempt + " to it and " + byHandFirst + "reload sshd"},
 		"its own none":         {conf: included + ownList + "none\n", warns: "to none"},
 		"its own, no include":  {conf: "Port 22\n" + ownList + "10.0.0.0/8\n", warns: ownList + loopbackExempt + ",10.0.0.0/8"},
 		"its own in a drop-in": {conf: included, late: ownList + "127.0.0.1\n"},
@@ -574,7 +574,7 @@ func TestHostExemptUnread(t *testing.T) {
 		s, m := warned(t)
 		m.Write(portStartFile, "0\n")
 		for range 2 {
-			if did, warning := s.hostExempt(t.Context()); did != "" || !strings.HasSuffix(warning, "hasn't read them; reload sshd") {
+			if did, warning := s.hostExempt(t.Context()); did != "" || !strings.HasSuffix(warning, "hasn't read them; "+byHandFirst+"reload sshd") {
 				t.Errorf("did %q, warned %q", did, warning)
 			}
 		}

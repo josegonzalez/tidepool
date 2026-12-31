@@ -24,7 +24,7 @@ func (e *refusedError) Error() string {
 	after := ". sshd has read them already if it was started, or reloaded by hand, since they changed" + e.more +
 		". Until this is fixed the gateway may not get in. Fix it on the host, through the gateway while that works. " +
 		"With direct_allowed in its profile the agent has sshd read its settings as they are, if sshd can: that may open passwords, and lets in only whom they allow. " +
-		"If the agent can't reload sshd safely, do that by hand after the switch"
+		"If the agent can't reload sshd safely, do it by hand after the switch, once sshd -t takes them and they let you and the gateway in"
 	why, room := e.why.Error(), maxRefused-len(before)-len(after)
 	if len(why) > room {
 		const cut = " ... "
@@ -67,7 +67,7 @@ func refusal(gateway, err error) error {
 		fallthrough
 	case err != nil:
 		return &refusedError{what: "the agent can't tell whether the gateway is still the only way in", why: err,
-			more: ". If the settings are right, reload every sshd on port 22 by hand, or start one if none runs. This message stays until the agent can tell"}
+			more: ". If sshd -t takes the settings and they let you and the gateway in, reload every sshd on port 22 by hand, or start one if none runs. This message stays until the agent can tell"}
 	}
 	return nil
 }

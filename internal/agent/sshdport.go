@@ -73,7 +73,7 @@ func (e errOpenPort) Error() string {
 type openPortError struct{}
 
 func (openPortError) Error() string {
-	return "sshd's settings trust the SSH CA, but the agent didn't have sshd read them: users may bind its port, so one of them could take it while sshd starts over, and leave the host without sshd; reload sshd yourself, and check that it still listens on every address"
+	return "sshd's settings trust the SSH CA, but the agent didn't have sshd read them: users may bind its port, so one of them could take it while sshd starts over, and leave the host without sshd; " + byHandFirst + "reload sshd yourself, and check that it still listens on every address"
 }
 
 func (openPortError) Is(target error) bool { return target == errUnseen }

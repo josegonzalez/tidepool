@@ -112,6 +112,9 @@ func certNamesText(h gen.Host) string {
 	why := "root on another host may get in to this one"
 	switch {
 	case h.CertificateNames != nil && *h.CertificateNames == gen.HostCertificateNamesHost:
+		if h.CertificateNamesError != nil {
+			return "for this host alone, but its agent says: " + *h.CertificateNamesError + "\n" + principalsText(h)
+		}
 		return "for this host alone. " + principalsText(h)
 	case h.CertificateNamesApplied != nil && *h.CertificateNamesApplied:
 		return "for this host alone"

@@ -201,6 +201,7 @@ type Agent struct {
 	// and namesRefused when sshd last refused one (applyNames).
 	namesSaid    string
 	namesRefused time.Time
+	namesUnused  namesUnused
 	// logins are the direct logins of a registered host.
 	logins   hostDirectLogins
 	dialSSHD func(ctx context.Context, network, addr string) (net.Conn, error)

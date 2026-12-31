@@ -119,6 +119,9 @@ type steps struct {
 	// names is the command that has a registered host's sshd take only
 	// certificates that name the host (hostNames).
 	names string
+	// namesUnused remembers a try of names that sshd didn't use; each plan
+	// tries when nil.
+	namesUnused *namesUnused
 	// unfinished is set on a registered host while the account is being
 	// made: only then does the account step give it its password field.
 	unfinished bool

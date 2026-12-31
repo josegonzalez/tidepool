@@ -86,6 +86,16 @@ func nameLines(own []byte) string {
 	return out.String()
 }
 
+// nameCommands are the commands of nameLines, as sshd says them.
+func nameCommands(own []byte) (out []string) {
+	for line := range strings.Lines(nameLines(own)) {
+		if w := sshdWords(line); strings.EqualFold(w[0], nameSetting) {
+			out = append(out, strings.Join(w[1:], " "))
+		}
+	}
+	return out
+}
+
 // withNames is the agent's settings with these lines of nameDirectives, in
 // place of those they have and of directLine. The exemption from sshd's penalties stays last.
 func withNames(own []byte, lines string) string {
@@ -187,20 +197,144 @@ func (s steps) applyNames(ctx context.Context, tell tellNames, lost func(why err
 		did, err := s.dropNames(ctx, files)
 		return did, errors.Join(errNameRefused, err)
 	}
+	opts, err := s.runningOptions()
+	if err != nil {
+		return "", err
+	}
+	if namesOption(opts) {
+		return "", s.outranked(errNamesOption)
+	}
 	if closed, err := s.closed(); err != nil {
 		return "", err
 	} else if closed && !s.loaded() && !s.othersNames(ctx, sshd) {
 		return "", errUnread
 	}
 	if !s.canReload(ctx) {
-		err := namesBlockedError("the agent can't have sshd reload safely: it isn't sure which sshd runs, or users may bind its port")
+		err := namesBlockedError(cantReload + s.othersAdvice(conf, opts))
 		return "", errors.Join(err, lost(err))
+	}
+	used := conf[strings.ToLower(nameSetting)]
+	try := s.namesTry(used, opts)
+	if u := s.namesUnused; u != nil && u.try == try && s.clock.Now().Sub(u.at) < namesRetry {
+		// Another try would write the files and put them back.
+		return "", s.outranked(errNamesUnused)
 	}
 	// Someone may have taken out a setting the control server counts on.
 	if _, err := tell(ctx, "", "the agent is setting it up"); err != nil {
 		return "", fmt.Errorf("telling the control server: %w", err)
 	}
-	return s.setNames(ctx, sshd, ask)
+	did, err := s.setNames(ctx, sshd, used, ask)
+	if errors.Is(err, errNamesUnused) {
+		// Someone may have changed the files meanwhile.
+		if s.namesUnused != nil && s.namesTry(used, opts) == try {
+			*s.namesUnused = namesUnused{try: try, at: s.clock.Now()}
+		}
+		err = s.outranked(err)
+	}
+	return did, err
+}
+
+// cantReload is why the agent sets no names where canReload is false.
+const cantReload = "the agent can't have sshd reload safely: it isn't sure which sshd runs, or users may bind its port"
+
+// errNamesOption is that no change of sshd's files has it take only the
+// host's name.
+var errNamesOption = errors.New("sshd was started with an option for " + nameSetting + ", which wins over the agent's setting in its files; start it without that option")
+
+// namesOption reports whether sshd was started with a command of its own for
+// the names. sshd passes over spaces and one = before the setting.
+func namesOption(opts []string) bool {
+	for i, o := range opts {
+		w := sshdWords(strings.TrimPrefix(strings.TrimLeft(o, " \t"), "="))
+		if i > 0 && opts[i-1] == "-o" && len(w) > 0 && strings.EqualFold(w[0], nameSetting) {
+			return true
+		}
+	}
+	return false
+}
+
+// errNamesUnused is that another setting wins over the agent's.
+var errNamesUnused = errors.New("sshd doesn't use the agent's " + nameSetting + ", as when one before it says none; remove that one")
+
+// namesUnused is a try that sshd didn't use the agent's setting with, and when.
+type namesUnused struct {
+	try string
+	at  time.Time
+}
+
+// namesTry is what decides whether sshd uses the agent's setting, as far as
+// the agent sees it: the command sshd would use now, what its files hold and
+// the options it was started with.
+func (s steps) namesTry(used string, opts []string) string {
+	return fmt.Sprintf("%q %q %s %s", used, opts, s.names, s.settingsSum())
+}
+
+// othersError is what an admin has to change when the command that sshd
+// would use, as conf has it, is the agent's for another host, nil otherwise.
+func (s steps) othersError(conf map[string]string, opts []string) error {
+	command := conf[strings.ToLower(nameSetting)]
+	if s.names == "" || command == s.names || !isNameLine(nameSetting+" "+command) {
+		return nil
+	}
+	if namesOption(opts) {
+		return s.outranked(errNamesOption)
+	}
+	lines := s.othersLines()
+	if lines == "" {
+		return nil
+	}
+	return errors.New("sshd's settings let in only certificates for another host; " + lines)
+}
+
+// outranked is err, which asks to remove what wins over the agent's files,
+// with another host's lines there, which sshd would use after that.
+func (s steps) outranked(err error) error {
+	if lines := s.othersLines(); lines != "" {
+		return fmt.Errorf("%w. Before that, %s: they would keep the gateway out", err, lines)
+	}
+	return err
+}
+
+// othersLines asks to take out the agent's lines for other hosts, "" for
+// none. directLine isn't in it: each plan takes that out while sshd doesn't
+// use this host's name (hostDirect).
+func (s steps) othersLines() string {
+	files, err := s.nameFiles()
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	user := ""
+	for _, f := range files {
+		c := nameCommands(f.settings)
+		if len(c) == 0 || c[0] == s.names {
+			continue
+		}
+		if strings.Contains(nameLines(f.settings), nameUserSetting) {
+			user = `, with "` + nameUserSetting + " " + nameUser + `" unless another command needs it`
+		}
+		l := `"` + nameSetting + " " + c[0] + `" in `
+		if i := slices.IndexFunc(lines, func(o string) bool { return strings.HasPrefix(o, l) }); i >= 0 {
+			lines[i] += " and " + f.path
+		} else {
+			lines = append(lines, l+f.path)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	// Without a name of its own in sshd's settings, a host takes the login's.
+	return "take out " + strings.Join(lines, ", and ") + user + ", or if certificate_names is host, put this host's there"
+}
+
+// othersAdvice ends an error on a host whose sshd the agent can't reload
+// with othersError and what comes after it.
+func (s steps) othersAdvice(conf map[string]string, opts []string) string {
+	err := s.othersError(conf, opts)
+	if err == nil {
+		return ""
+	}
+	return "; " + err.Error() + ". After that, " + byHandFirst + "reload sshd by hand. Before that, a reload or restart keeps the gateway out"
 }
 
 // unaskedError is that nobody could say whether sshd takes the host's name.
@@ -290,8 +424,10 @@ func (s steps) namesReady(ctx context.Context, sshd string) (map[string]string, 
 }
 
 // setNames puts the setting in place and keeps it unless ask says that sshd
-// refuses the host's certificates.
-func (s steps) setNames(ctx context.Context, sshd string, ask func(context.Context) error) (string, error) {
+// refuses the host's certificates. used is the command that sshd would use
+// now: when the drop-in has another, its place isn't the first. The block of
+// sshd_config moves to the top.
+func (s steps) setNames(ctx context.Context, sshd, used string, ask func(context.Context) error) (string, error) {
 	conf, own, err := s.readSSHDConfig()
 	if err != nil {
 		return "", err
@@ -306,9 +442,9 @@ func (s steps) setNames(ctx context.Context, sshd string, ask func(context.Conte
 	if err != nil {
 		return "", err
 	}
-	unused := fmt.Errorf("sshd doesn't use the agent's %s in %s, as when one before it says none; remove that one", nameSetting, e.Path)
-	if e.Existed && string(e.Old) == string(e.New) {
-		return "", unused
+	has := nameCommands(ownSettings(e.Path, e.Old))
+	if string(e.Old) == string(e.New) || e.Path == SSHDDropIn && len(has) > 0 && !slices.Contains(has, used) {
+		return "", errNamesUnused
 	}
 	var unasked error
 	did, err := s.editOwn(ctx, sshd, conf, e, func(ctx context.Context) error {
@@ -318,7 +454,7 @@ func (s steps) setNames(ctx context.Context, sshd string, ask func(context.Conte
 		}
 		now, err := s.sshdSettings(ctx, sshd, opts)
 		if err == nil && now[strings.ToLower(nameSetting)] != s.names {
-			err = unused
+			err = errNamesUnused
 		}
 		return err
 	}, func(ctx context.Context) error {
@@ -359,6 +495,27 @@ func (s steps) othersNames(ctx context.Context, sshd string) bool {
 	conf, err := s.sshdSettings(ctx, sshd, opts)
 	command := conf[strings.ToLower(nameSetting)]
 	return err == nil && command != s.names && isNameLine(nameSetting+" "+command)
+}
+
+// othersUnread is what othersError says of sshd's settings as they are now,
+// "" for nothing.
+func (s steps) othersUnread(ctx context.Context) string {
+	sshd, err := s.sys.LookPath("sshd")
+	if err != nil {
+		return ""
+	}
+	opts, err := s.runningOptions()
+	if err != nil {
+		return ""
+	}
+	conf, err := s.sshdSettings(ctx, sshd, opts)
+	if err != nil {
+		return ""
+	}
+	if err = s.othersError(conf, opts); err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // dropNames takes the setting out again. The control server has
@@ -421,6 +578,10 @@ func (a *Agent) untrustedNames(ctx context.Context, s steps, id Identity, why er
 	_, other := errors.AsType[otherCAError](why)
 	if s.names != "" {
 		msg, _ := details(why)
+		if errors.Is(why, errUnseen) {
+			// It asks for a reload by hand, which isn't enough then.
+			msg = strings.TrimPrefix(s.othersUnread(ctx)+"; ", "; ") + msg
+		}
 		if _, err := a.tellNames(ctx, id, "", "sshd doesn't follow the SSH CA's keys: "+msg); err != nil {
 			if ctx.Err() == nil {
 				a.log.Warn("agent: telling the control server that certificates for this host have to name the login failed; trying again soon",
@@ -455,6 +616,7 @@ func (a *Agent) applyNames(ctx context.Context, s steps, id Identity) bool {
 		return false
 	}
 	a.namesRefused = time.Time{}
+	s.namesUnused = &a.namesUnused
 	did, err := s.hostNames(ctx, func(ctx context.Context, login, problem string) (bool, error) {
 		return a.tellNames(ctx, id, login, problem)
 	})

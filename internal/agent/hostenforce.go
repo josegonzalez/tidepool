@@ -419,6 +419,9 @@ func open(conf map[string]string) string {
 	return ""
 }
 
+// errPrincipals is that the host's own settings say which certificates log in.
+var errPrincipals = errors.New("sshd's AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand decides which certificates log in, and Tidepool's may not")
+
 // certsRefused is what in sshd's settings keeps the gateway's
 // certificates, which the keys caKeys sign, from logging in; nil for
 // nothing. They have the names that the agent's own command prints (names),
@@ -434,7 +437,7 @@ func certsRefused(conf map[string]string, caKeys []string, names string) error {
 	case strings.EqualFold(conf["pubkeyauthentication"], "no"):
 		return errors.New("sshd's PubkeyAuthentication is no")
 	case !none("authorizedprincipalsfile") || !none("authorizedprincipalscommand") && conf["authorizedprincipalscommand"] != names:
-		return errors.New("sshd's AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand decides which certificates log in, and Tidepool's may not")
+		return errPrincipals
 	case !lists("pubkeyacceptedalgorithms", ssh.CertAlgoED25519v01) || !lists("pubkeyacceptedkeytypes", ssh.CertAlgoED25519v01):
 		return errors.New("sshd's PubkeyAcceptedAlgorithms has no " + ssh.CertAlgoED25519v01)
 	}
@@ -848,7 +851,9 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	}
 	if out := gatewayUnheard(conf["listenaddress"]); out != nil && !s.socketKept() {
 		gateway = out
-	} else if gateway = certsRefused(conf, caKeys, s.names); gateway == nil {
+	} else if gateway = certsRefused(conf, caKeys, s.names); errors.Is(gateway, errPrincipals) {
+		gateway = cmp.Or(s.othersError(conf, opts), gateway)
+	} else if gateway == nil {
 		in, err := s.barred(ctx, conf)
 		if err != nil {
 			return nil, err
