@@ -823,13 +823,8 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	if err != nil {
 		return nil, err
 	}
-	if at := conf["listenaddress"]; at != "" && !slices.ContainsFunc(strings.Split(at, addrSep), takesGateway) && !s.socketKept() {
-		at = strings.ReplaceAll(at, addrSep, ", ")
-		if strings.Contains(at, " rdomain") {
-			gateway = &rdomainError{at}
-		} else {
-			gateway = fmt.Errorf("sshd's settings have it listen on %s, which leaves out %s, where the gateway's connections come in", at, sshdAddr)
-		}
+	if out := gatewayUnheard(conf["listenaddress"]); out != nil && !s.socketKept() {
+		gateway = out
 	} else if gateway = certsRefused(conf, caKeys, s.names); gateway == nil {
 		in, err := s.barred(ctx, conf)
 		if err != nil {
@@ -856,17 +851,71 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	return gateway, nil
 }
 
-// rdomainError is that sshd's settings have it listen for the gateway at
-// most on addresses with rdomain, which may take its connections or not.
-type rdomainError struct{ at string }
-
-func (e *rdomainError) Error() string {
-	return fmt.Sprintf("sshd's settings have it listen on %s, and none of these is %s or 0.0.0.0:22 without rdomain; the agent can't tell whether the gateway's connections, which come in on %s, reach an address with rdomain", e.at, sshdAddr, sshdAddr)
+// gatewayUnheard is why an sshd with these addresses of sshdSettings may
+// not take the connections to sshdAddr, nil when it does. Of two that
+// overlap it gets the one it binds first, and goes on without the other.
+// The two that takesGateway don't count against each other.
+func gatewayUnheard(at string) error {
+	if at == "" {
+		return nil
+	}
+	// sshd binds the last one that sshd -T prints without rdomain first,
+	// and before them all those with one that it prints before them.
+	var before, plain []string
+	for addr := range strings.SplitSeq(at, addrSep) {
+		switch {
+		case !strings.Contains(addr, " "):
+			plain = append(plain, addr)
+		case len(plain) == 0:
+			before = append(before, addr)
+		}
+	}
+	slices.Reverse(plain)
+	order := append(before, plain...)
+	list := strings.ReplaceAll(at, addrSep, ", ")
+	var first error
+	for i, addr := range order {
+		if !takesGateway(addr) {
+			continue
+		}
+		j := slices.IndexFunc(order[:i], func(o string) bool { return !takesGateway(o) && mayOverlap(o, addr) })
+		if j < 0 {
+			return nil
+		}
+		if first == nil {
+			first = &unsureError{fmt.Sprintf("sshd's settings have it listen on %s, and it may open %s first and then not get %s for the gateway's connections, which come in on %s; put ListenAddress %s before every other ListenAddress", list, order[j], addr, sshdAddr, sshdAddr)}
+		}
+	}
+	switch {
+	case first != nil:
+		return first
+	case strings.Contains(at, " rdomain"):
+		return &unsureError{fmt.Sprintf("sshd's settings have it listen on %s, and none of these is %s or 0.0.0.0:22 without rdomain; the agent can't tell whether the gateway's connections, which come in on %s, reach an address with rdomain", list, sshdAddr, sshdAddr)}
+	}
+	return fmt.Errorf("sshd's settings have it listen on %s, which leaves out %s, where the gateway's connections come in", list, sshdAddr)
 }
+
+// mayOverlap reports whether sshd may not get addr, one that takesGateway,
+// once it has other, which may have rdomain after it. An other that isn't
+// the machine's, or is in a VRF, leaves addr free, but the machine may get
+// the address later, and sshd -T doesn't tell a VRF from another device.
+func mayOverlap(other, addr string) bool {
+	other, _, _ = strings.Cut(other, " ")
+	o, err := netip.ParseAddrPort(other)
+	a := netip.MustParseAddrPort(addr)
+	return err == nil && o.Port() == a.Port() && o.Addr().Is4() &&
+		(o.Addr() == a.Addr() || o.Addr().IsUnspecified() || a.Addr().IsUnspecified())
+}
+
+// unsureError is that the agent can't tell whether sshd's settings have it
+// listen for the gateway.
+type unsureError struct{ why string }
+
+func (e *unsureError) Error() string { return e.why }
 
 // noLogin is what err, which keeps the gateway out or may do so, means.
 func noLogin(err error) string {
-	if _, ok := errors.AsType[*rdomainError](err); ok {
+	if _, ok := errors.AsType[*unsureError](err); ok {
 		return "the agent can't tell whether the gateway can log in"
 	}
 	return "the gateway can't log in"
