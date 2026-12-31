@@ -615,32 +615,45 @@ func TestHostAgentUntrustedNames(t *testing.T) {
 	e.namesPlan(&name)
 	var said []string
 	var fail error
+	tried := false
 	e.names = func(b gen.AgentHostNames) (bool, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if b.Login != nil {
+			tried = true
 			return true, nil
 		}
 		said = append(said, *b.Problem)
 		return false, fail
 	}
-	heard := func(what string) func() bool {
+	heardTwice := func(what string) func() bool {
 		return func() bool {
 			e.mu.Lock()
 			defer e.mu.Unlock()
-			return len(said) > 0 && strings.Contains(said[len(said)-1], what)
+			n := len(said)
+			return n > 1 && strings.Contains(said[n-2], what) && strings.Contains(said[n-1], what)
 		}
 	}
 	a := e.newHostAgent(t, t.TempDir(), "h1", HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill})
 	run(t, a)
-	eventually(t, "the setting", func() bool { return m.Read(SSHDDropIn) == hostDirective+namesLine })
+	// The names are in the drop-in before this, but an edit while the agent
+	// still checks that sshd has read them has it take them out again.
+	eventually(t, "a login tried with the names", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return tried
+	})
+	if got := m.Read(SSHDDropIn); got != hostDirective+namesLine {
+		t.Fatalf("tried a login with %q", got)
+	}
 	// Another CA's setting comes first; untold, the names stay.
 	e.mu.Lock()
 	fail = errors.New("boom")
 	e.mu.Unlock()
 	m.Write("/etc/ssh/own_ca.pub", "ssh-ed25519 AAAA own\n")
 	m.Write(SSHDConfig, "TrustedUserCAKeys /etc/ssh/own_ca.pub\n"+m.Read(SSHDConfig))
-	e.advanceUntil(t, "the other CA told", time.Minute, heard("sshd already trusts the CA keys in /etc/ssh/own_ca.pub"))
+	// The second plan says it once the first, which could take them out, is over.
+	e.advanceUntil(t, "the other CA told twice", time.Minute, heardTwice("sshd already trusts the CA keys in /etc/ssh/own_ca.pub"))
 	if m.Read(SSHDDropIn) != hostDirective+namesLine {
 		t.Errorf("untold, left %q", m.Read(SSHDDropIn))
 	}
