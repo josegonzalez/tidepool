@@ -69,6 +69,8 @@ type planned struct {
 	noV4 atomic.Bool
 	id   Identity
 	key  ssh.Signer
+	// wrote is refuses'.
+	wrote int
 }
 
 // dial reaches the fake sshd, which has the host key.
@@ -202,11 +204,14 @@ func (e *planned) inForce(what string) {
 	}
 }
 
-// refuses has two plans leave sshd alone and say why.
+// refuses has two plans leave sshd alone and say why. wrote is how often the
+// second changed its files.
 func (e *planned) refuses(why ...string) {
 	e.t.Helper()
 	for i := range 2 {
-		n := e.plan()
+		n := e.reloads()
+		e.wrote = e.writes()
+		n = e.reloads() - n
 		got := e.told()
 		if n != 0 || got.trust != "" || got.only || !got.closed || !strings.Contains(got.force, saysRead) || !strings.Contains(got.force, "Until this is fixed the gateway may not get in") {
 			e.t.Errorf("plan %d = %d reloads, %+v", i+1, n, got)

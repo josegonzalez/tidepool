@@ -272,7 +272,7 @@ func (s steps) setTrust(ctx context.Context, sshd string, orig []byte, e sshdEdi
 // sshd takes them and after says they do what they are for; otherwise it
 // puts the old file back. live, when it isn't nil, says the same of the
 // sshd that has read them, and it reads the old ones again when they
-// don't. It says what it did to sshd.
+// don't. It says what it did to sshd. Without after sshd isn't told.
 func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, live func(context.Context) error) (string, error) {
 	if err := s.beginEdit(e); err != nil {
 		return "", fmt.Errorf("noting the change of sshd's settings: %w", err)
@@ -311,6 +311,9 @@ func (s steps) editSSHD(ctx context.Context, sshd string, e sshdEdit, after, liv
 	out := newTail(maxStepOutput)
 	if err := s.runSSHD(ctx, out, sshd, "-t"); err != nil {
 		return fail(&outputError{err: fmt.Errorf("sshd refuses the new configuration, so the old one was put back: %w", err), output: out.String()})
+	}
+	if after == nil {
+		return "", s.endEdit()
 	}
 	if err := after(ctx); err != nil {
 		return fail(err)

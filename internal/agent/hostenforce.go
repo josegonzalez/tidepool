@@ -522,9 +522,71 @@ func closes(own []byte) bool {
 	return false
 }
 
-// closed reports whether the agent has settings of hostOnly in a file
-// that sshd reads.
+// closed reports whether the host is closed: the agent has settings of
+// hostOnly in a file that sshd reads, or the sshd that runs has read them,
+// also when they are gone since (closedName).
 func (s steps) closed() (bool, error) {
+	in, err := s.closesInFiles()
+	return in || err == nil && s.closedNoted(), err
+}
+
+// closedName is a file in the state directory that is there from when the
+// sshd that runs had read settings of hostOnly until it has read that the
+// host is open, as far as the agent knows. Without it, a host whose settings
+// a tool replaced would count as open, and be reloaded unchecked.
+const closedName = "sshd-closed"
+
+func (s steps) closedNoted() bool {
+	_, err := os.Stat(filepath.Join(s.stateDir, closedName))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// noteClosed keeps, once the gateway is the only way in, that the sshd that
+// runs has read settings of hostOnly. A closing that isn't finished doesn't
+// count. systemctl may return before an sshd whose sockets systemd holds has
+// started over, so for one of those only what it had read before the plan does.
+func (s steps) noteClosed() error {
+	if s.closedNoted() || s.way() != "" || s.socketKept() && s.readBefore != s.settingsStamp() {
+		return nil
+	}
+	return writeFile(s.stateDir, closedName, nil)
+}
+
+func (s steps) dropClosed() error {
+	if err := os.Remove(filepath.Join(s.stateDir, closedName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// seeOpened drops the note of closedName when somebody opened the host: the
+// settings are gone from sshd's files, and the sshd that has every socket on
+// sshdPort offers another way in (live). An idle socket of systemd's isn't
+// asked, which would start sshd.
+func (s steps) seeOpened(ctx context.Context, live func(context.Context) error) error {
+	if !s.closedNoted() {
+		return nil
+	}
+	if in, err := s.closesInFiles(); in || err != nil {
+		return err
+	}
+	ls, all := s.gatewaySSHD(), s.listeningSockets()
+	maps.DeleteFunc(all, func(_ string, port int) bool { return port != sshdPort })
+	if len(ls) == 0 {
+		return nil
+	}
+	if held, _ := s.socketsOf(ls[0].pid, all); len(held) < len(all) {
+		return nil
+	}
+	if _, ok := errors.AsType[*openError](live(ctx)); !ok {
+		return nil
+	}
+	return s.dropClosed()
+}
+
+// closesInFiles reports whether the agent has settings of hostOnly in a file
+// that sshd reads.
+func (s steps) closesInFiles() (bool, error) {
 	conf, own, err := s.readSSHDConfig()
 	if err != nil {
 		return false, err
@@ -870,6 +932,9 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 		return gateway, fmt.Errorf("a Match block of sshd's settings has %s, which wins for the logins it matches, and may leave them another way in or keep the gateway out; remove it from the block", in)
 	}
 	if o := open(conf); o != "" {
+		if in, err := s.closesInFiles(); err == nil && !in && s.closedNoted() {
+			return gateway, errLinesGone
+		}
 		where := "as from a setting before the agent's"
 		if slices.Contains(opts, "-o") {
 			where += ", or from the options it was started with"
@@ -954,17 +1019,28 @@ type openError struct{ why string }
 
 func (e *openError) Error() string { return e.why }
 
+// errLinesGone is that a closed host's settings of hostOnly aren't in sshd's
+// files any more.
+var errLinesGone = &openError{"the agent's lines that close the host are gone from sshd's files, and go back once gateway_only applies and the gateway can log in"}
+
 // hostOnly turns off every way in to the host but a certificate of the
 // SSH CA, once ready says the gateway can still use one, and live says it
 // of the sshd that runs after that. It says what it did, "" for nothing.
 // When sshd doesn't take the settings, or live fails, those before are
-// put back.
+// put back. A host that is closed already and lost the settings only gets
+// them back: onlyInForce has sshd read them, and an admin recovers it when
+// that fails.
 func (s steps) hostOnly(ctx context.Context, caKeys []string, ready, live func(context.Context) error) (string, error) {
 	sshd, err := s.sys.LookPath("sshd")
 	if err != nil {
 		return "", fmt.Errorf("finding sshd to check its settings: %w", err)
 	}
-	was, err := s.closed()
+	in, err := s.closesInFiles()
+	was := in || s.closedNoted()
+	if err == nil && was && !in && s.way() == wayOpening {
+		// The opening comes first (finishOpening).
+		return "", nil
+	}
 	if err != nil || was {
 		// Closed already: what is wrong is told (onlyInForce), and only
 		// settings that were changed, or that sshd no longer reads, are
@@ -1001,6 +1077,12 @@ func (s steps) hostOnly(ctx context.Context, caKeys []string, ready, live func(c
 	}
 	if err := ready(ctx); err != nil {
 		return "", err
+	}
+	if was && !in {
+		if _, err := s.editSSHD(ctx, sshd, e, nil, nil); err != nil {
+			return "", err
+		}
+		return "the lines that close the host were gone and are back (" + e.Path + ")", nil
 	}
 	if !was {
 		if err := s.setWay(wayClosing); err != nil {
@@ -1051,7 +1133,7 @@ func (s steps) hostOpen(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(es) == 0 && s.way() != wayOpening {
+	if len(es) == 0 && s.way() != wayOpening && !s.closedNoted() {
 		return "", s.setWay("")
 	}
 	if err := s.finishEdit(ctx); err != nil {
@@ -1077,7 +1159,12 @@ func (s steps) hostOpen(ctx context.Context) (string, error) {
 		did, where = append(did, d), append(where, e.Path)
 	}
 	read := func(ctx context.Context) error {
-		return s.readAnd(ctx, func(context.Context) error { return nil })
+		err := s.readAnd(ctx, func(context.Context) error { return nil })
+		if err != nil && s.waitsForLogin(ctx) {
+			// The sshd of the next login reads them.
+			return nil
+		}
+		return err
 	}
 	if len(es) == 0 && errors.Is(read(ctx), errUnread) {
 		var d string
@@ -1089,6 +1176,9 @@ func (s steps) hostOpen(ctx context.Context) (string, error) {
 	}
 	if err != nil {
 		return "", fmt.Errorf("the host's settings are its operator's again, but sshd may still take certificates only: %w", err)
+	}
+	if err := s.dropClosed(); err != nil {
+		return "", err
 	}
 	// Without the options of the running sshd, what its files say counts.
 	opts, _ := s.runningOptions()
@@ -1302,6 +1392,11 @@ func (a *Agent) enforce(ctx context.Context, s steps, id Identity, p gen.AgentHo
 		case err == nil, saidBy(serr, err):
 			err = serr
 		case refused(serr):
+			if r, ok := errors.AsType[*refusedError](serr); ok && errors.Is(r.why, errLinesGone) {
+				r.why = fmt.Errorf("%w, which fails now: %w", errLinesGone, err)
+				err = r
+				break
+			}
 			// What to do comes first, since the control server keeps only so much.
 			err = fmt.Errorf("%w; %w", serr, err)
 		}
@@ -1312,6 +1407,8 @@ func (a *Agent) enforce(ctx context.Context, s steps, id Identity, p gen.AgentHo
 	if s.way() == wayOpening {
 		// sshd may not have read yet that the host is open.
 		w.closed = true
+	} else if w.only {
+		err = errors.Join(err, s.noteClosed())
 	}
 	if ctx.Err() != nil {
 		return

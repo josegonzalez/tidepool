@@ -114,6 +114,9 @@ type steps struct {
 	// approved is the stamp of a closed host's settings that sshd may read
 	// (keepsClosed), "" for any.
 	approved string
+	// readBefore is the stamp of the settings that every sshd had read when
+	// the plan began (noteClosed).
+	readBefore string
 	// logins are the ones the gateway may use on a registered host.
 	logins hostLogins
 	// names is the command that has a registered host's sshd take only
