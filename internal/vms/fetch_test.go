@@ -745,3 +745,59 @@ func TestNoProviderMakesNothing(t *testing.T) {
 		}
 	}
 }
+
+// A second server's copy of a home, made once its module could be fetched
+// again, is deleted when the module no longer has volume-create for the
+// server's data volume.
+func TestCopiedHomeAfterAFailedFetch(t *testing.T) {
+	t.Parallel()
+	r := fetchEnv(t, "volume-create", "snapshot-create", "volume-from-snapshot", "volume-delete")
+	tpl := r.template("copy", `{"provider": "fake", "image": "x", "size": "small", "regions": ["local"],
+		"home": {"second_server": "snapshot_copy"}}`)
+	first, job := r.create(vms.CreateRequest{Template: tpl.ID, Name: "first"})
+	r.runOK(job)
+	r.snapshot(r.volumesOf(first.ID)[vms.VolumeHome].ID)
+	v, job := r.create(vms.CreateRequest{Template: tpl.ID, Name: "second"})
+	home := r.volumesOf(v.ID)[vms.VolumeHome]
+	r.log()
+	works := r.fails(providers.ModeVolumeFromSnapshot, 0)
+	if err := r.run(job); err == nil {
+		t.Error("the first attempt worked")
+	}
+	works()
+	r.lists("volume-from-snapshot", "volume-delete")
+	r.runOK(job)
+	r.runKind(vms.KindVolumeDelete)
+	wantList(t, "attempts", r.log(), "volume-from-snapshot fetch failed", "volume-from-snapshot", "create", "volume-delete")
+	if got, err := r.svc.GetVolume(r.ctx, home.ID); !errors.Is(err, vms.ErrVolumeNotFound) {
+		t.Errorf("copy = %+v, %v", got, err)
+	}
+}
+
+// A claimed server whose provider answers that it has no volumes, after an
+// attempt that may have made one, goes on without. That one is lost, and a
+// later server gets a new home.
+func TestClaimWithoutVolumes(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v, job := e.claimed()
+	e.fake.FailNext(providers.ModeVolumeCreate, timedOut(providers.ModeVolumeCreate), unsupported)
+	if err := e.run(job); err == nil {
+		t.Error("the first attempt worked")
+	}
+	e.runOK(job)
+	if n, planned := len(e.volumesOf(v.ID)), len(e.plan(v.ID).Volumes); n != 0 || planned != 0 {
+		t.Errorf("%d volumes, %d in the plan", n, planned)
+	}
+	e.terminated(v.ID)
+	if n := e.count(`SELECT count(*) FROM volumes WHERE state = 'lost' AND attached_vm_id IS NULL`); n != 1 {
+		t.Errorf("%d lost volumes", n)
+	}
+	// The provider is asked again once its answer is a day old.
+	e.clock.Advance(25 * time.Hour)
+	next, job := e.create(vms.CreateRequest{Template: "warm", Name: "later"})
+	e.runOK(job)
+	if home := e.volumesOf(next.ID)[vms.VolumeHome]; home.ProviderVolumeID == "" {
+		t.Error("the later server has no home")
+	}
+}

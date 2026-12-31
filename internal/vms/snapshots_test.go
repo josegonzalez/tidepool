@@ -673,3 +673,64 @@ func TestSnapshotCopyHome(t *testing.T) {
 		t.Error("the provider's copy is still there")
 	}
 }
+
+// A server whose data volume the provider answers it can't make goes on
+// without volumes. The copy of a home it got before that is deleted at the
+// provider, also one that only may have been made; a home of its owner's
+// stays.
+func TestCopiedHomeWhenDataIsUnsupported(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"copy", "copy that may exist", "own home"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			e := snapEnv(t)
+			tpl := e.template("copy", `{"provider": "fake", "image": "x", "size": "small", "regions": ["local"],
+				"home": {"second_server": "snapshot_copy"}}`)
+			first, job := e.create(vms.CreateRequest{Template: tpl.ID, Name: "first"})
+			e.runOK(job)
+			if how == "own home" {
+				e.terminated(first.ID) // The second server gets the home itself.
+			} else {
+				e.snapshot(e.volumesOf(first.ID)[vms.VolumeHome].ID)
+			}
+			v, job := e.create(vms.CreateRequest{Template: tpl.ID, Name: "second"})
+			// The home is there, and the data volume isn't yet.
+			e.fake.FailNext(providers.ModeVolumeCreate, errors.New("busy"))
+			if err := e.run(job); err == nil {
+				t.Fatal("the first attempt worked")
+			}
+			home := e.volumesOf(v.ID)[vms.VolumeHome]
+			if home.ProviderVolumeID == "" || home.Scratch != (how != "own home") {
+				t.Fatalf("home = %+v", home)
+			}
+			if how == "copy that may exist" {
+				e.exec(`UPDATE volumes SET provider_volume_id = NULL WHERE id = ?`, home.ID)
+			}
+			e.fake.FailNext(providers.ModeVolumeCreate, &providers.Error{Provider: "fake", Mode: providers.ModeVolumeCreate,
+				Kind: providers.KindUnsupported, Err: providers.ErrUnsupported})
+			e.runOK(job)
+			if n := len(e.volumesOf(v.ID)); n != 0 {
+				t.Errorf("the server has %d volumes", n)
+			}
+			e.fake.ForgetCalls()
+			e.terminated(v.ID)
+			e.runKind(vms.KindVolumeDelete)
+			deletes := 0
+			for _, c := range e.fake.Calls() {
+				if c.Mode == providers.ModeVolumeDelete && c.Labels[vms.LabelVolume] == home.ID {
+					deletes++
+				}
+			}
+			got, err := e.svc.GetVolume(e.ctx, home.ID)
+			if how == "own home" {
+				if err != nil || got.State != vms.VolumeAvailable || got.ProviderVolumeID != home.ProviderVolumeID || deletes != 0 {
+					t.Errorf("own home = %+v, %v, %d deletes", got, err, deletes)
+				}
+				return
+			}
+			if !errors.Is(err, vms.ErrVolumeNotFound) || deletes != 1 {
+				t.Errorf("copy = %+v, %v, %d deletes", got, err, deletes)
+			}
+		})
+	}
+}

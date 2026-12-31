@@ -700,18 +700,24 @@ func (s *Service) volumeMade(ctx context.Context, v VM, vol Volume, providerID s
 
 // noVolumes releases a server's volumes when its provider has none: the
 // ones never made are deleted, one an earlier attempt may have made is
-// kept as lost, and the server gets no home or data volume.
+// kept as lost, a snapshot_copy home, the server's own, is deleted, made
+// or not, and the server gets no home or data volume.
 func (s *Service) noVolumes(ctx context.Context, v VM) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ? AND o.provider_volume_id IS NULL`, v.ID)
+		vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ? AND (o.scratch = 1 OR o.provider_volume_id IS NULL)`, v.ID)
 		if err != nil {
 			return err
 		}
 		now := s.clock.Now().UTC()
 		expires := now.Add(s.dataExpiry(ctx, v))
 		for _, vol := range vols {
-			if err := s.dropUnmadeTx(ctx, tx, v, vol, now, expires); err != nil {
+			if vol.Scratch {
+				err = s.dropCopyTx(ctx, tx, v, vol)
+			} else {
+				err = s.dropUnmadeTx(ctx, tx, v, vol, now, expires)
+			}
+			if err != nil {
 				return err
 			}
 		}
