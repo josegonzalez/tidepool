@@ -703,27 +703,17 @@ func TestFilterPassesKeysOn(t *testing.T) {
 	if got := ls.filter([]byte("n")); string(got) != "\x1dn" || len(ls.asks) != 1 {
 		t.Errorf("an escape for another request: %q, %d waiting", got, len(ls.asks))
 	}
-	// It goes on even when it doesn't fit the read.
+	// What is typed after it follows it, and an escape alone sends nothing.
 	ls.asks = []*joinAsk{a}
-	ls.filter([]byte{escKey})
-	ls.drop(a)
-	tp := &tapped{tap: noTap{}}
+	up := &keptChannel{}
+	tp := &tapped{tap: noTap{}, up: up}
 	tp.live.Store(ls)
-	r := tapReader{tp, strings.NewReader("ab")}
-	p := make([]byte, 2)
-	n, err := r.Read(p)
-	if err != nil || string(p[:n]) != "\x1da" {
-		t.Fatalf("first read %q %v", p[:n], err)
+	if n, err := io.Copy(userInput{tp}, strings.NewReader("\x1d")); n != 1 || err != nil || up.String() != "" {
+		t.Errorf("an escape: %d %v, sent %q", n, err, up.String())
 	}
-	n, err = r.Read(p)
-	if err != nil || string(p[:n]) != "b" {
-		t.Fatalf("second read %q %v", p[:n], err)
-	}
-	if n, err := r.Read(p); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("third read %d %v", n, err)
-	}
-	if n, err := (tapReader{tp, strings.NewReader("x")}).Read(nil); n != 0 || err != nil {
-		t.Fatalf("empty read %d %v", n, err)
+	ls.drop(a)
+	if n, err := io.Copy(userInput{tp}, strings.NewReader("ab")); n != 2 || err != nil || up.String() != "\x1dab" {
+		t.Errorf("after an escape: %d %v, sent %q", n, err, up.String())
 	}
 }
 

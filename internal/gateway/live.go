@@ -867,28 +867,6 @@ func (ls *liveSession) filter(p []byte) []byte {
 	return out
 }
 
-// input sends a read-write joiner's input to the server, seen by the
-// session's watch as the session user's is; io.ErrClosedPipe once the
-// session user's input ended, which ends the server's, the watch ended
-// the session, or the gateway cut their connection off.
-func (ls *liveSession) input(p []byte) error {
-	t := ls.t
-	t.upMu.Lock()
-	if t.upEOF || t.byTap.Load() || t.cut() {
-		t.upMu.Unlock()
-		return io.ErrClosedPipe
-	}
-	err := t.tap.Input(p)
-	if err == nil {
-		_, err = t.up.Write(p)
-		t.upMu.Unlock()
-		return err
-	}
-	t.upMu.Unlock()
-	t.end(err)
-	return err
-}
-
 // LiveEvent is what a watcher sees: output (Data), or the session's
 // terminal size when Data is nil.
 type LiveEvent struct {
@@ -994,24 +972,29 @@ func (w *Watcher) Reason() string {
 // ErrReadOnly is Write's error for a view-only watcher.
 var ErrReadOnly = errors.New("gateway: the watcher joined view-only")
 
-// Write sends a read-write joiner's input to the session.
+// Write sends a read-write joiner's input to the server, seen by the
+// session's watch as the session user's is; io.ErrClosedPipe once the
+// joiner left, the session user's input ended, which ends the server's, the
+// watch ended the session, or the gateway cut their connection off.
 func (w *Watcher) Write(p []byte) (int, error) {
 	if !w.req.Write {
 		return 0, ErrReadOnly
 	}
-	w.mu.Lock()
-	done := w.done
-	w.mu.Unlock()
-	if done {
-		return 0, io.ErrClosedPipe
-	}
-	if err := w.ls.input(p); err != nil {
+	t := w.ls.t
+	if err := t.send(p, func() bool { return t.upEOF.Load() || w.left() }); err != nil {
 		if errors.Is(err, io.ErrClosedPipe) {
 			w.ls.leave(w, leaveReasonInput)
 		}
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// left reports whether the watch ended.
+func (w *Watcher) left() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.done
 }
 
 // Close leaves the session.

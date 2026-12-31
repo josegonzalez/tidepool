@@ -353,9 +353,7 @@ func TestJoinerInputAfterTheInputEnds(t *testing.T) {
 	}()
 	_ = l.owner.in.Close()
 	eventually(t, "the input's end", func() bool {
-		ls.t.upMu.Lock()
-		defer ls.t.upMu.Unlock()
-		return ls.t.upEOF
+		return ls.t.upEOF.Load()
 	})
 	close(stop)
 	<-done
@@ -398,9 +396,7 @@ func TestJoinerToldTheInputClosed(t *testing.T) {
 	l := newLiveEnv(t)
 	w := l.webWatch(l.vera, true)
 	ls := l.gw.lives.get(l.id)
-	ls.t.upMu.Lock()
-	ls.t.upEOF = true
-	ls.t.upMu.Unlock()
+	ls.t.upEOF.Store(true)
 	if _, err := w.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("write: %v", err)
 	}

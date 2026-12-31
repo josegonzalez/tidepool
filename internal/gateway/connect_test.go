@@ -103,7 +103,7 @@ func (tm *term) send(s string) {
 // status waits for the session to end and returns its exit status.
 func (tm *term) status() int {
 	tm.t.Helper()
-	err := <-tm.done
+	err := recv(tm.t, "the session's end", tm.done)
 	var ee *ssh.ExitError
 	switch {
 	case errors.As(err, &ee):

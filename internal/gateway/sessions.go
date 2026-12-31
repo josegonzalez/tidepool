@@ -457,14 +457,6 @@ func ptyGranted(tap SessionTap) {
 	}
 }
 
-// Input notes the user's input for the slot's idle timer.
-func (ct connTap) Input(p []byte) error {
-	if ct.slot != nil {
-		ct.slot.Input()
-	}
-	return ct.SessionTap.Input(p)
-}
-
 // Close stops the slot, and names it as why the session ended when it
 // ended it.
 func (ct connTap) Close(reason string) {
