@@ -42,7 +42,8 @@ func Quote(s string) string { return `"` + show(s, quoted, nil) + `"` }
 // only the first space stays, and none at the start or the end.
 func Name(s string) string { return show(s, name, nil) }
 
-// QuoteCut is Quote in at most limit bytes. When that isn't all of s, the
+// QuoteCut is Quote in at most limit bytes, of which it needs at least five:
+// what it cuts to nothing still has its quotes and dots. When that isn't all of s, the
 // quoted part ends at a character and has "..." after its quotes.
 func QuoteCut(s string, limit int) string {
 	q := Quote(s)

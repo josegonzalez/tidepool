@@ -222,3 +222,28 @@ func TestNamesWithSpaces(t *testing.T) {
 		lacks(t, w, ">"+name+"<")
 	}
 }
+
+// TestAssignedSetsAndKeys: permission sets assigned to a user, and a key in
+// the account's list, show the same names as elsewhere.
+func TestAssignedSetsAndKeys(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	user := adminUsersPage + "/" + s.user("admin").ID
+	for _, name := range []string{"ops team", "ops   team"} {
+		w := admin.send(http.MethodPost, adminSetsPage, url.Values{"name": {name}})
+		set, _, _ := strings.Cut(strings.TrimPrefix(w.Header().Get("Location"), adminSetsPage+"/"), "?")
+		if w := admin.send(http.MethodPost, user+"/permission-sets", url.Values{"set_id": {set}}); w.Code != http.StatusSeeOther {
+			t.Fatalf("assigning %q = %d", name, w.Code)
+		}
+	}
+	w := admin.send(http.MethodGet, user, nil)
+	expectPage(t, w, http.StatusOK, ">ops team</a>", `aria-label="Unassign ops team"`, `>ops \u0020\u0020team</a>`, `aria-label="Unassign ops \u0020\u0020team"`)
+	lacks(t, w, "ops   team")
+
+	key, _ := publicKey(t, "ada@laptop")
+	if w := admin.send(http.MethodPost, keysPage, url.Values{"public_key": {key}, "name": {"lap\u200btop   1"}}); w.Code != http.StatusSeeOther {
+		t.Fatalf("adding a key = %d", w.Code)
+	}
+	expectPage(t, admin.send(http.MethodGet, keysPage, nil), http.StatusOK, `data-label="Name">lap\u200btop \u0020\u00201</td>`, `Delete the key lap\u200btop \u0020\u00201?`)
+}

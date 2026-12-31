@@ -39,7 +39,7 @@
       <tbody role="rowgroup">
         {{- range .Keys}}
         <tr role="row">
-          <td role="cell" data-label="Name">{{if .Name}}{{.Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
+          <td role="cell" data-label="Name">{{if .Name}}{{named .Name}}{{else}}<span class="muted">No name</span>{{end}}</td>
           <td role="cell" data-label="Type">{{.Type}}</td>
           <td role="cell" data-label="Fingerprint" class="mono wrap">{{.Fingerprint}}</td>
           <td role="cell" data-label="Added"><time datetime="{{.Added.ISO}}">{{.Added.Text}}</time></td>

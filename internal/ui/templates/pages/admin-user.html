@@ -210,9 +210,9 @@
           {{- if .Direct}}
           <ul class="tag-list">
             {{- range .Direct}}
-            <li><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
+            <li><a href="/admin/permission-sets/{{.ID}}">{{named .Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
               <form method="post" action="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-post="/admin/users/{{$u.ID}}/permission-sets/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
-                <button class="btn btn-small" type="submit" aria-label="Unassign {{.Name}}">Unassign</button>
+                <button class="btn btn-small" type="submit" aria-label="Unassign {{named .Name}}">Unassign</button>
               </form>
             </li>
             {{- end}}
