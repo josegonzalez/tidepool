@@ -76,7 +76,8 @@ func (e *env) runKindAll(kind string, attempts int) {
 		for i := 1; i <= attempts; i++ {
 			j.Attempts = i
 			if i == attempts {
-				j.Attempts = max(i, j.MaxAttempts)
+				// Snapshots retry forever and count their own attempts.
+				j.Attempts = max(i, j.MaxAttempts, 3)
 			}
 			if e.svc.RunJob(e.t.Context(), j) == nil {
 				e.exec(`UPDATE jobs SET state = 'succeeded' WHERE id = ?`, j.ID)

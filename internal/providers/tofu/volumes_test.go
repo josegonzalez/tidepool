@@ -3,6 +3,7 @@ package tofu
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
@@ -356,26 +358,120 @@ func TestFakeVolumeRefusals(t *testing.T) {
 	h.r.opts.RunDir = filepath.Join(t.TempDir(), "missing", "runs")
 	_ = mustFail(t, h.r, volReq(providers.ModeVolumeCreate, ""), providers.KindUnsupported)
 
-	// A module.source module whose fetch fails, or that can't be fetched
-	// for want of a key, answers unsupported: support isn't known.
-	for _, behavior := range []string{"fail-init", "ok"} {
-		h = fake(t, nil, behavior, nil)
-		h.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: h.decl.Module.Timeout}
-		if behavior == "ok" {
-			h.r.opts.Key = nil
-		}
-		pe = mustFail(t, h.r, volReq(providers.ModeVolumeCreate, "volume:1"), providers.KindUnsupported)
-		if !errors.Is(pe, providers.ErrUnsupported) || pe.Degrades() || !strings.Contains(pe.Err.Error(), "couldn't be read") {
-			t.Errorf("%s: %v", behavior, pe)
-		}
-	}
 	// A fetched module is read for its tidepool.json: the fake fetches
 	// nothing, so it has none.
 	h = fake(t, nil, "ok", nil)
 	h.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: h.decl.Module.Timeout}
-	pe = mustFail(t, h.r, volReq(providers.ModeVolumeCreate, "volume:1"), providers.KindUnsupported)
-	if strings.Contains(pe.Err.Error(), "couldn't be read") {
-		t.Errorf("fetched: %v", pe)
+	_ = mustFail(t, h.r, volReq(providers.ModeVolumeCreate, "volume:1"), providers.KindUnsupported)
+}
+
+// holding is readiness for a fake that then waits: its connection is kept
+// until the test ends, which lets a fake that wasn't stopped go on.
+func holding(t *testing.T) (path string, wait func()) {
+	t.Helper()
+	path = filepath.Join(shortDir(t), "s")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return path, func() {
+		t.Helper()
+		_ = l.(*net.UnixListener).SetDeadline(clock.New().Now().Add(30 * time.Second))
+		c, err := l.Accept()
+		if err != nil {
+			t.Fatalf("the fake never became ready: %v", err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+}
+
+// A call that fails before the module's tidepool.json was read, for any of
+// the ten modes, fails as a create's does and says that support isn't
+// known.
+func TestSupportUnknown(t *testing.T) {
+	t.Parallel()
+	source := func(t *testing.T, clk clock.Clock, behavior string, vars map[string]string) *fakeRig {
+		f := fake(t, clk, behavior, vars)
+		f.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: f.decl.Module.Timeout}
+		return f
+	}
+	failed, keyless := source(t, nil, "fail-init", nil), source(t, nil, "ok", nil)
+	keyless.r.opts.Key = nil
+	n := 0
+	for _, m := range providers.Modes {
+		folder := folderOf(m)
+		if folder == "" {
+			continue
+		}
+		n++
+		rq := volReq(m, folder+":1")
+		pe := mustFail(t, failed.r, rq, providers.KindExit)
+		if !pe.SupportUnknown || !pe.Degrades() || pe.ExitCode != 1 || !strings.Contains(pe.Stderr, "init failed") {
+			t.Errorf("%s: %+v", m, pe)
+		}
+		// The catalog has no state, so it needs no key.
+		if folder != folderCatalog {
+			pe = mustFail(t, keyless.r, rq, providers.KindStart)
+			if !pe.SupportUnknown || !pe.Degrades() || !strings.Contains(pe.Error(), "started without a state key") {
+				t.Errorf("%s without a key: %+v", m, pe)
+			}
+		}
+	}
+	if calls := failed.calls(t); n != 10 || len(calls) != 10 {
+		t.Errorf("%d modes made %d runs", n, len(calls))
+	}
+
+	for name, c := range map[string]struct {
+		stop func(cancel func(), clk *clock.Fake)
+		kind providers.Kind
+	}{
+		"cancelled": {func(cancel func(), _ *clock.Fake) { cancel() }, providers.KindCancelled},
+		"timed out": {func(_ func(), clk *clock.Fake) { clk.Advance(time.Minute) }, providers.KindTimeout},
+	} {
+		clk := clock.NewFake(time.Unix(0, 0))
+		p, held := holding(t)
+		f := source(t, clk, "hang-init", map[string]string{"FAKE_READY": p})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.r.Call(ctx, volReq(providers.ModeVolumeDetach, "volume:1"))
+			done <- err
+		}()
+		held()
+		c.stop(cancel, clk)
+		select {
+		case err := <-done:
+			if pe, ok := errors.AsType[*providers.Error](err); !ok || pe.Kind != c.kind || !pe.SupportUnknown {
+				t.Errorf("%s: %+v", name, pe)
+			}
+		case <-clock.New().After(30 * time.Second):
+			t.Fatalf("%s: the call didn't end", name)
+		}
+	}
+
+	// One cancelled before it was begun.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for m, want := range map[providers.Mode]bool{providers.ModeVolumeCreate: true, providers.ModeCreate: false} {
+		_, err := failed.r.Call(gone, volReq(m, "volume:1"))
+		if pe, ok := errors.AsType[*providers.Error](err); !ok || pe.Kind != providers.KindCancelled || pe.SupportUnknown != want {
+			t.Errorf("%s, cancelled before: %+v", m, pe)
+		}
+	}
+
+	// A refusal once the file was read is an ordinary failure; a file that
+	// isn't valid says nothing.
+	f := fake(t, nil, "ok", nil)
+	f.r.opts.Key = nil
+	if pe := mustFail(t, f.r, volReq(providers.ModeVolumeDetach, "volume:1"), providers.KindStart); pe.SupportUnknown {
+		t.Errorf("listed, without a key: %+v", pe)
+	}
+	f.r.decl.Module.Path = bareModule(t)
+	writeFile(t, filepath.Join(f.r.decl.Module.Path, ManifestFile), `{`)
+	if pe := mustFail(t, f.r, volReq(providers.ModeVolumeDetach, "volume:1"), providers.KindStart); !pe.SupportUnknown {
+		t.Errorf("bad manifest: %+v", pe)
 	}
 }
 

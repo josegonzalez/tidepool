@@ -335,7 +335,7 @@ func (s *Service) takeHomeSnapshotTx(ctx context.Context, tx *sql.Tx, userID str
 		return n, nil
 	}
 	_, _, err = s.queue.EnqueueTx(ctx, tx, KindSnapshotCreate, snapshotPayload{SnapshotID: n.ID, Keep: keep, Excludes: o.excludes},
-		jobs.MaxAttempts(3))
+		jobs.RetryForever())
 	return n, err
 }
 
@@ -484,7 +484,7 @@ func (s *Service) runSyncSnapshotCreate(ctx context.Context, job jobs.Job, n Sna
 		err = s.measurePool(ctx, n.OwnerID)
 	}
 	if err != nil {
-		if !errors.Is(err, errNothingPushed) && !lastAttempt(ctx, job, err) {
+		if !errors.Is(err, errNothingPushed) && !restoreGiveUp(ctx, job, err) {
 			return err
 		}
 		return s.syncSnapshotFailed(ctx, n, err)

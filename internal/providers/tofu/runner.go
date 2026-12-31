@@ -126,7 +126,9 @@ var (
 // Call runs the module for req.
 func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	if err := ctx.Err(); err != nil {
-		return providers.Response{}, r.fail(req.Mode, providers.KindCancelled, 0, "", err)
+		perr := r.fail(req.Mode, providers.KindCancelled, 0, "", err)
+		perr.SupportUnknown = folderOf(req.Mode) != ""
+		return providers.Response{}, perr
 	}
 	switch req.Mode {
 	case providers.ModeCreate, providers.ModeStart, providers.ModeStop, providers.ModeStatus, providers.ModeDestroy:

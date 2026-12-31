@@ -12,6 +12,8 @@ package tofu
 //	big-log         apply writes more than MaxStderr bytes ending in
 //	                "THE END" to stderr and exits 1
 //	fail-init       init exits 1
+//	hang-init       init connects to FAKE_READY, then waits to be killed, or
+//	                for the connection to be closed
 //	fail-output     output exits 1
 //	big-output      output writes more than MaxResponse bytes
 //	hang            apply connects to FAKE_READY, then waits to be killed
@@ -23,6 +25,7 @@ package tofu
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -142,6 +145,11 @@ func fakeTofu(behavior string) int {
 		// OpenTofu names the source it copies, which can hold
 		// credentials.
 		fmt.Fprintf(os.Stderr, "init failed: %s\n", os.Getenv("TF_CLI_ARGS_init"))
+		return 1
+	case cmd == "init" && behavior == "hang-init":
+		if c, err := net.Dial("unix", os.Getenv("FAKE_READY")); err == nil {
+			_, _ = io.Copy(io.Discard, c)
+		}
 		return 1
 	case cmd == "output" && behavior == "fail-output":
 		return 1

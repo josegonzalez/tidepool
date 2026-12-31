@@ -283,7 +283,7 @@ func (s *Service) takeSnapshotTx(ctx context.Context, tx *sql.Tx, vol Volume, ke
 	if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "snapshot.create", Target: snapshotTarget(n), Details: details}); err != nil {
 		return Snapshot{}, err
 	}
-	_, _, err := s.queue.EnqueueTx(ctx, tx, KindSnapshotCreate, snapshotPayload{SnapshotID: n.ID, Keep: keep}, jobs.MaxAttempts(3))
+	_, _, err := s.queue.EnqueueTx(ctx, tx, KindSnapshotCreate, snapshotPayload{SnapshotID: n.ID, Keep: keep}, jobs.RetryForever())
 	return n, err
 }
 
@@ -306,7 +306,7 @@ func (s *Service) callFor(ctx context.Context, providerID, region, resource stri
 	req.Region = region
 	resp, err := s.provs.Call(ctx, name, resource, req)
 	if errors.Is(err, providers.ErrDegraded) {
-		return resp, jobs.Hold(name)
+		return resp, fmt.Errorf("%w: %w", jobs.Hold(name), err)
 	}
 	return resp, err
 }
@@ -345,6 +345,9 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 		return s.runSyncSnapshotCreate(ctx, job, n, p)
 	}
 	vol, err := s.GetVolume(ctx, n.VolumeID)
+	if err != nil && !errors.Is(err, ErrVolumeNotFound) {
+		return err
+	}
 	if err != nil || vol.ProviderVolumeID == "" {
 		return s.snapshotFailed(ctx, n, "its volume is gone", false)
 	}
@@ -363,7 +366,7 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 		msg := err.Error()
 		if errors.Is(err, providers.ErrUnsupported) {
 			msg = "the provider can't take snapshots"
-		} else if !lastAttempt(ctx, job, err) {
+		} else if !restoreGiveUp(ctx, job, err) {
 			return err
 		}
 		return s.snapshotFailed(ctx, n, msg, mayHaveMade(err))
@@ -759,17 +762,23 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		return nil
 	}
 	n, err := s.GetSnapshot(ctx, vol.SourceSnapshotID)
+	if err != nil && !errors.Is(err, ErrSnapshotNotFound) {
+		return err
+	}
 	if err != nil || n.ProviderSnapshotID == "" || n.State != SnapshotAvailable {
 		return s.restoreFailed(ctx, vol, "its snapshot is gone", false)
 	}
-	if _, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = coalesce(create_called_at, ?) WHERE id = ?`,
-		s.clock.Now().UTC(), vol.ID); err != nil {
+	first, err := s.markCreateCalled(ctx, vol.ID)
+	if err != nil {
 		return err
 	}
 	req := providers.Request{Mode: providers.ModeVolumeFromSnapshot, SnapshotID: n.ProviderSnapshotID,
 		Labels: map[string]string{LabelInstallation: s.installation, LabelVolume: vol.ID},
 		Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
 	resp, err := s.callFor(ctx, vol.ProviderID, vol.Region, volumeResource(vol.ID), req)
+	if uerr := s.unmarkCreate(ctx, vol.ID, first, err); uerr != nil {
+		return uerr
+	}
 	if _, held := jobs.IsHold(err); held {
 		return err
 	}

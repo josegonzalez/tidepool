@@ -593,12 +593,8 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			return false, err
 		}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
-		if first && definite(err) {
-			// The provider answered that it made nothing.
-			if _, err := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`,
-				vol.ID); err != nil {
-				return false, err
-			}
+		if uerr := s.unmarkCreate(ctx, vol.ID, first, err); uerr != nil {
+			return false, uerr
 		}
 		if req.Mode == providers.ModeVolumeFromSnapshot && errors.Is(err, providers.ErrUnsupported) {
 			return false, jobs.Permanent(jobs.Safe(errors.New("the provider can't make a volume from a snapshot")))
@@ -635,13 +631,33 @@ func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error)
 	return n == 1, nil
 }
 
+// unmarkCreate forgets that volume-create was called for the volume when
+// that call, the first one, failed with err and made nothing: the provider
+// said so, or it is degraded and wasn't asked. An earlier call's mark stays.
+func (s *Service) unmarkCreate(ctx context.Context, id string, first bool, err error) error {
+	if !first || !definite(err) && !errors.Is(err, providers.ErrDegraded) {
+		return nil
+	}
+	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`, id)
+	return err
+}
+
 // definite reports whether a provider call failed with an answer that
 // it did nothing: an error from the provider that isn't a timeout, a
 // cancellation or a response that couldn't be read, any of which may
-// follow a change the provider made.
+// follow a change the provider made, or any from before the provider
+// could begin (supportUnknown).
 func definite(err error) bool {
 	perr, ok := errors.AsType[*providers.Error](err)
-	return ok && perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse
+	return ok && (perr.SupportUnknown ||
+		perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse)
+}
+
+// supportUnknown reports whether a provider call failed before it was
+// known whether the provider supports the mode.
+func supportUnknown(err error) bool {
+	perr, ok := errors.AsType[*providers.Error](err)
+	return ok && perr.SupportUnknown
 }
 
 // volumeResource is a volume's provider resource (§7.3.2).
@@ -846,8 +862,9 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 		}
 		unsupported := errors.Is(err, providers.ErrUnsupported)
 		// One that failed may have the mode, whatever it lists: the next
-		// attempt stops first. One cut short with the job says nothing.
-		if err == nil || unsupported || ctx.Err() == nil {
+		// attempt stops first. One cut short with the job, or from before
+		// the mode's support was known, says nothing.
+		if err == nil || unsupported || ctx.Err() == nil && !supportUnknown(err) {
 			s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
 		}
 		switch {

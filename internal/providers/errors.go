@@ -50,6 +50,10 @@ type Error struct {
 	// MaxStderr bytes, for the progress log. It is the provider's own
 	// text and may hold anything the provider printed.
 	Stderr string
+	// SupportUnknown marks a call that failed before it was known whether
+	// the provider supports the mode, as when an OpenTofu module couldn't
+	// be fetched: the provider did nothing, and may not have the mode.
+	SupportUnknown bool
 	// Err is the underlying error.
 	Err error
 }

@@ -20,10 +20,9 @@ import (
 
 // optional runs a mode beyond a server's own. A module.path module's
 // tidepool.json is read before anything is made, so an unsupported mode
-// is answered at once. A module.source module has to be fetched first;
-// a call that fails before its tidepool.json can be read answers
-// unsupported too, since support isn't known, and doesn't count against
-// the provider's health.
+// is answered at once. A module.source module has to be fetched first. A
+// call that fails before the file was read fails as any other does, with
+// SupportUnknown set: it says nothing of whether the module has the mode.
 func (r *Runner) optional(ctx context.Context, req providers.Request) (providers.Response, error) {
 	folder := folderOf(req.Mode)
 	source := r.decl.Module.Source != ""
@@ -35,9 +34,8 @@ func (r *Runner) optional(ctx context.Context, req providers.Request) (providers
 	c, err := r.begin(ctx, req, nil)
 	defer c.end()
 	if err != nil {
-		if source {
-			return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, script.ExitUnsupported, c.logTail(),
-				fmt.Errorf("%w: the module's %s couldn't be read: %w", providers.ErrUnsupported, ManifestFile, err))
+		if perr, ok := errors.AsType[*providers.Error](err); ok {
+			perr.SupportUnknown = source
 		}
 		return providers.Response{}, err
 	}
@@ -100,7 +98,9 @@ func (r *Runner) modes(ctx context.Context, req providers.Request) (providers.Re
 func (r *Runner) supports(req providers.Request, folder, dir string, strict bool, log string) error {
 	supported, err := readManifest(dir, strict)
 	if err != nil {
-		return r.fail(req.Mode, providers.KindStart, 0, log, err)
+		perr := r.fail(req.Mode, providers.KindStart, 0, log, err)
+		perr.SupportUnknown = true
+		return perr
 	}
 	if !supported[req.Mode] {
 		return r.fail(req.Mode, providers.KindUnsupported, script.ExitUnsupported, "", providers.ErrUnsupported)
