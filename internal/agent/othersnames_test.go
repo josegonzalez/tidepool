@@ -163,10 +163,102 @@ func TestOthersErrorFits(t *testing.T) {
 			t.Errorf("%s: %d bytes: %s\n%s", second, len(advice), advice, kept)
 		}
 	}
+	// So is what to do before a none is removed, with both hosts' lines.
+	conf["authorizedprincipalscommand"] = "none"
+	hidden := s.hiddenLines(conf, nil)
+	if !strings.Contains(hidden, id("a")) || !strings.Contains(hidden, id("b")) {
+		t.Errorf("behind none: %q", hidden)
+	}
+	for _, text := range []string{cantReload + s.othersAdvice(conf, nil), errUnread.Error() + "; " + hidden,
+		"sshd doesn't follow the SSH CA's keys: " + hidden + "; " + errUnseen.Error()} {
+		if !strings.Contains(text[:min(len(text), 1024)], hidden) {
+			t.Errorf("behind none, cut: %s", text)
+		}
+	}
+	conf["authorizedprincipalscommand"] = nameCommand(id("a"))
 	// This host's lines stay, also in the other file.
 	m.Write(SSHDDropIn, hostDirective+namesLine)
 	if err := s.othersError(conf, nil); err == nil || strings.Contains(err.Error(), SSHDDropIn) || !strings.Contains(err.Error(), SSHDConfig) {
 		t.Errorf("one file: %v", err)
+	}
+}
+
+// TestPlanOthersNamesSpaced: sshd says a command with the spaces it has in
+// the file. Another host's is replaced all the same, or named as it is there.
+func TestPlanOthersNamesSpaced(t *testing.T) {
+	t.Parallel()
+	hosts := closedHosts(t, testName)
+	for _, line := range []string{"AuthorizedPrincipalsCommand /bin/echo  tidepool:host:h2:%u", "authorizedprincipalscommand\t/bin/echo\ttidepool:host:h2:%u"} {
+		for _, closed := range []bool{true, false} {
+			for _, unsafe := range []bool{true, false} {
+				e := hosts(t)
+				if !closed {
+					e.p.Enforcement = gen.AgentHostPlanEnforcementDirectAllowed
+					e.plan()
+				}
+				if unsafe {
+					e.m.Write(portStartFile, "0\n")
+				}
+				e.edit(func() {
+					e.m.Write(SSHDDropIn, strings.Replace(e.m.Read(SSHDDropIn), nameSetting+" "+nameCommand(testName), line, 1))
+				})
+				e.plan()
+				switch said := e.a.namesSaid; {
+				case unsafe && (!e.has(line) || !strings.Contains(said, `take out "`+line+`" in `+SSHDDropIn) || strings.Contains(e.told().force, `take out "`+line+`" in `) != closed):
+					t.Errorf("%q, closed %v: said %q, %+v", line, closed, said, e.told())
+				case !unsafe && (!e.has(namesLine) || e.has(":h2:") || said != ""):
+					t.Errorf("%q, closed %v: left %q, said %q", line, closed, e.m.Read(SSHDDropIn), said)
+				}
+			}
+		}
+	}
+}
+
+// TestPlanOthersBehindNone: where the agent can't have sshd reload, it says
+// that another host's lines go before a none that hides them.
+func TestPlanOthersBehindNone(t *testing.T) {
+	t.Parallel()
+	const none = nameSetting + " none\n"
+	want := "; before you remove any AuthorizedPrincipalsCommand none, " + takeOut(SSHDDropIn) + ": they would keep the gateway out"
+	hosts := closedHosts(t, testName)
+	for _, closed := range []bool{true, false} {
+		e := hosts(t)
+		if !closed {
+			e.p.Enforcement = gen.AgentHostPlanEnforcementDirectAllowed
+			e.plan()
+		}
+		e.m.Write(portStartFile, "0\n")
+		e.others()
+		e.top(none)
+		first := cantReload
+		if closed {
+			first = errUnread.Error()
+		}
+		if e.plan(); e.a.namesSaid != first+want {
+			t.Errorf("closed %v, unread: said %q", closed, e.a.namesSaid)
+		}
+		e.byHand()
+		if e.plan(); e.a.namesSaid != cantReload+want {
+			t.Errorf("closed %v, read: said %q", closed, e.a.namesSaid)
+		}
+		if closed {
+			continue
+		}
+		e.note()
+		problem := ""
+		e.names = func(b gen.AgentHostNames) (bool, error) {
+			problem = *b.Problem
+			return false, nil
+		}
+		if e.plan(); !strings.HasPrefix(problem, "sshd doesn't follow the SSH CA's keys"+strings.Replace(want, ";", ":", 1)+"; ") {
+			t.Errorf("unconfirmed: %q", problem)
+		}
+	}
+	// An option for none is what has to go then, after them.
+	s, m, _ := namingHost(t, included)
+	m.Write(SSHDDropIn, hostDirective+strings.Replace(namesLine, ":h1:", ":h2:", 1))
+	if got := s.hiddenLines(map[string]string{"authorizedprincipalscommand": "none"}, []string{"-o", nameSetting + "=none"}); got != s.outranked(errNamesOption).Error() || !strings.Contains(got, ":h2:") {
+		t.Errorf("an option: %q", got)
 	}
 }
 

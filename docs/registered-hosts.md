@@ -97,7 +97,7 @@ If the machine was registered before, its sshd may still have the old registrati
 3. Check with `sshd -t` that sshd takes its settings, and check that they still let you and the gateway in.
 4. Reload sshd. A reload or a restart before you have taken the lines out doesn't help.
 
-An `AuthorizedPrincipalsCommand none` before Tidepool's lines, or an option for it that sshd was started with, wins over them, and `tidepool hosts show` says so. If it names lines of an old registration too, take those out first. Then remove the setting or the option. Where the agent can reload sshd, it sets its own lines within 5 minutes, or within an hour if it didn't see the change.
+An `AuthorizedPrincipalsCommand none` before Tidepool's lines, or an option for it that sshd was started with, wins over them, and `tidepool hosts show` says so. If the files still have lines of an old registration, it names those as well, also where the agent can't reload sshd. Take them out before you remove the setting or the option, or the gateway can't get in after the next reload. Where the agent can reload sshd, it sets its own lines within 5 minutes, or within an hour if it didn't see the change.
 
 If you register a machine twice, with an agent and as an agentless host on the same sshd, the agent doesn't set the lines, or takes them out within 5 minutes, as they would refuse the users of the agentless one. It goes by the SSH host key you pasted or accepted for the agentless host.
 

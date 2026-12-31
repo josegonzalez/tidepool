@@ -533,8 +533,13 @@ func (m *Machine) readSSHD(p string, out map[string]string) {
 				}
 			}
 		default:
-			if _, ok := out[name]; !ok {
-				out[name] = strings.Join(w[1:], " ")
+			if _, ok := out[name]; ok {
+				continue
+			}
+			out[name] = strings.Join(w[1:], " ")
+			if strings.HasSuffix(name, "command") {
+				// sshd keeps the rest of the line as it is.
+				out[name] = strings.TrimLeft(strings.TrimSpace(line)[len(name):], " \t=")
 			}
 		}
 	}

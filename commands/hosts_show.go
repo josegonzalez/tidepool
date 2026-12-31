@@ -136,7 +136,7 @@ func principalsText(h gen.Host) string {
 	} else {
 		need += " with"
 	}
-	return need + " these lines, above any Match block (reload sshd after):\n  " + strings.Join(*h.PrincipalsLines, "\n  ")
+	return need + " these lines, above any Match block (check that sshd -t takes them and that you and the gateway can still get in, then reload sshd):\n  " + strings.Join(*h.PrincipalsLines, "\n  ")
 }
 
 // hostLoginsText lists logins of the caller's, or that they may ask for.

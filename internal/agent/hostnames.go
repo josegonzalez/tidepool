@@ -86,14 +86,15 @@ func nameLines(own []byte) string {
 	return out.String()
 }
 
-// nameCommands are the commands of nameLines, as sshd says them.
-func nameCommands(own []byte) (out []string) {
+// nameLine is the first of nameLines with setting, as it is there, and its
+// value with one space between words; "" for none.
+func nameLine(own []byte, setting string) (line, value string) {
 	for line := range strings.Lines(nameLines(own)) {
-		if w := sshdWords(line); strings.EqualFold(w[0], nameSetting) {
-			out = append(out, strings.Join(w[1:], " "))
+		if w := sshdWords(line); strings.EqualFold(w[0], setting) {
+			return strings.TrimSpace(line), strings.Join(w[1:], " ")
 		}
 	}
-	return out
+	return "", ""
 }
 
 // withNames is the agent's settings with these lines of nameDirectives, in
@@ -207,6 +208,9 @@ func (s steps) applyNames(ctx context.Context, tell tellNames, lost func(why err
 	if closed, err := s.closed(); err != nil {
 		return "", err
 	} else if closed && !s.loaded() && !s.othersNames(ctx, sshd) {
+		if hidden := s.hiddenLines(conf, opts); hidden != "" {
+			return "", fmt.Errorf("%w; %s", errUnread, hidden)
+		}
 		return "", errUnread
 	}
 	if !s.canReload(ctx) {
@@ -306,14 +310,14 @@ func (s steps) othersLines() string {
 	var lines []string
 	user := ""
 	for _, f := range files {
-		c := nameCommands(f.settings)
-		if len(c) == 0 || c[0] == s.names {
+		line, command := nameLine(f.settings, nameSetting)
+		if line == "" || command == s.names {
 			continue
 		}
-		if strings.Contains(nameLines(f.settings), nameUserSetting) {
-			user = `, with "` + nameUserSetting + " " + nameUser + `" unless another command needs it`
+		if u, _ := nameLine(f.settings, nameUserSetting); u != "" {
+			user = `, with "` + u + `" unless another command needs it`
 		}
-		l := `"` + nameSetting + " " + c[0] + `" in `
+		l := `"` + line + `" in `
 		if i := slices.IndexFunc(lines, func(o string) bool { return strings.HasPrefix(o, l) }); i >= 0 {
 			lines[i] += " and " + f.path
 		} else {
@@ -327,11 +331,28 @@ func (s steps) othersLines() string {
 	return "take out " + strings.Join(lines, ", and ") + user + ", or if certificate_names is host, put this host's there"
 }
 
+// hiddenLines is what to do before a none is removed that keeps sshd from
+// using another host's lines, "" for nothing. sshd says none, too, when it
+// has no command.
+func (s steps) hiddenLines(conf map[string]string, opts []string) string {
+	lines := s.othersLines()
+	switch {
+	case lines == "" || s.names == "" || !strings.EqualFold(conf[strings.ToLower(nameSetting)], "none"):
+		return ""
+	case namesOption(opts):
+		return s.outranked(errNamesOption).Error()
+	}
+	return "before you remove any " + nameSetting + " none, " + lines + ": they would keep the gateway out"
+}
+
 // othersAdvice ends an error on a host whose sshd the agent can't reload
-// with othersError and what comes after it.
+// with othersError and what comes after it, or hiddenLines.
 func (s steps) othersAdvice(conf map[string]string, opts []string) string {
 	err := s.othersError(conf, opts)
 	if err == nil {
+		if hidden := s.hiddenLines(conf, opts); hidden != "" {
+			return "; " + hidden
+		}
 		return ""
 	}
 	return "; " + err.Error() + ". After that, " + byHandFirst + "reload sshd by hand. Before that, a reload or restart keeps the gateway out"
@@ -425,8 +446,8 @@ func (s steps) namesReady(ctx context.Context, sshd string) (map[string]string, 
 
 // setNames puts the setting in place and keeps it unless ask says that sshd
 // refuses the host's certificates. used is the command that sshd would use
-// now: when the drop-in has another, its place isn't the first. The block of
-// sshd_config moves to the top.
+// now: when that is none though the drop-in has one, its place isn't the
+// first. The block of sshd_config moves to the top.
 func (s steps) setNames(ctx context.Context, sshd, used string, ask func(context.Context) error) (string, error) {
 	conf, own, err := s.readSSHDConfig()
 	if err != nil {
@@ -442,8 +463,8 @@ func (s steps) setNames(ctx context.Context, sshd, used string, ask func(context
 	if err != nil {
 		return "", err
 	}
-	has := nameCommands(ownSettings(e.Path, e.Old))
-	if string(e.Old) == string(e.New) || e.Path == SSHDDropIn && len(has) > 0 && !slices.Contains(has, used) {
+	has, _ := nameLine(ownSettings(e.Path, e.Old), nameSetting)
+	if string(e.Old) == string(e.New) || e.Path == SSHDDropIn && has != "" && strings.EqualFold(used, "none") {
 		return "", errNamesUnused
 	}
 	var unasked error
@@ -497,8 +518,8 @@ func (s steps) othersNames(ctx context.Context, sshd string) bool {
 	return err == nil && command != s.names && isNameLine(nameSetting+" "+command)
 }
 
-// othersUnread is what othersError says of sshd's settings as they are now,
-// "" for nothing.
+// othersUnread is what othersError or hiddenLines says of sshd's settings as
+// they are now, "" for nothing.
 func (s steps) othersUnread(ctx context.Context) string {
 	sshd, err := s.sys.LookPath("sshd")
 	if err != nil {
@@ -513,7 +534,7 @@ func (s steps) othersUnread(ctx context.Context) string {
 		return ""
 	}
 	if err = s.othersError(conf, opts); err == nil {
-		return ""
+		return s.hiddenLines(conf, opts)
 	}
 	return err.Error()
 }
