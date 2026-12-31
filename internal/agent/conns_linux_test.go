@@ -31,8 +31,8 @@ import (
 // of its own sets it (test/e2e).
 const realSSHD = "TIDEPOOL_TEST_REAL_SSHD"
 
-// realSSHDLogins has the test revoke that many logins as they succeed,
-// more than the suite has time for.
+// realSSHDLogins is how many logins the test revokes as they succeed,
+// 1000 when it isn't set. CI makes fewer.
 const realSSHDLogins = "TIDEPOOL_TEST_REAL_SSHD_LOGINS"
 
 // sshdLogin is the account TestEndConnectionsWithSSHD logs in to.
@@ -74,9 +74,6 @@ func startRealSSHD(t *testing.T, opts ...string) (int, ssh.Signer, string) {
 		t.Fatal(err)
 	}
 	args := []string{"-E", "/tmp/sshd.log", "-o", "PidFile=" + SSHDPIDFile, "-o", "AuthorizedKeysFile=" + keys + " " + AuthorizedKeysDir + "/%u", "-o", "AllowTcpForwarding=yes"}
-	if len(opts) == 0 {
-		opts = []string{"-o", "MaxStartups=500"}
-	}
 	args = append(args, opts...)
 	// From 9.8 on sshd turns away an address whose logins fail.
 	if exec.Command(sshd, "-t", "-o", "PerSourcePenalties=no").Run() == nil { //nolint:gosec // G204: the system's sshd
@@ -112,14 +109,17 @@ func startRealSSHD(t *testing.T, opts ...string) (int, ssh.Signer, string) {
 
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// login connects to the real sshd with dial and logs in.
+// login connects to the real sshd with dial and logs in. The key exchange
+// is a cheap one: most of the time of TestEndConnectionsWithSSHD goes into
+// sshd's work for each login.
 func login(dial dialFunc, key ssh.Signer) (*ssh.Client, error) {
 	nc, err := dial(context.Background(), "tcp", "127.0.0.1:22")
 	if err != nil {
 		return nil, err
 	}
 	c, chans, reqs, err := ssh.NewClientConn(nc, "127.0.0.1:22", &ssh.ClientConfig{User: sshdLogin,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()}) // #nosec G106 -- the test's own sshd.
+		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeECDHP256}},
+		Auth:   []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()}) // #nosec G106 -- the test's own sshd.
 	if err != nil {
 		_ = nc.Close()
 		return nil, err
@@ -231,7 +231,8 @@ func TestEndConnectionsWithSSHD(t *testing.T) { //nolint:paralleltest // one ssh
 	if os.Getenv(realSSHD) == "" {
 		t.Skip("run in a container of its own, by the e2e suite")
 	}
-	uid, key, keys := startRealSSHD(t)
+	// With one host key, sshd has less to do for each login.
+	uid, key, keys := startRealSSHD(t, "-o", "MaxStartups=500", "-o", "HostKey=/etc/ssh/ssh_host_ed25519_key")
 	g := newGatewayConns(HostSystem{}, clock.New(), slog.New(slog.NewTextHandler(t.Output(), nil)))
 	end := func() {
 		if r := g.revoke(sshdLogin, uid).finish(); r.unsure > 0 {
@@ -319,7 +320,10 @@ func TestEndConnectionsWithSSHD(t *testing.T) { //nolint:paralleltest // one ssh
 	if s := os.Getenv(realSSHDLogins); s != "" {
 		var err error
 		if logins, err = strconv.Atoi(s); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", realSSHDLogins, err)
+		}
+		if logins < 1 {
+			t.Fatalf("%s is %d, want at least 1", realSSHDLogins, logins)
 		}
 	}
 	allowed, err := os.ReadFile(keys)
