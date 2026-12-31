@@ -699,16 +699,24 @@ func (s *Service) volumeMade(ctx context.Context, v VM, vol Volume, providerID s
 }
 
 // noVolumes releases a server's volumes when its provider has none: the
-// ones never made are deleted, and the server gets no home or data
-// volume.
+// ones never made are deleted, one an earlier attempt may have made is
+// kept as lost, and the server gets no home or data volume.
 func (s *Service) noVolumes(ctx context.Context, v VM) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.st.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE attached_vm_id = ? AND provider_volume_id IS NULL`, v.ID); err != nil {
+		vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ? AND o.provider_volume_id IS NULL`, v.ID)
+		if err != nil {
 			return err
 		}
+		now := s.clock.Now().UTC()
+		expires := now.Add(s.dataExpiry(ctx, v))
+		for _, vol := range vols {
+			if err := s.dropUnmadeTx(ctx, tx, v, vol, now, expires); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET attached_vm_id = NULL, state = 'available', updated_at = ?
-			WHERE attached_vm_id = ?`, s.clock.Now().UTC(), v.ID); err != nil {
+			WHERE attached_vm_id = ?`, now, v.ID); err != nil {
 			return err
 		}
 		// A network home isn't a volume, and stays (§7.9.6).

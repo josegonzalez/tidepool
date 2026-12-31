@@ -690,6 +690,35 @@ func TestVolumeCreateWithoutOutputs(t *testing.T) {
 	}
 }
 
+// A module that no longer lists volume-create, after an attempt that may
+// have made a volume, makes the server without volumes: that one is kept
+// as lost, and the one never asked for is deleted.
+func TestNoVolumesAfterAnUncertainAttempt(t *testing.T) {
+	t.Parallel()
+	r := fetchEnv(t, "volume-create", "volume-delete")
+	v, job := r.create(vms.CreateRequest{})
+	works := r.fails(providers.ModeVolumeCreate, 0)
+	if err := r.run(job); err == nil {
+		t.Error("the first attempt worked")
+	}
+	works()
+	r.write("no-output", "")
+	if err := r.run(job); err == nil {
+		t.Error("the second attempt worked")
+	}
+	r.remove("no-output")
+	r.lists("volume-delete")
+	r.runOK(job)
+	wantList(t, "attempts", r.log(), "volume-create fetch failed", "volume-create", "create")
+	if all, lost := r.count(`SELECT count(*) FROM volumes`), r.count(`SELECT count(*) FROM volumes WHERE state = 'lost'
+		AND attached_vm_id IS NULL`); all != 1 || lost != 1 {
+		t.Errorf("%d volumes, %d lost, want 1 lost", all, lost)
+	}
+	if log := r.eventLog(v.ID); !strings.Contains(log, "it is kept as lost") || !strings.Contains(log, "the provider has no volumes") {
+		t.Errorf("progress log = %s", log)
+	}
+}
+
 // A snapshot or a restore whose provider isn't there was asked of no one:
 // it is dropped.
 func TestNoProviderMakesNothing(t *testing.T) {
