@@ -2,6 +2,7 @@ package directsession
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -195,12 +196,31 @@ func TestPausedRecorderKeepsItsSession(t *testing.T) {
 	if !srv.liveOf(sc).notified() {
 		t.Fatal("the session was closed")
 	}
-	// It reads again.
-	for range frames * len(b) / ackEvery {
-		expectIn(t, c, FrameAck)
+	// It reads again. Notices may come before the last Ack, which the
+	// agent sends just after the tap holds what it is for.
+	const acks = frames * (16 << 10) / ackEvery
+	acked, noticed := 0, 0
+	_ = c.SetReadDeadline(time.Now().Add(waitTime))
+	for acked < acks || noticed < notices {
+		typ, p, err := ReadFrame(c)
+		if err != nil {
+			t.Fatalf("after %d Acks and %d notices: %v", acked, noticed, err)
+		}
+		switch typ {
+		case FrameAck:
+			acked++
+			var a Ack
+			if err := json.Unmarshal(p, &a); err != nil || a.Frames != uint64(acked*frames/acks) {
+				t.Errorf("Ack %d = %s, %v; want %d frames", acked, p, err, acked*frames/acks)
+			}
+		case FrameNotice:
+			noticed++
+		default:
+			t.Fatalf("frame = %q %s, want an Ack or a notice", typ, p)
+		}
 	}
-	for range notices {
-		expectIn(t, c, FrameNotice)
+	if acked != acks || noticed != notices {
+		t.Errorf("got %d Acks and %d notices, want %d and %d", acked, noticed, acks, notices)
 	}
 	_ = WriteJSON(c, FrameClose, Close{Reason: gateway.EndTarget})
 	if r := recv(t, tap.closed, "the session's end"); r != gateway.EndTarget {
