@@ -265,6 +265,27 @@ func TestRemoveDoubtsAGoneInstance(t *testing.T) {
 	}
 }
 
+// The two answers that the instance is gone are apart by when status gave
+// them, though the list after the second one takes long: "Retry now" may
+// have the job run early.
+func TestRemoveWithASlowList(t *testing.T) {
+	t.Parallel()
+	e := volEnv(t, false)
+	v := e.running()
+	job := e.remove(v)
+	e.goneOnce(v, job, "the first time")
+	e.clock.Advance(10 * time.Second)
+	e.without(providers.ModeList)
+	err := e.during(job, providers.ModeList, func() { e.clock.Advance(jobs.DeferWait) })
+	if err == nil || !strings.Contains(err.Error(), "looking again") || e.attached(v.ID) != 2 || len(e.detaches()) != 0 {
+		t.Fatalf("job = %v, %d volumes attached, detached from %v", err, e.attached(v.ID), e.detaches())
+	}
+	e.without(providers.ModeList)
+	e.runOK(job)
+	e.wantState(v.ID, vms.StateTerminated)
+	e.released()
+}
+
 // The second answer counts from 30 seconds on, and a restart in between
 // takes two new ones.
 func TestRemoveAcrossARestart(t *testing.T) {

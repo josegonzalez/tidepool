@@ -6,7 +6,7 @@ Remove, on "Needs attention", marked the server `terminated` and deleted its pro
 
 ## What was done
 
-A removed server with volumes is `terminating`, and its terminate job ends it once the provider said twice, at least 30 seconds apart, that the instance is gone. The job stops and destroys nothing. Then the volumes are detached and released as at the end of any terminate: data volumes get their expiry, and a temporary copy of a home is deleted. A server without volumes is `terminated` at once, as before. The write lease is released with the removal.
+A removed server with volumes is `terminating`, and its terminate job ends it once the provider said twice, at least 30 seconds apart, that the instance is gone. The job stops and destroys no instance. Then the volumes are detached and released as at the end of any terminate: data volumes get their expiry, and a temporary copy of a home is deleted with its changes. A server without volumes is `terminated` at once, as before. The write lease is released with the removal.
 
 A removal is refused while a job runs for the server, since a cleanup or a claim could still destroy the instance.
 

@@ -107,7 +107,8 @@ func TestStuckRemoval(t *testing.T) {
 	if _, err := s.Store.DB().Exec(`UPDATE jobs SET attempts = 5, stuck_at = ? WHERE id = ?`, s.Clock.Now(), job.ID); err != nil {
 		t.Fatal(err)
 	}
-	expectPage(t, s.send(http.MethodGet, "/vms/"+v.ID, nil, "X-Test-User", "bob"), http.StatusOK, "data-removing", "An admin removed this server")
+	expectPage(t, s.send(http.MethodGet, "/vms/"+v.ID, nil, "X-Test-User", "bob"), http.StatusOK, "data-removing", "An admin removed this server",
+		"a temporary copy of a home is deleted with its changes")
 	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK, force)
 	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/servers/"+v.ID+"/terminate", url.Values{}, "X-Test-User", "ada"),
 		"/admin/needs-attention?done=forced")

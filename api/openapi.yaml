@@ -6803,9 +6803,11 @@ paths:
         sync home's write lease; the row is kept for the record. A server
         without volumes is `terminated` at once. One with volumes is
         `terminating` and holds them until its provider said twice that
-        the instance is gone; nothing is destroyed. Another kind of item,
-        a server no longer in a state that allows it, or one that a job is
-        running for, answers `409 conflict`. Admins only.
+        the instance is gone. Its home and data volumes are free then, and
+        a temporary copy of a home (`snapshot_copy`) is deleted with its
+        changes. No instance is destroyed. Another kind of item, a server
+        no longer in a state that allows it, or one that a job is running
+        for, answers `409 conflict`. Admins only.
       responses:
         "200":
           description: The removed server.

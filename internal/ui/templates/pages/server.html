@@ -101,7 +101,7 @@
   {{- if and (eq $vm.State "failed") $vm.Error}}
   <p class="server-failure">Failed: {{$vm.Error}}</p>
   {{- else if and (eq $vm.State "terminating") $vm.Error}}
-  <p class="server-failure" data-removing>An admin removed this server, as the provider no longer lists its instance. It ends, and its volumes are free, once the provider has confirmed that the instance is gone.</p>
+  <p class="server-failure" data-removing>An admin removed this server, as the provider no longer lists its instance. It ends once the provider has confirmed that the instance is gone. Its home and data volumes are free then, and a temporary copy of a home is deleted with its changes.</p>
   {{- end}}
   <div class="server-columns">
     <div class="server-main">

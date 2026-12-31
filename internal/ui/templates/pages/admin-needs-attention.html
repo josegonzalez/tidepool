@@ -340,7 +340,7 @@
                 <button class="btn btn-small" type="submit">Re-link</button>
               </form>
               {{- end}}
-              <form method="post" action="/admin/needs-attention/{{.ID}}/remove" data-confirm="Remove {{or .VMName .VMID}}? Its instance isn't destroyed. If it has volumes, they are free once the provider has confirmed that the instance is gone.">
+              <form method="post" action="/admin/needs-attention/{{.ID}}/remove" data-confirm="Remove {{or .VMName .VMID}}? Its instance isn't destroyed. Once the provider has confirmed that the instance is gone, its home and data volumes are free, and a temporary copy of a home is deleted with its changes.">
                 <button class="btn btn-danger btn-small" type="submit">Remove</button>
               </form>
               {{- end}}

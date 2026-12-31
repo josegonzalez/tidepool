@@ -354,7 +354,7 @@ var errInstanceBack = jobs.Safe(errors.New("the server was removed, but the prov
 // destroying its instance: it checks that the instance is gone, as status
 // says in two attempts in a row (goneTwice) while list shows none, and has
 // the provider detach the volumes from it, for its own record. An admin may
-// have removed the server on a wrong answer, so nothing is stopped or
+// have removed the server on a wrong answer, so no instance is stopped or
 // destroyed.
 func (s *Service) removedGone(ctx context.Context, v VM) error {
 	// Status comes first: a provider's list may be what its last status
@@ -363,6 +363,8 @@ func (s *Service) removedGone(ctx context.Context, v VM) error {
 	if err != nil {
 		return err
 	}
+	// The two answers are apart by when they came: list may take long.
+	answered := s.clock.Now()
 	found, _, err := s.findInstances(ctx, v)
 	if err != nil {
 		return err
@@ -371,7 +373,7 @@ func (s *Service) removedGone(ctx context.Context, v VM) error {
 	if state != providers.StateGone || slices.ContainsFunc(found, func(id string) bool { return id != "" }) {
 		return errInstanceBack
 	}
-	if !s.goneTwice(v, v.InstanceID) {
+	if !s.goneTwice(v, v.InstanceID, answered) {
 		return errDetachGoneOnce
 	}
 	name, err := s.providerName(ctx, v)
