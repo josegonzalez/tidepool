@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -648,8 +649,8 @@ func (s steps) gatewaySSHD() []sshdListener {
 // errNoSSHD is that nothing says with which options sshd runs.
 var errNoSSHD = fmt.Errorf("the agent sees no sshd of the host's own that listens on port %d", sshdPort)
 
-// runningOptions are the -o and -p options of the sshd that listens on sshdPort,
-// for sshd -T: they win over its files.
+// runningOptions are the -o, -p, -4 and -6 options of the sshd that listens on
+// sshdPort, for sshd -T: they win over its files.
 func (s steps) runningOptions() ([]string, error) {
 	ls := s.gatewaySSHD()
 	if len(ls) == 0 {
@@ -664,8 +665,8 @@ func (s steps) runningOptions() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		opts, ok := sshdOptions(string(b), "op")
-		if !ok || i > 0 && !slices.Equal(opts, out) {
+		opts, ok := sshdOptions(string(b), "op46")
+		if !ok || !asGiven(string(b), opts) || i > 0 && !slices.Equal(opts, out) {
 			return nil, fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
 		}
 		out = opts
@@ -720,6 +721,28 @@ func sshdOptions(cmdline, keep string) (opts []string, ok bool) {
 		}
 	}
 	return opts, true
+}
+
+// asGiven makes opts, the options of sshdOptions, what sshd was given: its
+// title, unlike its arguments, has a line break as \n, a tab as \t, and so
+// \r, \b, \a, \v and \f, a backslash as two, and other bytes that aren't
+// printable ASCII as three octal digits. It is false when one can't be told, or holds a line break,
+// after which sshd -T may show another setting.
+func asGiven(cmdline string, opts []string) bool {
+	title := strings.HasPrefix(cmdline, "sshd: ")
+	for i, o := range opts {
+		if title {
+			var err error
+			if o, err = strconv.Unquote(`"` + strings.ReplaceAll(o, `"`, `\"`) + `"`); err != nil {
+				return false
+			}
+		}
+		if strings.Contains(o, "\n") {
+			return false
+		}
+		opts[i] = o
+	}
+	return true
 }
 
 // loaded reports whether every sshd on sshdPort has read its settings as
@@ -843,7 +866,7 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	}
 	if o := open(conf); o != "" {
 		where := "as from a setting before the agent's"
-		if len(opts) > 0 {
+		if slices.Contains(opts, "-o") {
 			where += ", or from the options it was started with"
 		}
 		return gateway, &openError{fmt.Sprintf("sshd still has %s, %s; remove that one", o, where)}
@@ -1065,10 +1088,10 @@ func (s steps) hostOpen(ctx context.Context) (string, error) {
 	// Without the options of the running sshd, what its files say counts.
 	opts, _ := s.runningOptions()
 	conf, err := s.sshdSettings(ctx, sshd, opts)
-	if err != nil {
+	if err != nil && !errors.Is(err, errManySettings) {
 		return "", err
 	}
-	if open(conf) == "" {
+	if err == nil && open(conf) == "" {
 		return "", errOwnClosed
 	}
 	if err := s.setWay(""); err != nil {

@@ -54,7 +54,8 @@ type System interface {
 	// fs.ErrNotExist.
 	LookPath(name string) (string, error)
 	// Run runs the command, without a shell, writing what it prints to
-	// out, until it exits or ctx ends.
+	// out, until it exits or ctx ends. With an apart, what it prints to
+	// standard error goes elsewhere.
 	Run(ctx context.Context, out io.Writer, name string, args ...string) error
 	// RunTTY is Run with a terminal of the command's own, which has none
 	// of its output.
@@ -672,13 +673,25 @@ const commandWait = 5 * time.Second
 // to out.
 const outputKeep = 64 << 10
 
+// apartKeep is outputKeep for the standard output of an apart.
+const apartKeep = 1 << 20
+
+// apart is an out for Run that gets only a command's standard output, for
+// one that is taken apart: errs gets its standard error, which may hold
+// anything, as a file's name does.
+type apart struct {
+	io.Writer
+	errs io.Writer
+}
+
 // runCommand runs the command in a process group of its own, which is
 // killed whole when ctx ends, with a plain environment, from /. Its
 // output goes to a file in dir rather than a pipe, so a child it leaves
 // running, as a daemon a setup script starts, neither holds the command
 // up nor dies writing to a closed pipe; the end of the file is copied to
 // out once the command exits, and the file removed (the child keeps
-// writing to it unlinked). tty, when it isn't nil, is the command's
+// writing to it unlinked). Its standard error has a file of its own when
+// out is an apart. tty, when it isn't nil, is the command's
 // terminal, which it reads from, and which runCommand closes. A command that is still there stays
 // after ctx ended is left (runWithin).
 func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, stays time.Duration, name string, args ...string) error {
@@ -694,10 +707,19 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, st
 		return err
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
+	stderr, keep := f, int64(outputKeep)
+	if a, ok := out.(apart); ok {
+		if stderr, err = os.CreateTemp(dir, "command-*.err"); err != nil {
+			closeFiles(f, tty)
+			return err
+		}
+		keep = apartKeep
+		defer func() { copyTail(a.errs, stderr.Name(), outputKeep); _ = os.Remove(stderr.Name()) }()
+	}
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the agent's own commands, with arguments, no shell.
 	cmd.Dir = "/"
 	cmd.Env = plainEnv
-	cmd.Stdout, cmd.Stderr = f, f
+	cmd.Stdout, cmd.Stderr = f, stderr
 	cmd.WaitDelay = commandWait
 	setProcessGroup(cmd)
 	if tty != nil {
@@ -705,23 +727,23 @@ func runCommand(ctx context.Context, out io.Writer, dir string, tty *os.File, st
 		cmd.Stdin = tty
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty = false, true, true
 	}
-	err = runWithin(ctx, runFiles(cmd, f, tty), stays)
-	copyTail(out, f.Name())
+	err = runWithin(ctx, runFiles(cmd, f, stderr, tty), stays)
+	copyTail(out, f.Name(), keep)
 	return err
 }
 
-// copyTail copies the end of the file at path, at most outputKeep bytes,
-// to out. A file that can't be read copies nothing.
-func copyTail(out io.Writer, path string) {
+// copyTail copies the end of the file at path, at most keep bytes, to
+// out. A file that can't be read copies nothing.
+func copyTail(out io.Writer, path string, keep int64) {
 	f, err := os.Open(path) // #nosec G304 -- the agent's own temporary file.
 	if err != nil {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	if fi, err := f.Stat(); err == nil && fi.Size() > outputKeep {
-		_, _ = f.Seek(fi.Size()-outputKeep, io.SeekStart)
+	if fi, err := f.Stat(); err == nil && fi.Size() > keep {
+		_, _ = f.Seek(fi.Size()-keep, io.SeekStart)
 	}
-	_, _ = io.Copy(out, io.LimitReader(f, outputKeep))
+	_, _ = io.Copy(out, io.LimitReader(f, keep))
 }
 
 // tail keeps the last n bytes written to it.

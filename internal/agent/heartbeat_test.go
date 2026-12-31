@@ -264,5 +264,5 @@ func TestRunCommand(t *testing.T) {
 	if err := runCommand(t.Context(), newTail(10), ro, nil, writersWait, "/bin/true"); err == nil && os.Geteuid() != 0 {
 		t.Error("ran without an output file")
 	}
-	copyTail(newTail(10), filepath.Join(t.TempDir(), "none"))
+	copyTail(newTail(10), filepath.Join(t.TempDir(), "none"), outputKeep)
 }

@@ -158,7 +158,7 @@ func execOwnerWait(dir string, asked func() <-chan time.Time, stays time.Duratio
 			return fmt.Errorf("the agent runs as uid %d, so it can't run commands as uid %d", euid, a.Uid)
 		}
 		err = runWithin(ctx, runFiles(cmd, f), wait)
-		copyTail(out, f.Name())
+		copyTail(out, f.Name(), outputKeep)
 		return err
 	}
 }
