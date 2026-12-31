@@ -598,3 +598,28 @@ func TestRequestsBeforeTheEnd(t *testing.T) {
 		})
 	}
 }
+
+// TestRequestsQueuedBeforeTheEnd: the end of the input waits for every
+// request that came before it, also those still queued when it ends.
+func TestRequestsQueuedBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+	const queued = 32
+	reqs := make(chan *ssh.Request, queued)
+	for range queued {
+		reqs <- &ssh.Request{Type: "signal"}
+	}
+	close(reqs)
+	over := make(chan struct{})
+	close(over)
+	handled, atEnd := 0, -1
+	for range requestsOf(reqs, over, func() {
+		if atEnd < 0 {
+			atEnd = handled
+		}
+	}) {
+		handled++
+	}
+	if atEnd != queued {
+		t.Errorf("the end came after %d of %d requests", atEnd, queued)
+	}
+}

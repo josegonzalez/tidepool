@@ -616,7 +616,8 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 // exitWait is how long the end of a session's output waits for the exit
 // status, from when the end of the input was passed on if the input was over
 // by then. The user of a command that closes its output and runs on sees
-// the end of the output that much later.
+// the end of the output that much later: at most exitWait until the input
+// ends, 2*inputWait until that was passed on, and exitWait again.
 const exitWait = time.Second
 
 // inputWait is how long the close of the user's channel waits for the
