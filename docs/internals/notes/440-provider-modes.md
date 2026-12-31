@@ -8,7 +8,7 @@ A terminate stops an instance that has volumes, unless the provider answered `vo
 
 A script can answer `modes` with the modes it supports. Each attempt of a terminate, or of the cleanup of a failed server, asks before it stops the instance, and doesn't stop it when `volume-detach` isn't listed. Tidepool answers for an OpenTofu module from its `tidepool.json`. The answer isn't kept, has to come within a minute, and doesn't count for the provider's health. Without a usable list a terminate does what it did before.
 
-A provider that last answered a detach with anything but unsupported has its instances stopped whatever it lists. An owner's own detach that worked now counts for this too. A detach that was cut short, or for which the provider couldn't be started, no longer does.
+A provider that last answered a terminate's detach with anything but unsupported has its instances stopped whatever it lists. An owner's own detach that worked now counts for this too. A detach that was cut short with its job no longer does.
 
 An empty list, or one with an unknown name, isn't used. That includes `discover` until Tidepool has that mode.
 

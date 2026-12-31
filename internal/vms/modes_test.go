@@ -3,6 +3,7 @@ package vms_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -203,7 +204,7 @@ func (e *env) cutShort(job jobs.Job, mode providers.Mode) {
 }
 
 // What a detach that failed teaches: the provider may have the mode after
-// all, unless the job was cut short or the provider wasn't reached.
+// all, unless the job was cut short.
 func TestFailedDetachTeaches(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -222,7 +223,7 @@ func TestFailedDetachTeaches(t *testing.T) {
 			if err := e.run(job); err == nil {
 				e.t.Fatal("the terminate finished")
 			}
-		}},
+		}, stops: true},
 		"cut short":              {fails: func(e *env, job jobs.Job) { e.cutShort(job, providers.ModeVolumeDetach) }},
 		"cut short in the modes": {fails: func(e *env, job jobs.Job) { e.cutShort(job, providers.ModeModes) }},
 	} {
@@ -232,8 +233,7 @@ func TestFailedDetachTeaches(t *testing.T) {
 			e.fake.Modes = noDetach
 			// An answer of a moment ago, which a cut-short list mustn't have
 			// the terminate go on with.
-			e.exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at) VALUES ('fake', 'volume-detach', 0, ?)`,
-				e.clock.Now().UTC())
+			e.saidUnsupported(0)
 			v := e.running()
 			job := e.terminating(v.ID)
 			c.fails(e, job)
@@ -275,34 +275,133 @@ func TestModesHeld(t *testing.T) {
 }
 
 // An instance that is gone lets the terminate, and the cleanup, end though
-// the provider lists no detach and fails one that it is asked for.
-func TestUnlistedDetachFromAGoneInstance(t *testing.T) {
+// the provider can't detach, as it lists or answered a moment ago, and the
+// detach fails, also before the provider runs.
+func TestFailedDetachFromAGoneInstance(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{vms.KindTerminate, vms.KindCleanup} {
-		t.Run(kind, func(t *testing.T) {
+		for _, listed := range []bool{true, false} {
+			for _, why := range []providers.Kind{providers.KindExit, providers.KindStart} {
+				t.Run(fmt.Sprintf("%s/listed %t/%s", kind, listed, why), func(t *testing.T) {
+					t.Parallel()
+					e := volEnv(t, true)
+					if listed {
+						e.fake.Modes = noDetach
+					} else {
+						e.saidUnsupported(0)
+					}
+					v := e.running()
+					var job jobs.Job
+					if kind == vms.KindTerminate {
+						job = e.terminating(v.ID)
+					} else {
+						e.failStop(v)
+						job = e.jobsOf(v.ID, kind)[0]
+					}
+					e.loseInstance(v.ID)
+					refused := &providers.Error{Provider: "fake", Mode: providers.ModeVolumeDetach, Kind: why, Err: errors.New("refused")}
+					e.fake.FailNext(providers.ModeVolumeDetach, refused, refused, refused)
+					if err := e.run(job); err == nil || !strings.Contains(err.Error(), "fake: volume-detach:") {
+						t.Fatalf("the first attempt: %v", err)
+					}
+					if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
+						t.Fatalf("gone once: %v", err)
+					}
+					e.clock.Advance(jobs.DeferWait)
+					e.runOK(job)
+					e.released()
+				})
+			}
+		}
+	}
+}
+
+// saidUnsupported records that the provider answered a detach unsupported
+// ago.
+func (e *env) saidUnsupported(ago time.Duration) {
+	e.t.Helper()
+	e.exec(`INSERT INTO provider_volume_modes (provider, mode, supported, learned_at) VALUES ('fake', 'volume-detach', 0, ?)`,
+		e.clock.Now().Add(-ago).UTC())
+}
+
+// stateful is a Fake that answers a new state to a detach.
+type stateful struct{ *providertest.Fake }
+
+func (s stateful) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
+	resp, err := s.Fake.Call(ctx, req)
+	if err == nil && req.Mode == providers.ModeVolumeDetach {
+		resp.State = providers.StateChange{Set: true, Value: req.State}
+	}
+	return resp, err
+}
+
+// A detach that worked, but whose state couldn't be saved, has the next
+// attempt stop the instance before the other volume is detached.
+func TestDetachWithoutItsState(t *testing.T) {
+	t.Parallel()
+	fake := &providertest.Fake{Name: "fake", Volumes: true}
+	e := newEnvWith(t, stateful{fake})
+	e.fake = fake
+	v := e.running()
+	e.saidUnsupported(0)
+	job := e.terminating(v.ID)
+	drop := e.fault("UPDATE ON provider_state", "NEW.resource_key LIKE '%/volume:%'")
+	if err := e.run(job); err == nil || !strings.Contains(err.Error(), "storing the state") {
+		t.Fatalf("the first attempt: %v", err)
+	}
+	drop()
+	if slices.Contains(e.modes(), providers.ModeStop) {
+		t.Error("the first attempt stopped the instance")
+	}
+	e.runOK(job)
+	if !slices.Contains(e.modes(), providers.ModeStop) {
+		t.Error("the next attempt didn't stop the instance")
+	}
+}
+
+// What is known is read again once the provider listed its modes: a detach
+// that worked meanwhile counts more than the list, and an answer that ran
+// out meanwhile no longer does.
+func TestKnownWhileListing(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		ago   time.Duration
+		lists []providers.Mode
+		owner bool
+	}{
+		"detached, not listed": {lists: noDetach, owner: true},
+		"detached, no modes":   {owner: true},
+		"ran out":              {ago: 24*time.Hour - time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := volEnv(t, true)
-			e.fake.Modes = noDetach
+			e := volEnv(t, false)
+			e.fake.Modes = c.lists
+			other := e.running()
+			_, stop, err := e.svc.Stop(e.ctx, other.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.runOK(stop)
 			v := e.running()
-			var job jobs.Job
-			if kind == vms.KindTerminate {
-				job = e.terminating(v.ID)
+			e.saidUnsupported(c.ago)
+			job := e.terminating(v.ID)
+			hang := e.fake.HangOn(providers.ModeModes)
+			done := make(chan error, 1)
+			go func() { done <- e.Run(job) }()
+			<-hang.Started
+			if c.owner {
+				_, err = e.svc.DetachVolume(e.ctx, e.volumesOf(other.ID)[vms.VolumeData].ID)
 			} else {
-				e.failStop(v)
-				job = e.jobsOf(v.ID, kind)[0]
+				e.clock.Advance(time.Second)
 			}
-			e.loseInstance(v.ID)
-			refused := errors.New("no such instance")
-			e.fake.FailNext(providers.ModeVolumeDetach, refused, refused, refused)
-			if err := e.run(job); err == nil || !strings.Contains(err.Error(), "fake: volume-detach:") {
-				t.Fatalf("the first attempt: %v", err)
+			hang.Release()
+			if rerr := <-done; rerr != nil || err != nil {
+				t.Fatalf("terminate: %v, detach: %v", rerr, err)
 			}
-			if err := e.run(job); err == nil || !strings.Contains(err.Error(), "looking again") {
-				t.Fatalf("gone once: %v", err)
+			if !slices.Contains(e.modes(), providers.ModeStop) {
+				t.Errorf("didn't stop the instance: %v", e.modes())
 			}
-			e.clock.Advance(jobs.DeferWait)
-			e.runOK(job)
-			e.released()
 		})
 	}
 }

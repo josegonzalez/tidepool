@@ -15476,7 +15476,7 @@ components:
             type: string
         unsupported_modes:
           type: array
-          description: The modes the provider has answered it doesn't support (exit 64) since the server started, `modes` itself left out.
+          description: The modes the provider has answered it doesn't support (exit 64) since the server started, and that haven't worked since. `modes` itself is left out.
           items:
             type: string
         created_at:

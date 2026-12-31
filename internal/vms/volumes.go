@@ -791,7 +791,12 @@ func (s *Service) detachVolumes(ctx context.Context, v VM, found []string) error
 		if err != nil {
 			return err
 		}
-		if listed != modeUnknown {
+		// Another server's detach may have taught more meanwhile, or the old
+		// answer have run out.
+		if known, err = s.volumeMode(ctx, s.st.ReadDB(), name, providers.ModeVolumeDetach); err != nil {
+			return err
+		}
+		if known != modeSupported && listed != modeUnknown {
 			known = listed
 		}
 	}
@@ -841,8 +846,8 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 		}
 		unsupported := errors.Is(err, providers.ErrUnsupported)
 		// One that failed may have the mode, whatever it lists: the next
-		// attempt stops first.
-		if err == nil || unsupported || (ctx.Err() == nil && answered(err)) {
+		// attempt stops first. One cut short with the job says nothing.
+		if err == nil || unsupported || ctx.Err() == nil {
 			s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
 		}
 		switch {
@@ -862,13 +867,6 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 		}
 	}
 	return failed, first
-}
-
-// answered reports whether a failed call got as far as the provider, whose
-// failure it then is.
-func answered(err error) bool {
-	perr, ok := errors.AsType[*providers.Error](err)
-	return ok && perr.Kind != providers.KindStart
 }
 
 // detachedUnstopped says in the progress log that the volume was detached
