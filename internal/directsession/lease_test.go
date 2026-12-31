@@ -93,6 +93,7 @@ func TestServerLeases(t *testing.T) {
 	if b := expect(t, c, FrameEnd); !strings.Contains(string(b), MsgLeaseEnded) {
 		t.Errorf("end = %s", b)
 	}
+	_ = c.Close()
 	if r := recv(t, tap.closed, "the session's end"); r != EndedReason {
 		t.Errorf("reason = %q", r)
 	}
@@ -284,6 +285,7 @@ func TestServerResumesALease(t *testing.T) {
 		t.Errorf("ended %d", n)
 	}
 	expect(t, c, FrameEnd)
+	_ = c.Close()
 	if r := recv(t, tap.closed, "the session's end"); r != EndedReason {
 		t.Errorf("reason = %q", r)
 	}

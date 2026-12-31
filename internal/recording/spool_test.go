@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -152,6 +153,71 @@ func TestSpoolFull(t *testing.T) {
 		}
 		tp.Close(gateway.EndTarget)
 	}
+}
+
+// TestSpoolFullAfterTheAccessWent: a session whose access was taken away keeps
+// that reason when its recording takes no more, as its user can bring that
+// about, but not when a write fails. It is incomplete either way.
+func TestSpoolFullAfterTheAccessWent(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		output int
+		fails  bool
+		reason string
+		want   string
+	}{
+		"full while it runs":              {2 * bufferSize, false, EndAccessRevoked, EndAccessRevoked},
+		"full as it closes":               {4000, false, EndAccessRevoked, EndAccessRevoked},
+		"a write fails while it runs":     {2 * bufferSize, true, EndAccessRevoked, EndRecordingFailed},
+		"a write fails as it closes":      {4000, true, EndAccessRevoked, EndRecordingFailed},
+		"full, and ended for its failure": {2 * bufferSize, false, EndRecordingFailed, EndRecordingFailed},
+		"full as its client goes":         {4000, false, gateway.EndClient, EndRecordingFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			limit := int64(3000)
+			if c.fails {
+				limit = 0
+			}
+			sp, _, _ := newSpool(t, PolicyOutput, limit)
+			if c.fails {
+				create := sp.svc.create
+				sp.svc.create = func(path string) (File, error) {
+					f, err := create(path)
+					return &failingWrites{File: f}, err
+				}
+			}
+			tp := sp.Open(context.Background(), directInfo())
+			if err := tp.Request(true, "shell", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := tp.Output([]byte(strings.Repeat("x", c.output))); (err != nil) != (c.output > bufferSize) {
+				t.Errorf("Output = %v", err)
+			}
+			tp.Close(c.reason)
+			l, err := sp.List()
+			if err != nil || len(l) != 1 || l[0].End == nil {
+				t.Fatalf("spool = %+v, %v", l, err)
+			}
+			if e := l[0].End; e.Reason != c.want || !e.Incomplete || e.Size == 0 {
+				t.Errorf("end = %+v, want %s", e, c.want)
+			}
+		})
+	}
+}
+
+// failingWrites is a recording's file that takes its header and nothing more.
+type failingWrites struct {
+	File
+	wrote bool
+}
+
+func (f *failingWrites) Write(p []byte) (int, error) {
+	if f.wrote {
+		return 0, errors.New("i/o error")
+	}
+	f.wrote = true
+	return f.File.Write(p)
 }
 
 func TestSpoolRecover(t *testing.T) {

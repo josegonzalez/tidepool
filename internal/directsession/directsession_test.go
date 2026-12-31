@@ -320,6 +320,7 @@ func TestServerEndsSessions(t *testing.T) {
 	if b := expect(t, c, FrameEnd); !strings.Contains(string(b), "access went away") {
 		t.Errorf("end = %s", b)
 	}
+	_ = c.Close()
 	if r := <-tap.closed; r != EndedReason {
 		t.Errorf("reason = %q", r)
 	}

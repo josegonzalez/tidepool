@@ -102,6 +102,17 @@ type Resumer interface {
 // Leased is the watch of a session that logged in with a lease.
 type Leased interface{ Lease() string }
 
+// Ending is a watch that can be told, before it is closed, that the last of
+// what reached the session's program or user may not have come to it.
+type Ending interface{ EndMissing() }
+
+// endMissing tells t so, if it takes it.
+func endMissing(t gateway.SessionTap) {
+	if e, ok := t.(Ending); ok {
+		e.EndMissing()
+	}
+}
+
 // MsgLeaseEnded refuses or ends a direct session on a registered host whose
 // user may no longer log in as they did.
 const MsgLeaseEnded = "your access to this host was changed or taken away, so the session ended"
@@ -158,8 +169,6 @@ type Server struct {
 	// writeBy, when set, is when what is written to a recorder now must
 	// have been taken; writeTimeout from now but in tests.
 	writeBy func() time.Time
-	// endWait is endTimeout but in tests.
-	endWait time.Duration
 
 	mu    sync.Mutex
 	ln    *net.UnixListener
@@ -250,7 +259,7 @@ func NewServer(o ServerOptions) (*Server, error) {
 	if o.Clock == nil {
 		o.Clock = clock.New()
 	}
-	s := &Server{endWait: endTimeout, o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{},
+	s := &Server{o: o, log: o.Logger, conns: map[*net.UnixConn]*live{}, starts: map[int]*bucket{},
 		sockets: map[int]*bucket{}, resumes: map[int]*bucket{}}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -526,9 +535,10 @@ const (
 	// and doesn't read, never for one that is slow or stopped, however
 	// long.
 	writeTimeout = 5 * time.Second
-	// endTimeout is how long End waits for a recorder to take its End
-	// frame. There is room for it at once but in the socket of a recorder
-	// that doesn't read.
+	// endTimeout is how long a recorder has to take End's frame and close
+	// its connection. There is room for the frame at once but in the socket
+	// of a recorder that doesn't read, and a recorder that reads it closes
+	// the connection at once.
 	endTimeout = time.Second
 )
 
@@ -559,9 +569,10 @@ func (s *Server) send(c *net.UnixConn, l *live, typ byte, v any) error {
 // End ends the running sessions of uid, with msg for the user, as when
 // the owner's key was deleted, the owner disabled or a forwarding
 // permission taken away (§7.12). The caller is told apart by SO_PEERCRED,
-// which the user can't forge. It returns how many it ended. Nothing a
-// recorder does holds it up for longer than endTimeout: a connection
-// that hasn't taken the message by then is closed without it.
+// which the user can't forge. It returns how many it ended. What their
+// recorders passed on by then is still recorded, after End returned: until
+// a recorder closes its connection, which the agent does after endTimeout.
+// So nothing a recorder does holds up End or the recording for longer.
 func (s *Server) End(uid int, msg string) int {
 	return s.end(func(u int, _ string) bool { return u == uid }, msg)
 }
@@ -583,13 +594,11 @@ func (s *Server) end(which func(uid int, lease string) bool, msg string) int {
 		wg.Go(func() {
 			// Closing the connection also ends a write that is stuck,
 			// which holds mu.
-			late := time.AfterFunc(s.endWait, func() { _ = c.Close() })
-			defer late.Stop()
+			s.o.Clock.AfterFunc(endTimeout, func() { _ = c.Close() })
 			l.mu.Lock()
 			defer l.mu.Unlock()
 			_ = c.SetWriteDeadline(time.Time{})
 			_ = WriteJSON(c, FrameEnd, Message{Message: msg})
-			_ = c.Close()
 		})
 	}
 	wg.Wait()
@@ -855,6 +864,10 @@ func (s *Server) session(ctx context.Context, c *net.UnixConn, acct Account, lea
 		l.end(func(int, string) bool { return true })
 		l.mu.Unlock()
 		s.refuse(c, MsgLeaseEnded)
+		if !fresh {
+			// What its recorder held for the agent.
+			endMissing(t)
+		}
 		t.Close(EndedReason)
 		return
 	}
@@ -907,9 +920,13 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 	since := 0
 	// rmu guards n and since, which the timer below reads too.
 	var rmu sync.Mutex
-	// save checkpoints what isn't saved yet and tells the wrapper. rmu is
-	// held.
+	// save checkpoints what isn't saved yet and tells the wrapper, but not
+	// once the agent ended the session: its end is saved soon, and since
+	// then limits what still comes. rmu is held.
 	save := func() error {
+		if l.why() != "" {
+			return nil
+		}
 		if err := r.Checkpoint(n); err != nil {
 			return err
 		}
@@ -945,8 +962,13 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 	// step handles one frame, or the error reading it, and reports why
 	// the session ended when it did. rmu is held.
 	step := func(typ byte, b []byte, err error) (string, bool) {
+		why := l.why()
 		if err != nil {
-			if why := l.why(); why != "" {
+			if why != "" {
+				if errors.Is(err, net.ErrClosed) {
+					// The agent closed it, not the recorder.
+					endMissing(t)
+				}
 				return why, true
 			}
 			switch {
@@ -961,8 +983,24 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 			// ended: something on the server ended it.
 			return gateway.EndTarget, true
 		}
+		if why != "" {
+			// The agent ended the session: only what was passed on before
+			// the recorder knew counts, and nothing changes the reason.
+			switch typ {
+			case FrameInput, FrameOutput, FrameStderr, FrameResize:
+			case FrameExit:
+				return "", false
+			default:
+				return why, true
+			}
+		}
 		n++
 		since += len(b)
+		if why != "" && r != nil && since > DefaultMaxBuffer {
+			// No recorder of Tidepool's sends as much without an Ack.
+			endMissing(t)
+			return why, true
+		}
 		var terr error
 		switch typ {
 		case FrameInput:
@@ -1003,6 +1041,10 @@ func (s *Server) relay(ctx context.Context, c *net.UnixConn, l *live, t gateway.
 		}
 		if terr == nil && r != nil && since >= ackEvery {
 			terr = save()
+		}
+		if terr != nil && why != "" {
+			endMissing(t)
+			return why, true
 		}
 		if terr != nil {
 			l.mu.Lock()

@@ -681,7 +681,7 @@ func (k *spoolSink) ended(_ context.Context, t *tap, x ending) error {
 	if x.res != nil {
 		end.Size, end.SHA256 = x.res.Size, x.res.SHA256
 	}
-	end.Incomplete = x.reason == EndRecordingFailed
+	end.Incomplete = x.reason == EndRecordingFailed || t.endMissing
 	e.End, e.Resume = end, nil
 	// An end that can't be saved leaves the session to Sweep.
 	defer k.sp().dropLive(e.ID)

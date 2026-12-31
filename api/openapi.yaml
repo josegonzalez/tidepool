@@ -10613,7 +10613,7 @@ components:
           pattern: "^[0-9a-f]{64}$"
         incomplete:
           type: boolean
-          description: The recording stopped early, when a write failed or the control server stopped while it ran.
+          description: The recording stopped early, when a write failed or the control server stopped while it ran, or the end of a direct session may be missing.
         on_disk:
           type: boolean
           description: |
@@ -12735,7 +12735,7 @@ components:
           type: string
         incomplete:
           type: boolean
-          description: The recording stopped early, or the agent couldn't send all of it.
+          description: The recording stopped early, its end may be missing, or the agent couldn't send all of it.
     AgentRecordingSize:
       type: object
       required: [size]

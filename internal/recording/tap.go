@@ -120,6 +120,9 @@ type tap struct {
 	// suspended is set once the session is left for the next agent:
 	// closing the watch then changes nothing.
 	suspended bool
+	// endMissing is set when the end of what a direct session passed on
+	// may not have come to its agent.
+	endMissing bool
 }
 
 // maxGiven and maxGivenBytes are the most environment variables and
@@ -852,7 +855,8 @@ func (t *tap) Close(reason string) {
 	}
 	var label string
 	switch {
-	case t.failed:
+	// For an access that went, closing the recording says why it failed.
+	case t.failed && (reason != EndAccessRevoked || t.cast == nil):
 		reason, label = EndRecordingFailed, "recording failed; session ended"
 	case t.unfit != "":
 		reason, label = EndRecordingFailed, "session ended: the client sent a request that can't be recorded: "+t.unfit
@@ -879,6 +883,9 @@ func (t *tap) Close(reason string) {
 	default:
 		label = "session ended: the server closed the connection"
 	}
+	if t.endMissing {
+		label += "; the last of what was typed and printed may be missing"
+	}
 	var res *Result
 	state := ""
 	if t.cast != nil {
@@ -891,7 +898,13 @@ func (t *tap) Close(reason string) {
 		out, err := t.cast.Close()
 		if err != nil {
 			s.log.Error("recording: closing a recording", slog.String("session", t.sess.ID), slog.String("error", err.Error()))
-			reason = EndRecordingFailed
+			if reason == EndAccessRevoked && isFull(err) {
+				// Its user can fill it once the agent ended the session,
+				// which doesn't hide why it ended.
+				t.endMissing = true
+			} else {
+				reason = EndRecordingFailed
+			}
 		}
 		res, state = &out, StateLocal
 	}
@@ -904,6 +917,12 @@ func (t *tap) Close(reason string) {
 	if s.onEnd != nil {
 		s.onEnd(t.sess.ID)
 	}
+}
+
+// isFull reports whether err is a limit of what an agent records, and not a
+// write that failed.
+func isFull(err error) bool {
+	return errors.Is(err, ErrDirectTooLarge) || errors.Is(err, ErrSpoolFull)
 }
 
 // saveFiles stores a transfer's file list with its session.
