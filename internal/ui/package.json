@@ -5,7 +5,7 @@
   "description": "Version of record for the frontend files scripts/uideps.sh vendors into static/vendor/. Nothing is built or installed from npm; the exact pins exist so Dependabot can bump them. Keep this file out of static/, which is embedded.",
   "dependencies": {
     "@alpinejs/csp": "3.17.6",
-    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/ibm-plex-mono": "6.0.1",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "asciinema-player": "3.19.0",
