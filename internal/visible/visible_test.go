@@ -37,6 +37,9 @@ func TestText(t *testing.T) {
 		"葛\U000e0100城":                          "葛\U000e0100城",
 		"ᠠ\u180b":                               "ᠠ\u180b",
 		"C’est\u00a0ici\u3000日本 שלום é e\u0301": "C’est\u00a0ici\u3000日本 שלום é e\u0301",
+		// Nothing is joined to a digit or a punctuation mark.
+		"١\u200d.txt ،\u200c १\u200d ۔\u200d":    `١\u200d.txt ،\u200c १\u200d ۔\u200d`,
+		"\u1810\u200d \u1810\u180b \u0301\u200d": "\u1810" + `\u200d ` + "\u1810" + `\u180b ` + "\u0301" + `\u200d`,
 		// But only one, and only where it belongs.
 		"می\u200c\u200cخ":       "می\u200c" + `\u200cخ`,
 		"❤\ufe0f\ufe0f a\ufe0f": "❤\ufe0f" + `\ufe0f a\ufe0f`,

@@ -82,7 +82,7 @@
       {{- if .Kept}}
       <div class="card-body">
         <p class="muted small">Kept, for an admin to deal with:</p>
-        <ul class="kept-list">{{range .Kept}}<li class="mono small">{{.}}</li>{{end}}</ul>
+        <ul class="kept-list">{{range .Kept}}<li class="mono small">{{shown .}}</li>{{end}}</ul>
       </div>
       {{- end}}
       {{- if not .Done}}

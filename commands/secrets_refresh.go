@@ -14,6 +14,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // SecretsRefreshCommand fetches a running server's secrets again
@@ -105,7 +106,7 @@ func (c *SecretsRefreshCommand) Run(args []string) int {
 			case gen.BootstrapStatusFailed:
 				end = e
 				what, _, _ := strings.Cut(e.Detail, "\n")
-				return true, fmt.Errorf("%w on %s: %s", errSecretsRefreshFailed, v.Name, what)
+				return true, fmt.Errorf("%w on %s: %s", errSecretsRefreshFailed, v.Name, visible.Line(what))
 			}
 			return false, nil
 		}
@@ -120,7 +121,7 @@ func (c *SecretsRefreshCommand) Run(args []string) int {
 		}
 		if !c.IsJSON() {
 			what, _, _ := strings.Cut(end.Detail, "\n")
-			c.Success(fmt.Sprintf("Refreshed the secrets of %s: %s. Sessions started from now on see new variables; running ones keep theirs.", v.Name, what))
+			c.Success(fmt.Sprintf("Refreshed the secrets of %s: %s. Sessions started from now on see new variables; running ones keep theirs.", v.Name, visible.Line(what)))
 		}
 		return nil
 	})

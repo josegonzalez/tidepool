@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/runs"
+	"github.com/josegonzalez/tidepool/internal/secrets"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
@@ -89,7 +91,7 @@ func TestJobShowsHiddenCharacters(t *testing.T) {
 	t.Parallel()
 	s := newJobSite(t)
 	j := s.Start(runs.StartRequest{Command: "make\t  a\u2028b " + strings.Repeat("x", 190) + "\u202e end", ArtifactPath: "out\u200b"})
-	w := s.page("bob", "/jobs", http.StatusOK, "make\t  a\\u2028b "+strings.Repeat("x", 187)+"...</code>")
+	w := s.page("bob", "/jobs", http.StatusOK, "make\t  a\\u2028b "+strings.Repeat("x", 187)+"</code> <span class=\"muted small\" data-shortened>shortened</span>")
 	lacks(t, w, `\u202e`)
 	s.page("bob", "/jobs/"+j.ID, http.StatusOK, "make\t  a\\u2028b "+strings.Repeat("x", 190)+`\u202e end</code>`, `out\u200b`)
 }
@@ -119,9 +121,55 @@ func TestShownNames(t *testing.T) {
 		`Made the token lap\u200btop.`, `Revoke the token lap\u200btop`)
 }
 
-// TestAuditDetailsAreShown: an event's details stay the same document.
+// TestShortenedJobs: a command that ends in dots doesn't look like one that
+// the list shortened.
+func TestShortenedJobs(t *testing.T) {
+	t.Parallel()
+	s := newJobSite(t)
+	start := strings.Repeat("x", 197)
+	s.Start(runs.StartRequest{Command: start + "👩 end"})
+	s.Start(runs.StartRequest{Command: start + "..."})
+	w := s.page("bob", "/jobs", http.StatusOK, start+"</code> <span class=\"muted small\" data-shortened>shortened</span></td>", start+"...</code></td>")
+	if n := strings.Count(w.Body.String(), "data-shortened"); n != 1 {
+		t.Errorf("%d commands are said to be shortened, want 1", n)
+	}
+}
+
+// TestSecretsAreShown: a store's audience and where a secret is written show
+// what can't be seen in them.
+func TestSecretsAreShown(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	if _, err := s.stores.CreateStore(t.Context(), secrets.Store{Name: "vault", Type: secrets.TypeVault, Audience: "aud\u202eabc",
+		Address: "https://vault.example.com", Role: "r", UserRefs: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, admin.send(http.MethodPost, secretsPath, url.Values{"name": {"npm"}, "store": {"vault"}, "path": {"users/npm"}, "file": {"a\u200bb"}}),
+		secretsPath+"?done=added")
+	w := admin.send(http.MethodGet, adminStoresPage, nil)
+	expectPage(t, w, http.StatusOK, `<code>aud\u202eabc</code>`)
+	lacks(t, w, "aud\u202eabc")
+	expectPage(t, admin.send(http.MethodGet, secretsPath, nil), http.StatusOK, `~/a\u200bb</span>`, "value=\"a\u200bb\"")
+}
+
+// TestAuditDetailsAreShown: an event's details stay the same document, with
+// no more blank space in a command than elsewhere.
 func TestAuditDetailsAreShown(t *testing.T) {
 	t.Parallel()
+	command := "make \\\"" + strings.Repeat(" ", 80) + "test"
+	doc, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := eventOf(audit.Event{Details: string(doc)}).Det
+	var back map[string]string
+	if err := json.Unmarshal([]byte(got), &back); err != nil || back["command"] != command {
+		t.Errorf("another document: %q, %v", back, err)
+	}
+	if want := strings.Repeat(" ", 16) + strings.Repeat(`\u0020`, 64) + "test"; !strings.Contains(got, want) {
+		t.Errorf("details = %s, want %s in it", got, want)
+	}
 	row := eventOf(audit.Event{Target: audit.Target{Name: "a\u202e"}, Details: `{"reason":"x\u202e \\u202e"}`})
 	if row.Det != "{\n  \"reason\": \"x\\u202e \\\\u202e\"\n}" {
 		t.Errorf("details = %s", row.Det)

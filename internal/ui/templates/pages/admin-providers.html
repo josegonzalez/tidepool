@@ -24,7 +24,7 @@
           <tr role="row">
             <td role="cell" data-label="Name"><a href="/admin/providers/{{.ID}}">{{.Name}}</a></td>
             <td role="cell" data-label="Type">{{if eq .Type "opentofu"}}OpenTofu{{else}}script{{end}}</td>
-            <td role="cell" data-label="Script or module"><code>{{.Script}}</code></td>
+            <td role="cell" data-label="Script or module"><code>{{shown .Script}}</code></td>
             <td role="cell" data-label="Health">{{if .Hidden}}<span class="muted">-</span>{{else if .Degraded}}<span class="chip chip-danger" title="{{shown .LastError}}">degraded</span>{{else}}<span class="muted">healthy</span>{{end}}</td>
             <td role="cell" data-label="Source">{{if .Config}}<span class="chip">config</span>{{else if .Hidden}}<span class="chip chip-warn" title="A provider of the same name in the configuration file is used instead">hidden by config</span>{{else}}<span class="muted">database</span>{{end}}</td>
           </tr>
@@ -62,9 +62,9 @@
           <div class="field">
             <select id="provider_script" name="script" :disabled="isModule">
               <option value="">Choose a script</option>
-              {{- range .Scripts}}<option value="{{.}}"{{if eq . $.Page.Script}} selected{{end}}>{{.}}</option>{{end}}
+              {{- range .Scripts}}<option value="{{.}}"{{if eq . $.Page.Script}} selected{{end}}>{{shown .}}</option>{{end}}
             </select>
-            <span class="muted small">{{if .Scripts}}The executable files in <code>{{.Folder}}</code>, which whoever runs the server puts there.{{else}}There are no executable files in <code>{{.Folder}}</code> yet.{{end}}</span>
+            <span class="muted small">{{if .Scripts}}The executable files in <code>{{shown .Folder}}</code>, which whoever runs the server puts there.{{else}}There are no executable files in <code>{{shown .Folder}}</code> yet.{{end}}</span>
           </div>
         </div>
         <div class="form-row" data-provider-path="module" x-show="isModule">
@@ -72,9 +72,9 @@
           <div class="field">
             <select id="provider_module" name="module" :disabled="isScript">
               <option value="">Choose a module</option>
-              {{- range .Modules}}<option value="{{.}}"{{if eq . $.Page.Module}} selected{{end}}>{{.}}</option>{{end}}
+              {{- range .Modules}}<option value="{{.}}"{{if eq . $.Page.Module}} selected{{end}}>{{shown .}}</option>{{end}}
             </select>
-            <span class="muted small">{{if .Modules}}The folders in <code>{{.Folder}}</code>, which whoever runs the server puts there.{{else}}There are no folders in <code>{{.Folder}}</code> yet.{{end}}</span>
+            <span class="muted small">{{if .Modules}}The folders in <code>{{shown .Folder}}</code>, which whoever runs the server puts there.{{else}}There are no folders in <code>{{shown .Folder}}</code> yet.{{end}}</span>
           </div>
         </div>
         <div class="form-row">
@@ -89,7 +89,7 @@
       {{- else}}
       <div class="empty-state" data-empty="scripts">
         <p class="empty-title">No scripts or modules to choose from</p>
-        <p class="muted">A provider runs an executable file, or applies an OpenTofu module folder, from <code>{{.Folder}}</code>. Ask whoever runs the server to put one there, then reload this page.</p>
+        <p class="muted">A provider runs an executable file, or applies an OpenTofu module folder, from <code>{{shown .Folder}}</code>. Ask whoever runs the server to put one there, then reload this page.</p>
       </div>
       {{- end}}
     </section>

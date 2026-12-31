@@ -56,11 +56,13 @@ type jobView struct {
 	State      string
 	StateLabel string
 	Command    string
-	// Brief is the command as the list has it, cut when it is long.
-	Brief    string
-	Owner    string
-	Template string
-	Created  dateText
+	// Brief is the command as the list has it, and Shortened whether that is
+	// only its start.
+	Brief     string
+	Shortened bool
+	Owner     string
+	Template  string
+	Created   dateText
 	// Took is how long the command ran, or has run.
 	Took string
 }
@@ -69,7 +71,8 @@ func jobStateLabel(s runs.State) string { return strings.ReplaceAll(string(s), "
 
 func viewJob(j runs.Job, now time.Time) jobView {
 	v := jobView{ID: j.ID, Short: j.ID[:8], Href: jobsPage + "/" + j.ID, State: string(j.State), StateLabel: jobStateLabel(j.State),
-		Command: j.Command, Brief: visible.Cut(j.Command, jobBriefShown), Owner: j.Username, Template: j.TemplateName, Created: secondsOf(j.CreatedAt)}
+		Command: j.Command, Owner: j.Username, Template: j.TemplateName, Created: secondsOf(j.CreatedAt)}
+	v.Brief, v.Shortened = visible.Head(j.Command, jobBriefShown)
 	if !j.StartedAt.IsZero() {
 		end := j.EndedAt
 		if end.IsZero() {

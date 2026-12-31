@@ -98,8 +98,9 @@ func (c *TemplatesShowCommand) Run(args []string) int {
 
 // printable is text about to be printed, put together from Tidepool's words
 // and pieces that went through visible.Line or its like, with whatever is
-// still hidden in it escaped, so nothing in it can move the cursor, clear the
-// screen or rewrite what the terminal shows.
+// still hidden in it escaped. It is a second line of defense: it can't tell a
+// piece's line breaks and typed escapes from Tidepool's, so each piece that
+// others wrote is escaped before it is put in.
 func printable(s string) string { return visible.Rest(s) }
 
 // templateArgument is a template named by its name or id.
@@ -168,6 +169,13 @@ func shownLines(items []string) []string {
 	return out
 }
 
+// shownUnder shows text of several lines, such as a script, with each line
+// after the first below a bar at the indent, so that none can pass for a line
+// of Tidepool's.
+func shownUnder(s string, indent int) string {
+	return strings.ReplaceAll(visible.Text(s), "\n", "\n"+strings.Repeat(" ", indent)+"| ")
+}
+
 // specKeys is the dotted keys a spec sets.
 func specKeys(spec gen.TemplateSpec) []string { return specKeysOf(spec) }
 
@@ -214,7 +222,7 @@ func valuesText(v any, skip, set []string) string {
 		if slices.Contains(set, k) {
 			mark = "*"
 		}
-		fmt.Fprintf(&b, " %s %s: %s\n", mark, k, visible.Text(flat[k]))
+		fmt.Fprintf(&b, " %s %s: %s\n", mark, visible.Line(k), shownUnder(flat[k], 6))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }

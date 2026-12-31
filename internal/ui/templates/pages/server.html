@@ -436,10 +436,10 @@
           <dt class="muted">Instance</dt><dd class="mono wrap">{{shown .}}</dd>
           {{- end}}
           {{- with $vm.Public}}
-          <dt class="muted">Public</dt><dd class="mono wrap">{{.}}</dd>
+          <dt class="muted">Public</dt><dd class="mono wrap">{{shown .}}</dd>
           {{- end}}
           {{- with $vm.Private}}
-          <dt class="muted">Private</dt><dd class="mono wrap">{{.}}</dd>
+          <dt class="muted">Private</dt><dd class="mono wrap">{{shown .}}</dd>
           {{- end}}
           <dt class="muted">ID</dt><dd class="mono wrap">{{$vm.ID}}</dd>
         </dl>

@@ -77,7 +77,7 @@ func jobLine(j gen.RunJob) string {
 	case j.ServerKept:
 		line += "; its server " + j.VmName + " was kept"
 	case j.KeepRefused != nil:
-		line += "; its server wasn't kept: " + *j.KeepRefused
+		line += "; its server wasn't kept: " + visible.Line(*j.KeepRefused)
 	}
 	if j.Artifacts.State == "collected" {
 		line += fmt.Sprintf("; %d artifact files (%s)", j.Artifacts.Files, jobSize(j.Artifacts.Bytes))
@@ -107,7 +107,7 @@ func jobText(j gen.RunJob) string {
 	}
 	row("Server", server)
 	if j.KeepRefused != nil {
-		row("Not kept", *j.KeepRefused)
+		row("Not kept", visible.Line(*j.KeepRefused))
 	}
 	if j.ExitCode != nil {
 		row("Exit status", strconv.Itoa(*j.ExitCode))

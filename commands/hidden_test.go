@@ -1,10 +1,14 @@
 package commands
 
 import (
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // TestCommandsShowWhatIsHidden: what a host, a job or a user wrote can't
@@ -28,7 +32,9 @@ func TestCommandsShowWhatIsHidden(t *testing.T) {
 		"job":        {jobText(gen.RunJob{Command: sent, Error: &text, Signal: &text, ArtifactPath: &text, Artifacts: gen.RunJobArtifacts{State: "collected"}}), 4},
 		"job's end":  {jobLine(gen.RunJob{State: "errored", Error: &text}), 1},
 		"key":        {sshKeyLabel(gen.SSHKey{Name: &name, Fingerprint: "SHA256:x"}), 1},
-		"template":   {valuesText(map[string]any{"image": "a\u202eb \\u200b"}, nil, nil) + listOrNone([]string{sent}), 1},
+		"template":   {listOrNone([]string{sent}), 1},
+		"info":       {printable(vmText(gen.VM{InstanceId: &text, Error: &text, Addresses: gen.VMAddresses{Public: []string{sent}}, SecretsRefresh: &gen.SecretsRefreshHealth{Failures: 2, Error: &text}})), 4},
+		"names":      {certNamesText(gen.Host{CertificateNamesError: &text}), 1},
 	} {
 		if n := strings.Count(c.text, seen); n != c.n || strings.ContainsAny(c.text, "\u202e\x1b") {
 			t.Errorf("%s has it %d times, want %d: %q", what, n, c.n, c.text)
@@ -36,5 +42,42 @@ func TestCommandsShowWhatIsHidden(t *testing.T) {
 	}
 	if got := valuesText(map[string]any{"image": "a\u202eb \\u200b"}, nil, nil); got != `   image: a\u202eb \u005cu200b` {
 		t.Errorf("setting = %q", got)
+	}
+	// Each line after the first of a script or a step's output is below a bar.
+	if got := valuesText(map[string]any{"setup_script": "echo\n * image: x"}, nil, nil); got != "   setup_script: echo\n      |  * image: x" {
+		t.Errorf("a script = %q", got)
+	}
+}
+
+// TestMatchedCommandKeepsItsLines: two commands in a match don't read as one,
+// while a recording's output goes on one line.
+func TestMatchedCommandKeepsItsLines(t *testing.T) {
+	t.Parallel()
+	hit := true
+	for source, want := range map[gen.SearchMatchSource]string{gen.SearchMatchCommands: `0s [make]\u000anext`, gen.SearchMatchOutput: "0s [make] next"} {
+		s := gen.SessionSearch{Indexed: true, Matches: []gen.SearchMatch{{Source: source, Parts: []gen.SearchPart{{Text: "make", Hit: &hit}, {Text: "\nnext"}}}}}
+		if got := visible.Line(firstMatch(&s)); got != want {
+			t.Errorf("a match in the %s = %q, want %q", source, got, want)
+		}
+	}
+}
+
+// TestStoreShowsItsFields: a store's fields can't pass for one another, or
+// for another line. It changes the environment, so it isn't parallel.
+func TestStoreShowsItsFields(t *testing.T) {
+	srv := httptest.NewServer(answerAll(`{"items":[{"id":"st1","name":"vault","type":"vault","audience":"a\u202e b\\u202e","namespace":"n\nRole: x"}]}`))
+	t.Cleanup(srv.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("bob"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TIDEPOOL_SERVER", srv.URL)
+	t.Setenv("TIDEPOOL_TOKEN_FILE", token)
+	const audience = `a\u202e b\u005cu202e`
+	if got := ok(t, "secret-stores", "list"); !strings.Contains(got, audience) {
+		t.Errorf("list = %q", got)
+	}
+	if got := ok(t, "secret-stores", "show", "vault"); !strings.Contains(got, audience) || !strings.Contains(got, `n\u000aRole: x`) {
+		t.Errorf("show = %q", got)
 	}
 }

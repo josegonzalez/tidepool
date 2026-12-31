@@ -51,7 +51,7 @@
   {{- with .Problems}}
   <section class="card tpl-problems" aria-labelledby="problems-heading">
     <h2 id="problems-heading" class="caption">Problems</h2>
-    <ul>{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>
+    <ul>{{range .}}<li class="mono">{{shown .}}</li>{{end}}</ul>
   </section>
   {{- end}}
   {{- with .LimitedStores}}

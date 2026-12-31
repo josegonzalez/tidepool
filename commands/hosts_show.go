@@ -120,7 +120,7 @@ func certNamesText(h gen.Host) string {
 	case h.CertificateNamesApplied != nil && *h.CertificateNamesApplied:
 		return "for this host alone"
 	case h.CertificateNamesError != nil:
-		return "Warning: also good for other hosts, and theirs for this one, so " + why + ": " + *h.CertificateNamesError
+		return "Warning: also good for other hosts, and theirs for this one, so " + why + ": " + visible.Line(*h.CertificateNamesError)
 	case h.Mode == gen.HostModeAgent:
 		return "also good for other hosts, until its agent has had sshd take only its own"
 	}

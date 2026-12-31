@@ -102,7 +102,7 @@ func TestRecordDefaultsAndCaps(t *testing.T) {
 	if e.ActorName != "system" || e.At.Location() != time.UTC || !e.At.Equal(at) {
 		t.Errorf("entry = %+v", e)
 	}
-	if len(e.Summary) > maxSummary || !strings.HasPrefix(e.Summary, "é") || len(e.TargetName) != maxName {
+	if len(e.Summary) > MaxSummary || !strings.HasSuffix(e.Summary, "é...") || !strings.HasPrefix(e.Summary, "é") || len(e.TargetName) != maxName {
 		t.Errorf("caps: summary %d bytes, target %d", len(e.Summary), len(e.TargetName))
 	}
 	p, _ := f.List(context.Background(), everything)

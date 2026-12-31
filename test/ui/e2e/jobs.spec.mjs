@@ -55,9 +55,10 @@ test("running a job from the form and canceling it", async ({ join, request }) =
 
   await page.goto("/jobs");
   const row = page.getByRole("row").filter({ hasText: "make test" });
-  // The list cuts a long command, says so, and hides nothing of the rest.
+  // The list cuts a long command, says so beside it, and hides nothing of the rest.
   const brief = row.locator(".job-command code");
-  expect(await brief.innerText()).toMatch(/^make  test\\u202e -k\\u005cu202e( x)+ ?\.\.\.$/);
+  expect(await brief.innerText()).toMatch(/^make  test\\u202e -k\\u005cu202e( x)+ ?$/);
+  await expect(row.locator("[data-shortened]")).toHaveText("shortened");
   expect(await brief.evaluate((e) => getComputedStyle(e).textOverflow)).toBe("clip");
   await expect(row).toContainText("canceled");
   await expect(row).toContainText(template);

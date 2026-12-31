@@ -12,6 +12,8 @@ The question before breaking the glass sent the cleaned reason on, so what was s
 
 Job lines in the activity feed are stored with the start of the command as it was typed, cut at a character. Before, runs of spaces and tabs became one space there and in `jobs list`.
 
+The line of a break-glass use in the feed quoted the reason first and cut the line then, which could end it within an escape. It now shortens the reason and the token's name before it quotes them.
+
 Whether the host granted a remote forward, the other point of #439, isn't part of this.
 
 PRD sections updated: §7.15.4 (new) and §7.23.
@@ -25,5 +27,6 @@ Escaping what is stored would have changed what search, scripts and the API find
 ## What stays
 
 - The server's progress log and the search within a session on its page are put together in the browser, and aren't escaped there. The log's text is cleaned of control and format characters before it is stored.
+- `jobs list`, `recordings list` and the feed end what they shorten with dots, which a command can also end with. The whole command is on the job's or session's page and in `jobs show`. The jobs page says "shortened" beside the command.
 - Messages about a form that was refused, and a command's error messages, are Tidepool's own sentences. Where one quotes what was typed, it does so with Go's escapes.
 - Zero-width spaces in Thai or Khmer, soft hyphens and the flags of England, Scotland and Wales show escapes.

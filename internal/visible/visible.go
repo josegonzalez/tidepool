@@ -71,13 +71,24 @@ func Lines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 // Cut shortens s to at most limit bytes and "..." when it is longer, never
 // within a character. Cut first and escape then, so that no escape is cut.
 func Cut(s string, limit int) string {
+	head, cut := Head(s, limit)
+	if cut {
+		head += "..."
+	}
+	return head
+}
+
+// Head is the start of s of at most limit bytes, never ending within a
+// character, and whether that isn't all of s: for a page, which can say so
+// outside the text, where nothing in the text can pass for it.
+func Head(s string, limit int) (head string, cut bool) {
 	if len(s) <= limit {
-		return s
+		return s, false
 	}
 	for limit > 0 && !utf8.RuneStart(s[limit]) {
 		limit--
 	}
-	return s[:limit] + "..."
+	return s[:limit], true
 }
 
 type mode int
@@ -98,7 +109,15 @@ func show(s string, m mode, marks []int) string {
 	b.Grow(len(s))
 	before := other
 	blank := 0
+	// Blank space between a document's strings is its layout.
+	inString, backslash := false, false
 	for i, r := range s {
+		if m == document {
+			if r == '"' && !backslash {
+				inString = !inString
+			}
+			backslash = r == '\\' && !backslash
+		}
 		for len(marks) > 0 && marks[0] <= i {
 			marks[0], marks = b.Len(), marks[1:]
 		}
@@ -134,7 +153,7 @@ func show(s string, m mode, marks []int) string {
 		switch {
 		case width > 0:
 			blank += width
-			escape = escape || blank > maxBlank && m != document && m != assembled
+			escape = escape || blank > maxBlank && m != assembled && (m != document || inString)
 		case blank > 0 && unicode.IsMark(r):
 			// An accent on a space hardly shows, so it doesn't end the
 			// blank space.
@@ -204,9 +223,9 @@ type kind int
 
 const (
 	other kind = iota
-	// joining is a letter, mark or digit of a script that is written with
-	// joiners, mongolian one of the script that has selectors of its own,
-	// and ideograph a Chinese character.
+	// joining is a letter of a script that is written with joiners, with the
+	// marks after it, mongolian one of the script that has selectors of its
+	// own, and ideograph a Chinese character.
 	joining
 	mongolian
 	ideograph
@@ -240,12 +259,12 @@ func kindAfter(before kind, r rune) kind {
 		return other
 	case hidden(r):
 		return other
-	case unicode.Is(unicode.Mongolian, r):
-		return mongolian
-	case unicode.Is(unicode.Inherited, r) && (before == joining || before == mongolian):
-		// A vowel sign over the letter.
+	case unicode.IsMark(r) && (before == joining || before == mongolian):
+		// A vowel sign or a virama of the letter.
 		return before
-	case unicode.In(r, joiningScripts...):
+	case unicode.IsLetter(r) && unicode.Is(unicode.Mongolian, r):
+		return mongolian
+	case unicode.IsLetter(r) && unicode.In(r, joiningScripts...):
 		return joining
 	case unicode.Is(pictures, r):
 		return picture

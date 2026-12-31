@@ -117,7 +117,10 @@ func firstMatch(s *gen.SessionSearch) string {
 	m := s.Matches[0]
 	var sb strings.Builder
 	for _, p := range m.Parts {
-		t := cell(p.Text)
+		t := p.Text
+		if m.Source != gen.SearchMatchCommands {
+			t = cell(t)
+		}
 		if p.Hit != nil && *p.Hit {
 			t = "[" + t + "]"
 		}
@@ -130,6 +133,7 @@ func firstMatch(s *gen.SessionSearch) string {
 	return fmt.Sprintf("%s %s", (time.Duration(m.At) * time.Second).String(), string(text))
 }
 
-// cell is a piece of recorded text for a table cell, with its line ends and
-// tabs made spaces. The table escapes what else can't be seen.
+// cell is a piece of a recording's output for a table cell, with its line ends
+// and tabs made spaces. The table escapes what else can't be seen, and all of
+// it in a command, whose line breaks matter.
 func cell(s string) string { return strings.NewReplacer("\n", " ", "\t", " ").Replace(s) }

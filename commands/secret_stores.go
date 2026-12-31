@@ -13,6 +13,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // The secret stores commands (PRD §7.19.1) and the user's secret refs
@@ -165,11 +166,11 @@ func (c *SecretStoresShowCommand) Run(args []string) int {
 			return c.OutputJSON(s)
 		}
 		lines := []string{"ID:         " + s.Id, "Name:       " + s.Name, "Type:       " + string(s.Type), "Source:     " + storeSource(s),
-			"Audience:   " + s.Audience}
+			"Audience:   " + visible.Line(s.Audience)}
 		for _, f := range [][2]string{{"Address:    ", s.Address}, {"Role:       ", s.Role}, {"Region:     ", s.Region},
 			{"Mount:      ", s.Mount}, {"Namespace:  ", s.Namespace}, {"Tenant:     ", s.Tenant}} {
 			if f[1] != "" {
-				lines = append(lines, f[0]+f[1])
+				lines = append(lines, f[0]+visible.Line(f[1]))
 			}
 		}
 		lines = append(lines, fmt.Sprintf("User refs:  %t", s.UserRefs))

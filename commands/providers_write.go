@@ -10,6 +10,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // providerArgument is a provider named by its name or id.
@@ -345,9 +346,9 @@ func (c *ProvidersModulesCommand) Run(args []string) int {
 			return c.OutputJSON(out)
 		}
 		if len(out.Items) == 0 {
-			c.Ui.Output(printable("No modules in " + out.Folder + "; whoever runs the server puts them there."))
+			c.Ui.Output(printable("No modules in " + visible.Line(out.Folder) + "; whoever runs the server puts them there."))
 		} else {
-			c.Ui.Output(printable(strings.Join(out.Items, "\n") + "\n"))
+			c.Ui.Output(printable(strings.Join(shownLines(out.Items), "\n") + "\n"))
 		}
 		c.Ui.Output(printable("Variables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 		return nil
@@ -392,11 +393,11 @@ func (c *ProvidersScriptsCommand) Run(args []string) int {
 			return c.OutputJSON(out)
 		}
 		if len(out.Items) == 0 {
-			c.Ui.Output(printable("No scripts in " + out.Folder + "; whoever runs the server puts them there."))
+			c.Ui.Output(printable("No scripts in " + visible.Line(out.Folder) + "; whoever runs the server puts them there."))
 			c.Ui.Output(printable("Variables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 			return nil
 		}
-		c.Ui.Output(printable(strings.Join(out.Items, "\n")))
+		c.Ui.Output(printable(strings.Join(shownLines(out.Items), "\n")))
 		c.Ui.Output(printable("\nVariables providers in the database may set: " + noneIfEmpty(out.AllowedEnv)))
 		return nil
 	})

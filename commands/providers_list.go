@@ -131,7 +131,7 @@ func (c *ProvidersShowCommand) Run(args []string) int {
 		}
 		path, timeout := providerPath(p)
 		c.Ui.Output(printable(fmt.Sprintf("ID:           %s\nName:         %s\nType:         %s\nSource:       %s\n%s %s\nTimeout:      %s\nEnvironment:  %s\nPassed:       %s\nHealth:       %s\nLast error:   %s\nUnsupported:  %s",
-			p.Id, p.Name, p.Type, source, label, path, timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
+			p.Id, p.Name, p.Type, source, label, visible.Line(path), timeout, noneIfEmpty(env), noneIfEmpty(p.PassEnv), health, lastError, unsupported)))
 		return nil
 	})
 }
