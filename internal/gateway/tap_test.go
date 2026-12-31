@@ -36,6 +36,8 @@ type fakeTap struct {
 	// ids of the sessions that started, in order.
 	owner string
 	ids   []string
+	// hold, when set, keeps a signal from the user until it is closed.
+	hold chan struct{}
 }
 
 func newFakeTap() *fakeTap {
@@ -104,6 +106,9 @@ func (s *fakeSessionTap) Request(fromUser bool, typ string, _ []byte) error {
 		dir = "user"
 	}
 	s.f.record(dir + " " + typ)
+	if s.f.hold != nil && typ == "signal" {
+		<-s.f.hold
+	}
 	if fromUser && typ == s.f.failReq {
 		return s.f.reqFailed
 	}
@@ -380,10 +385,18 @@ func TestRequestsBeforeTheStart(t *testing.T) {
 	if ok, err := s.SendRequest("window-change", true, size); !ok || err != nil {
 		t.Errorf("a size before the start = %v, %v", ok, err)
 	}
+	// An open stdin keeps the shell running: without one the client sends
+	// EOF at once, and the echo shell can exit before it gets the signal.
+	if _, err := s.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Shell(); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = s.SendRequest("signal", true, signal)
+	// The test's sshd refuses it, once it has it.
+	if ok, err := s.SendRequest("signal", true, signal); ok || err != nil {
+		t.Errorf("a signal after the start = %v, %v, want sshd's refusal", ok, err)
+	}
 	_ = s.Close()
 	if _, requests, _ := e.sshd.recorded(); !slices.Equal(requests, []string{"window-change", "shell", "signal"}) {
 		t.Errorf("sshd got %q", requests)
@@ -500,5 +513,113 @@ func TestRefusedForwardUnderBreakGlass(t *testing.T) {
 		if n := strings.Count(strings.Join(requests, " "), reqStreamForward); n != 1 {
 			t.Errorf("sshd got %d socket forwards, want the short one alone", n)
 		}
+	}
+}
+
+// holdSignals has the tap keep each signal from the user until the function
+// it returns is called, or the test ends. Call it before a session opens.
+func (f *fakeTap) holdSignals(t *testing.T) (release func()) {
+	hold := make(chan struct{})
+	f.hold = hold
+	release = sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	return release
+}
+
+// TestRequestsBeforeTheEnd: a request that the user sent before the end of
+// their input, or before they closed the channel, reaches sshd before that
+// end does, so a shell that ends with its input still gets it.
+func TestRequestsBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(ssh.Channel) error{"end": ssh.Channel.CloseWrite, "close": ssh.Channel.Close} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tap := newFakeTap()
+			e := newEnv(t, func(c *envConfig) { c.tap = tap })
+			release := tap.holdSignals(t)
+			events := make(chan string, 8)
+			e.sshd.events = events
+			vera := e.user("vera", auth.RoleDeveloper)
+			e.server(vera, "brave-otter", vms.StateRunning)
+			ch, reqs, err := e.mustDial("brave-otter", e.key(vera)).OpenChannel("session", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go ssh.DiscardRequests(reqs)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			next := func() string {
+				t.Helper()
+				select {
+				case got := <-events:
+					return got
+				case <-ctx.Done():
+					t.Fatal("sshd got nothing more")
+					return ""
+				}
+			}
+			if ok, err := ch.SendRequest("shell", true, nil); !ok || err != nil {
+				t.Fatalf("shell = %v, %v", ok, err)
+			}
+			if got := next(); got != "shell" {
+				t.Fatalf("sshd got %q, want the shell", got)
+			}
+			if _, err := ch.SendRequest("signal", false, ssh.Marshal(struct{ Name string }{"TERM"})); err != nil {
+				t.Fatal(err)
+			}
+			if err := end(ch); err != nil {
+				t.Fatal(err)
+			}
+			// The watch keeps the signal until the end waits for it.
+			waits := make(chan error, 1)
+			go func() { waits <- e.clock.BlockUntilDue(ctx, inputWait) }()
+			select {
+			case got := <-events:
+				t.Fatalf("sshd got %q before the signal", got)
+			case err := <-waits:
+				if err != nil {
+					t.Fatalf("the end of the input didn't wait: %v", err)
+				}
+			}
+			// The output's end waits as long, once the input's is at sshd.
+			select {
+			case got := <-events:
+				t.Fatalf("sshd got %q before the signal", got)
+			default:
+			}
+			release()
+			// The test's sshd takes requests and input apart too, so it can
+			// tell of the two in either order.
+			got := []string{next(), next()}
+			slices.Sort(got)
+			if !slices.Equal(got, []string{"signal", sawInputEnd}) {
+				t.Errorf("sshd got %q, want the signal and the input's end", got)
+			}
+		})
+	}
+}
+
+// TestRequestsQueuedBeforeTheEnd: the end of the input waits for every
+// request that came before it, also those still queued when it ends.
+func TestRequestsQueuedBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+	const queued = 32
+	reqs := make(chan *ssh.Request, queued)
+	for range queued {
+		reqs <- &ssh.Request{Type: "signal"}
+	}
+	close(reqs)
+	over := make(chan struct{})
+	close(over)
+	handled, atEnd := 0, -1
+	for range requestsOf(reqs, over, func() {
+		if atEnd < 0 {
+			atEnd = handled
+		}
+	}) {
+		handled++
+	}
+	if atEnd != queued {
+		t.Errorf("the end came after %d of %d requests", atEnd, queued)
 	}
 }

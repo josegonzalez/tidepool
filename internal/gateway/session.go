@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -481,12 +482,24 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	// streams have ended; the channel's EOF can't race a write. It waits
 	// for the exit status, which usually follows: a client whose input
 	// ended too, as one on a shared connection, closes its channel at the
-	// end of the output, and nothing can be sent on it after.
+	// end of the output, and nothing can be sent on it after. When the
+	// input is over by then, that wait starts once the server was told: its
+	// command may not exit before. That takes inputWait at most for the
+	// requests before it, and gets as long to be written.
 	exited, held := make(chan struct{}), make(chan struct{})
 	exit := sync.OnceFunc(func() { close(exited) })
+	// inputOver is closed once the user's input ended, and inputEnded once
+	// that was passed on.
+	inputOver, inputEnded := make(chan struct{}), make(chan struct{})
 	go func() {
 		data.Wait()
-		holdEnd(exited, exitWait, clk)
+		holdEither(exited, inputOver, exitWait, clk)
+		select {
+		case <-inputOver:
+			holdEither(exited, inputEnded, 2*inputWait, clk)
+			holdEnd(exited, exitWait, clk)
+		default:
+		}
 		close(held)
 		t.waitTold()
 		_, _ = t.endOutput()
@@ -500,7 +513,11 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	if t.started {
 		begin()
 	}
-	inputEnded := make(chan struct{})
+	// Requests come apart from the input, so its end waits for those the
+	// user sent before it: a command that ends with its input would never
+	// get them, such as a signal.
+	sent := make(chan struct{})
+	passed := sync.OnceFunc(func() { close(sent) })
 	go func() {
 		defer close(inputEnded)
 		<-begun
@@ -508,17 +525,19 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 		// A read-write joiner's input can't race the end of the input.
 		t.upMu.Lock()
 		t.upEOF = true
+		t.upMu.Unlock()
+		close(inputOver)
+		holdEnd(sent, inputWait, clk)
 		if !t.byTap.Load() {
 			_ = up.CloseWrite()
 		}
-		t.upMu.Unlock()
 	}()
 	// A request from the user holds turn from when it arrives until it
 	// is answered, so an answer the server gave is relayed before the
 	// exit status that followed it, and before the channel closes.
 	fromUser := t.request(true)
 	go func() {
-		forward(downReqs, up, toServer, nil, func(req *ssh.Request) bool {
+		forward(requestsOf(downReqs, inputOver, passed), up, toServer, nil, func(req *ssh.Request) bool {
 			if t.byTap.Load() {
 				// The session is ending: nothing more starts in it.
 				if req.WantReply {
@@ -550,7 +569,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	// ahead of that answer, must keep moving for it to arrive.
 	open := false
 	fromServer := t.request(false)
-	forward(upReqs, down, toUser, func() {
+	forward(requestsOf(upReqs, nil, func() {}), down, toUser, func() {
 		data.Wait()
 		open = t.connOpen()
 	}, func(req *ssh.Request) bool {
@@ -595,20 +614,30 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 }
 
 // exitWait is how long the end of a session's output waits for the exit
-// status. The user of a command that closes its output and runs on sees
-// the end of the output that much later.
+// status, from when the end of the input was passed on if the input was over
+// by then. The user of a command that closes its output and runs on sees
+// the end of the output that much later: at most exitWait until the input
+// ends, 2*inputWait until that was passed on, and exitWait again.
 const exitWait = time.Second
 
 // inputWait is how long the close of the user's channel waits for the
-// input before it to reach the server, whose command may not read it.
+// input before it to reach the server, whose command may not read it, and
+// the end of the input for the requests before it, which the server may not
+// answer.
 const inputWait = time.Second
 
 // holdEnd waits until done is closed, for limit at most.
 func holdEnd(done <-chan struct{}, limit time.Duration, clk clock.Clock) {
+	holdEither(done, nil, limit, clk)
+}
+
+// holdEither waits until a or b is closed, for limit at most.
+func holdEither(a, b <-chan struct{}, limit time.Duration, clk clock.Clock) {
 	timer := clk.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-a:
+	case <-b:
 	case <-timer.C():
 	}
 }
@@ -617,6 +646,31 @@ func holdEnd(done <-chan struct{}, limit time.Duration, clk clock.Clock) {
 // command ended.
 func isExit(typ string) bool { return typ == "exit-status" || typ == "exit-signal" }
 
+// requestsOf is the requests of reqs until it is closed. It calls sent when
+// it ends, and once those waiting when it sees over closed were dealt with:
+// all that came before that, and perhaps some that came just after.
+func requestsOf(reqs <-chan *ssh.Request, over <-chan struct{}, sent func()) iter.Seq[*ssh.Request] {
+	return func(yield func(*ssh.Request) bool) {
+		defer sent()
+		for {
+			select {
+			case req, ok := <-reqs:
+				if !ok || !yield(req) {
+					return
+				}
+			case <-over:
+				over = nil
+				for range len(reqs) {
+					if !yield(<-reqs) {
+						return
+					}
+				}
+				sent()
+			}
+		}
+	}
+}
+
 // forward sends the requests allowed names from reqs to dst, with dst's
 // answers, and refuses the rest, each holding turn; one that wants an
 // answer holds it only when holdAnswers is set. before, when set, runs
@@ -624,7 +678,7 @@ func isExit(typ string) bool { return typ == "exit-status" || typ == "exit-signa
 // request first, and false drops it (see answers it); answered, when
 // set, learns whether dst granted it (one that wants no answer is taken
 // as granted once sent).
-func forward(reqs <-chan *ssh.Request, dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
+func forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
 	answered func(*ssh.Request, bool), turn *sync.Mutex, holdAnswers bool) {
 	for req := range reqs {
 		if !allowed[req.Type] {

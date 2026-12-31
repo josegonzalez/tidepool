@@ -367,6 +367,30 @@ func TestJoinerInputAfterTheInputEnds(t *testing.T) {
 	}
 }
 
+// A joiner's keys are refused once the session's input is over, also while
+// its end waits for a request that came before it.
+func TestJoinerInputWhileTheEndWaits(t *testing.T) {
+	t.Parallel()
+	var release func()
+	l := newLiveEnvWith(t, func(l *liveEnv) { release = l.tap.holdSignals(t) })
+	w := l.webWatch(l.vera, true)
+	if _, err := l.owner.s.SendRequest("signal", false, ssh.Marshal(struct{ Name string }{"TERM"})); err != nil {
+		t.Fatal(err)
+	}
+	_ = l.owner.in.Close()
+	l.waitTimers(inputWait)
+	if _, err := w.Write([]byte("late")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("while the end waits: %v", err)
+	}
+	release()
+	if why := ended(t, w); why != "the session's input closed" {
+		t.Errorf("reason %q", why)
+	}
+	if slices.Contains(l.tap.seen(), "in late") {
+		t.Error("the late input was passed on")
+	}
+}
+
 // A joiner told the input closed hears why, as soon as their keys are
 // refused.
 func TestJoinerToldTheInputClosed(t *testing.T) {

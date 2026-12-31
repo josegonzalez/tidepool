@@ -224,9 +224,9 @@ type tapped struct {
 	// the connection's hop, before which their side isn't closed
 	// (holdHostSessions).
 	told atomic.Pointer[chan struct{}]
-	// upEOF is set once the end of the user's input was passed on to the
-	// server, under upMu, after which a joiner's input isn't
-	// (liveSession.input).
+	// upEOF is set once the user's input ended, under upMu, after which a
+	// joiner's input isn't passed on (liveSession.input). The server is
+	// told a little later, after the requests before it (relay).
 	upMu  sync.Mutex
 	upEOF bool
 	// notices are the notices waiting to be written, in order, by one
@@ -541,7 +541,7 @@ func (t *tapped) connOpen() bool {
 	return !ok || ct.ss.c.closedBy.Load() == 0
 }
 
-// inputEnded reports whether the end of the user's input was passed on.
+// inputEnded reports whether the user's input ended.
 func (t *tapped) inputEnded() bool {
 	t.upMu.Lock()
 	defer t.upMu.Unlock()

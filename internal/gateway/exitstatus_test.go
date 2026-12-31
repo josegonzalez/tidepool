@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"io"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +69,9 @@ func TestExitStatusAfterTheOutputsEnd(t *testing.T) {
 	waiting, ended := context.WithTimeout(t.Context(), 10*time.Second)
 	defer ended()
 	e, c, vera := commandEnv(t, func(e *env, ch ssh.Channel) uint32 {
+		// Once the input's end is here, the gateway's wait before it,
+		// which is as long, is over.
+		_, _ = io.Copy(io.Discard, ch)
 		_, _ = io.WriteString(ch, "out\n")
 		_ = ch.CloseWrite()
 		// The status comes once the gateway waits for it, or passed the
@@ -88,6 +93,7 @@ func TestExitStatusAfterTheOutputsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = w.CloseInput()
 	if got := readWeb(w).waitEnd(t); got != "out\n" {
 		t.Errorf("the job's output = %q", got)
 	}
@@ -95,6 +101,152 @@ func TestExitStatusAfterTheOutputsEnd(t *testing.T) {
 		t.Errorf("the job's Exit() = %d, %v", status, ok)
 	}
 	_ = w.Close()
+}
+
+// The end of the input can wait for a request before it whose answer is
+// late. That wait takes nothing from the time a command that ends with its
+// input has for its exit status.
+func TestExitStatusAfterALateAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	closed, left := make(chan struct{}), make(chan struct{})
+	waited := make(chan error, 1)
+	tap := newFakeTap()
+	// The test's sshd answers no request while the command runs.
+	e, c, _ := commandEnv(t, func(e *env, ch ssh.Channel) uint32 {
+		_ = ch.CloseWrite()
+		close(closed)
+		_, _ = io.Copy(io.Discard, ch)
+		// The status comes while the gateway waits for it.
+		waited <- e.clock.BlockUntilDue(ctx, exitWait)
+		return 5
+	}, func(c *envConfig) { c.tap = tap })
+	// A connection that closes ends whatever still waits on it.
+	late := time.AfterFunc(10*time.Second, func() { _ = c.Close() })
+	defer late.Stop()
+	s := shared(t, c)
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("the command didn't run")
+	}
+	e.waitTimers(exitWait)
+	e.clock.Advance(exitWait / 2)
+	go func() { _, _ = s.SendRequest("signal", true, ssh.Marshal(struct{ Name string }{"USR1"})) }()
+	eventually(t, "the signal", func() bool { return slices.Contains(tap.seen(), "user signal") })
+	_ = s.CloseWrite()
+	e.waitTimers(inputWait)
+	// The client leaves at the end of the output.
+	go func() {
+		defer close(left)
+		_, _ = io.Copy(io.Discard, s)
+		_ = s.Close()
+	}()
+	// The time for the status would be over, then the input's end stops
+	// waiting for the answer.
+	e.clock.Advance(exitWait / 2)
+	e.clock.Advance(inputWait / 2)
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatalf("the gateway doesn't wait for the status: %v", err)
+		}
+	case <-left:
+		t.Fatal("the output ended before the command had its time")
+	case <-ctx.Done():
+		t.Fatal("the command never got the end of its input")
+	}
+	if status := s.status(); status != 5 {
+		t.Errorf("status %d, want 5", status)
+	}
+	<-left
+}
+
+// heldEnd is a server's side whose output is over, and whose CloseWrite
+// closes began and then blocks until release is closed.
+type heldEnd struct {
+	nopChannel
+	began, release chan struct{}
+}
+
+func (c *heldEnd) CloseWrite() error { close(c.began); <-c.release; return nil }
+
+// toldChannel is a user's side that sends nothing, and tells what it is
+// sent.
+type toldChannel struct {
+	nopChannel
+	told chan string
+}
+
+func (c *toldChannel) CloseWrite() error { c.told <- "the output's end"; return nil }
+func (c *toldChannel) SendRequest(typ string, _ bool, _ []byte) (bool, error) {
+	c.told <- typ
+	return false, nil
+}
+
+// The time for the exit status starts once the end of the input was written
+// to the server, which can block, though not for longer than inputWait.
+func TestExitStatusAfterAHeldInputEnd(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ written, status bool }{
+		"written late, a status": {true, true}, "written late, no status": {true, false}, "never written": {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			clk := clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC))
+			due := func(d time.Duration) {
+				t.Helper()
+				if err := clk.BlockUntilDue(ctx, d); err != nil {
+					t.Fatalf("waiting for a timer due in %v: %v", d, err)
+				}
+			}
+			up, down := &heldEnd{began: make(chan struct{}), release: make(chan struct{})}, &toldChannel{told: make(chan string, 4)}
+			release := sync.OnceFunc(func() { close(up.release) })
+			fromServer, fromUser := make(chan *ssh.Request, 1), make(chan *ssh.Request)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				bridge(up, fromServer, down, fromUser, noTap{}, clk, true, nil)
+			}()
+			defer func() { release(); close(fromServer); close(fromUser); <-done }()
+			next := func(want string) {
+				t.Helper()
+				select {
+				case got := <-down.told:
+					if got != want {
+						t.Fatalf("the user got %q, want %q", got, want)
+					}
+				case <-ctx.Done():
+					t.Fatalf("the user never got %q", want)
+				}
+			}
+			select {
+			case <-up.began:
+			case <-ctx.Done():
+				t.Fatal("the end of the input was never written")
+			}
+			due(2 * inputWait)
+			clk.Advance(inputWait / 2)
+			// Nothing else is due then: the time for the status didn't start.
+			due(2*inputWait - inputWait/2)
+			if c.written {
+				release()
+			} else {
+				clk.Advance(2*inputWait - inputWait/2)
+			}
+			due(exitWait)
+			if c.status {
+				fromServer <- &ssh.Request{Type: "exit-status", Payload: ssh.Marshal(struct{ Status uint32 }{5})}
+				next("exit-status")
+			} else {
+				clk.Advance(exitWait)
+			}
+			next("the output's end")
+		})
+	}
 }
 
 // A command that closes its output and runs on ends it for the client
@@ -246,5 +398,43 @@ func TestTheEndOfTheInputIsNotAClose(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The same goes while the end of the input waits for a request before it: a
+// server that closes meanwhile didn't close first when the user had.
+func TestTheEndOfTheInputIsNotACloseWhileItWaits(t *testing.T) {
+	t.Parallel()
+	for name, left := range map[string]bool{"the input ended": false, "the channel closed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tap := newFakeTap()
+			release := tap.holdSignals(t)
+			clk := clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC))
+			fromServer, fromUser := make(chan *ssh.Request), make(chan *ssh.Request, 1)
+			fromUser <- &ssh.Request{Type: "signal"}
+			close(fromUser)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				bridge(endedChannel{}, fromServer, endedChannel{left: left}, fromUser, tap.Open(t.Context(), TapInfo{}), clk, true, nil)
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			// The output's end waits for the input's, so that came.
+			if err := clk.BlockUntilDue(ctx, 2*inputWait); err != nil {
+				t.Errorf("the end of the input doesn't wait: %v", err)
+			}
+			close(fromServer)
+			want := EndTarget
+			if left {
+				want = EndClient
+			}
+			if r := tap.waitClosed(t); r != want {
+				t.Errorf("closed %q, want %q", r, want)
+			}
+			release()
+			<-done
+		})
 	}
 }

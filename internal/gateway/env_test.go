@@ -542,6 +542,9 @@ type testSSHD struct {
 	requests   []string
 	channels   []string
 	conns      []*ssh.ServerConn
+	// events, when set, is told of each request on a session, by its type,
+	// and of the end of a shell's or subsystem's input.
+	events chan string
 }
 
 func newTestSSHD(t *testing.T, ca ssh.PublicKey, clk clock.Clock) *testSSHD {
@@ -697,6 +700,18 @@ func (d *testSSHD) record(list *[]string, s string) {
 	*list = append(*list, s)
 }
 
+// sawInputEnd is the event of the end of a session's input.
+const sawInputEnd = "the input's end"
+
+func (d *testSSHD) event(s string) {
+	d.mu.Lock()
+	events := d.events
+	d.mu.Unlock()
+	if events != nil {
+		events <- s
+	}
+}
+
 func (d *testSSHD) recorded() (certs []*ssh.Certificate, requests, channels []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -738,6 +753,7 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 	}
 	for req := range reqs {
 		d.record(&d.requests, req.Type)
+		d.event(req.Type)
 		switch req.Type {
 		case "exec":
 			var cmd struct{ Command string }
@@ -798,6 +814,7 @@ func (d *testSSHD) session(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.
 			_ = req.Reply(true, nil)
 			go func() {
 				_, _ = io.Copy(ch, ch)
+				d.event(sawInputEnd)
 				_ = ch.CloseWrite()
 				exit(0)
 				_ = ch.Close()
