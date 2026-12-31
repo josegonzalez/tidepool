@@ -29,6 +29,7 @@ func TestPenaltiesWithSSHD(t *testing.T) { //nolint:paralleltest // it is alone 
 	if os.Getenv(realPenalties) == "" {
 		t.Skip("set " + realPenalties + " in a container of its own")
 	}
+	manyStartups(t)
 	dir := t.TempDir()
 	sys := HostSystem{}
 	sup := newSSHDSupervisor(sys, dir, clock.New(), slog.New(slog.DiscardHandler), testSSHDBackoff)
@@ -49,6 +50,7 @@ func TestHostPenaltiesWithSSHD(t *testing.T) { //nolint:paralleltest // it is al
 	if os.Getenv(realPenalties) == "" {
 		t.Skip("set " + realPenalties + " in a container of its own")
 	}
+	manyStartups(t)
 	s := steps{sys: HostSystem{}, stateDir: t.TempDir(), clock: clock.New()}
 	if out, err := exec.Command("sh", "-c", "ssh-keygen -A && mkdir -p /run/sshd && rm -f "+SSHDDropIn+" && /usr/sbin/sshd").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -89,6 +91,18 @@ func TestHostPenaltiesWithSSHD(t *testing.T) { //nolint:paralleltest // it is al
 		}
 	}
 	hammer(t)
+}
+
+// manyStartups has the sshd that starts next take more connections at once
+// that haven't logged in than hammer makes in all. It answers one too many
+// (MaxStartups) as it does an address with a penalty, and one that was
+// closed counts until its process ends. The image doesn't set it itself:
+// which of two counts depends on sshd's version.
+func manyStartups(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile("/etc/ssh/sshd_config.d/startups.conf", []byte("MaxStartups 500\n"), 0o644); err != nil { // #nosec G306 -- as an admin's file is.
+		t.Fatal(err)
+	}
 }
 
 // hammer has logins from the loopback fail, and connections there never
