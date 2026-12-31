@@ -319,6 +319,8 @@ func TestPlanOpenedByAdmin(t *testing.T) {
 
 // TestClosedNote: the note is there once the sshd that runs has read the
 // lines, also those of an older agent, and never of an unfinished closing.
+// Where systemd holds the socket, it is there once an earlier plan told sshd
+// to read them, which the agent takes for read.
 func TestClosedNote(t *testing.T) {
 	t.Parallel()
 	closed := closedHosts(t, "")
@@ -341,7 +343,8 @@ func TestClosedNote(t *testing.T) {
 	}
 	e.cut(SSHDConfig, letsIn)
 	// systemd holds the socket and says that it told sshd, which hasn't
-	// started over. Nobody sees that where it offers only keys.
+	// started over. Nobody sees that where it offers only keys, so the next
+	// plan writes the note all the same.
 	e.opened("before a socket")
 	holdSocket(e.m, 101)
 	reloadsBy(e.m, func() {})

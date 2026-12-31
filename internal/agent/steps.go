@@ -115,7 +115,8 @@ type steps struct {
 	// (keepsClosed), "" for any.
 	approved string
 	// readBefore is the stamp of the settings that every sshd had read when
-	// the plan began (noteClosed).
+	// the plan began, or, where systemd holds its sockets, may only have been
+	// told to read (noteClosed).
 	readBefore string
 	// logins are the ones the gateway may use on a registered host.
 	logins hostLogins

@@ -17,6 +17,8 @@ In these states a host is other than before:
 
 An opening also ends now where no sshd runs and systemd starts one for a login. It waited for an sshd that listens, also with the agent's lines in place.
 
+Where systemd holds sshd's sockets, the agent knows only that sshd was told to read its files, not that it did. So it can write the note, or count an opening as finished and end the note, a moment before sshd has read them. sshd reads them right after the signal, and then the note is right. It would matter only if sshd was told and never read its files: a host that is still open would count as closed, or one that is still closed as open.
+
 ## Why
 
 The files can't say what sshd has read. When the agent can't tell whether a host was opened, it counts as closed: the other way around, a reload could lock the gateway out. Pid files and times don't end the note, since a restart at the wrong moment or a clock that was set back would end it wrongly.

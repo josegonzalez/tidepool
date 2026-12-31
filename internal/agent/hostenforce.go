@@ -544,7 +544,8 @@ func (s steps) closedNoted() bool {
 // noteClosed keeps, once the gateway is the only way in, that the sshd that
 // runs has read settings of hostOnly. A closing that isn't finished doesn't
 // count. systemctl may return before an sshd whose sockets systemd holds has
-// started over, so for one of those only what it had read before the plan does.
+// started over, and the agent can't see when it does. For one of those
+// it is enough that an earlier plan told it to read the settings.
 func (s steps) noteClosed() error {
 	if s.closedNoted() || s.way() != "" || s.socketKept() && s.readBefore != s.settingsStamp() {
 		return nil
