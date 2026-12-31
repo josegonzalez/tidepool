@@ -246,7 +246,7 @@ func TestHostOnlyLeavesHostsAlone(t *testing.T) {
 				}
 				return agenttest.ErrDefault
 			})
-		}, want: "listen on [::]:2222 0.0.0.0:2222, which leaves out 127.0.0.1:22"},
+		}, want: "listen on [::]:2222, 0.0.0.0:2222, which leaves out 127.0.0.1:22"},
 		"no running sshd": {setup: func(_ *steps, m *agenttest.Machine) {
 			m.RemoveAll("/proc/net/tcp")
 		}, want: "sees no sshd"},
