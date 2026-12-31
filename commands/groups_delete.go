@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	flag "github.com/spf13/pflag"
 )
 
@@ -47,7 +48,7 @@ func (c *GroupsDeleteCommand) Run(args []string) int {
 		if err := c.call(http.MethodDelete, "/api/admin/groups/"+url.PathEscape(id), nil, nil); err != nil {
 			return err
 		}
-		c.Success("Deleted group " + arg)
+		c.Success("Deleted group " + visible.Line(arg))
 		return nil
 	})
 }

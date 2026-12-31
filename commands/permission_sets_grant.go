@@ -10,6 +10,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // PermissionSetsGrantCommand assigns a permission set to a user or a
@@ -95,11 +96,11 @@ func (c *apiCommand) assign(setArg string, subject assignSubject, assigned bool)
 		if err != nil {
 			return err
 		}
-		base, name = "/api/admin/groups/"+url.PathEscape(id), "group "+subject.group
+		base, name = "/api/admin/groups/"+url.PathEscape(id), "group "+visible.Line(subject.group)
 	}
-	method, msg := http.MethodPut, fmt.Sprintf("Assigned %s to %s", set.Name, name)
+	method, msg := http.MethodPut, fmt.Sprintf("Assigned %s to %s", visible.Line(set.Name), name)
 	if !assigned {
-		method, msg = http.MethodDelete, fmt.Sprintf("Unassigned %s from %s", set.Name, name)
+		method, msg = http.MethodDelete, fmt.Sprintf("Unassigned %s from %s", visible.Line(set.Name), name)
 	}
 	if err := c.call(method, base+"/permission-sets/"+url.PathEscape(set.Id), nil, nil); err != nil {
 		return err

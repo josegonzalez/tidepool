@@ -175,3 +175,50 @@ func TestAuditDetailsAreShown(t *testing.T) {
 		t.Errorf("details = %s", row.Det)
 	}
 }
+
+// TestScriptLabelsAreShown: the choice of a provider's script shows what
+// can't be seen in a file's name, and sends the name itself.
+func TestScriptLabelsAreShown(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	const script = "aw\u200bs.sh"
+	var b strings.Builder
+	if err := s.u.pages.render(&b, "admin-provider", pageData{Page: providerView{Script: script, Scripts: scriptOptions([]string{script}, script)}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `<option value="` + script + `" selected>aw\u200bs.sh</option>`; !strings.Contains(b.String(), want) {
+		t.Errorf("no %+q", want)
+	}
+}
+
+// TestNamesWithSpaces: groups and permission sets whose names differ in
+// spaces alone don't look the same, and the fields to change them have the
+// names themselves.
+func TestNamesWithSpaces(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	const name, seen = "ops   team", `ops \u0020\u0020team`
+	for _, kind := range []string{"groups", "permission-sets"} {
+		list := "/admin/" + kind
+		var page string
+		for _, n := range []string{"ops team", name} {
+			w := admin.send(http.MethodPost, list, url.Values{"name": {n}})
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("making the %s %q = %d", kind, n, w.Code)
+			}
+			page, _, _ = strings.Cut(w.Header().Get("Location"), "?")
+		}
+		expectPage(t, admin.send(http.MethodGet, list, nil), http.StatusOK, ">ops team</a>", ">"+seen+"</a>")
+		w := admin.send(http.MethodGet, page, nil)
+		expectPage(t, w, http.StatusOK, "<title>"+seen, "<h1>"+seen+"</h1>", " "+seen, `value="`+name+`"`)
+		if kind == "permission-sets" {
+			expectPage(t, w, http.StatusOK, ">"+seen+"</option>")
+			if w := admin.send(http.MethodPost, page, url.Values{"name": {name}, "grantable": {name}}); w.Code != http.StatusSeeOther {
+				t.Fatalf("a set that grants itself = %d", w.Code)
+			}
+			expectPage(t, admin.send(http.MethodGet, list, nil), http.StatusOK, "Grantable sets:</span> "+seen)
+		}
+		lacks(t, w, ">"+name+"<")
+	}
+}

@@ -58,7 +58,7 @@
             <td role="cell" data-label="Since"><time datetime="{{.AddedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.AddedAt.UTC.Format "Jan 2, 2006"}}</time></td>
             <td role="cell" class="row-actions">
               <form method="post" action="/admin/groups/{{$g.ID}}/members/{{.UserID}}/remove" hx-post="/admin/groups/{{$g.ID}}/members/{{.UserID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors
-                    hx-confirm="Remove {{.Username}} from {{$g.Name}}?{{if eq .Source "proxy"}} The proxy adds them again at their next sign-in while it sends the group.{{end}}">
+                    hx-confirm="Remove {{.Username}} from {{named $g.Name}}?{{if eq .Source "proxy"}} The proxy adds them again at their next sign-in while it sends the group.{{end}}">
                 <button class="btn btn-danger" type="submit" aria-label="Remove {{.Username}}">Remove</button>
               </form>
             </td>
@@ -79,9 +79,9 @@
           {{- if .Sets}}
           <ul class="tag-list">
             {{- range .Sets}}
-            <li><a href="/admin/permission-sets/{{.ID}}">{{.Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
+            <li><a href="/admin/permission-sets/{{.ID}}">{{named .Name}}</a>{{if .Config}} <span class="chip">config</span>{{end}}
               <form method="post" action="/admin/groups/{{$g.ID}}/permission-sets/{{.ID}}/remove" hx-post="/admin/groups/{{$g.ID}}/permission-sets/{{.ID}}/remove" hx-target="#admin-panel" hx-select="#admin-panel" hx-swap="outerHTML" data-swap-errors>
-                <button class="btn btn-small" type="submit" aria-label="Unassign {{.Name}}">Unassign</button>
+                <button class="btn btn-small" type="submit" aria-label="Unassign {{named .Name}}">Unassign</button>
               </form>
             </li>
             {{- end}}
@@ -96,7 +96,7 @@
           <div class="field inline-row">
             <select id="group-set" name="set_id" required>
               <option value="">Choose a set</option>
-              {{- range .Assignable}}<option value="{{.ID}}">{{.Name}}{{if .Config}} (config){{end}}</option>{{end}}
+              {{- range .Assignable}}<option value="{{.ID}}">{{named .Name}}{{if .Config}} (config){{end}}</option>{{end}}
             </select>
             <button class="btn" type="submit">Assign</button>
           </div>
@@ -109,7 +109,7 @@
       <div class="card-head"><h2 id="delete-group-heading">Delete the group</h2></div>
       <div class="card-foot">
         <span class="muted small">Deleting removes its memberships and permission set assignments. Its members keep their accounts.</span><span class="grow"></span>
-        <form method="post" action="/admin/groups/{{.ID}}/delete" data-confirm="Delete the group {{.Name}}?">
+        <form method="post" action="/admin/groups/{{.ID}}/delete" data-confirm="Delete the group {{named .Name}}?">
           <button class="btn btn-danger" type="submit">Delete group</button>
         </form>
       </div>

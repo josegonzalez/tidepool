@@ -36,6 +36,7 @@ func TestText(t *testing.T) {
 		"❤\ufe0f 1\ufe0f\u20e3 ℹ\ufe0f":         "❤\ufe0f 1\ufe0f\u20e3 ℹ\ufe0f",
 		"葛\U000e0100城":                          "葛\U000e0100城",
 		"ᠠ\u180b":                               "ᠠ\u180b",
+		"عَ\u200dب ক্\u200cষ ᠠ\u200dᠪ":          "عَ\u200dب ক্\u200cষ ᠠ\u200dᠪ",
 		"C’est\u00a0ici\u3000日本 שלום é e\u0301": "C’est\u00a0ici\u3000日本 שלום é e\u0301",
 		// Nothing is joined to a digit or a punctuation mark.
 		"١\u200d.txt ،\u200c १\u200d ۔\u200d":    `١\u200d.txt ،\u200c १\u200d ۔\u200d`,
@@ -84,6 +85,48 @@ func TestOtherForms(t *testing.T) {
 	}
 }
 
+func TestQuoteCut(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		in    string
+		limit int
+		want  string
+	}{
+		{"it's \"x\"", 12, `"it's \"x\""`},
+		{"éaé", 7, `"éaé"`},
+		{"éaéééé", 9, `"éa"...`},
+		{"\u202e", 7, `""...`},
+		// What stays is measured as it shows: a joiner is three bytes in a
+		// word and an escape elsewhere, as spaces after the 16th are.
+		{"می\u200cخو", 13, "\"می\u200cخو\""},
+		{"می\u200cخو", 12, "\"می\u200c\"..."},
+		{"a\u200cb\u200c", 12, `"a\u200c"...`},
+		{strings.Repeat(" ", 18), 27, `"` + strings.Repeat(" ", 16) + `\u0020"...`},
+	} {
+		if got := QuoteCut(c.in, c.limit); got != c.want || len(got) > c.limit {
+			t.Errorf("QuoteCut(%+q, %d) = %+q, want %+q", c.in, c.limit, got, c.want)
+		}
+	}
+}
+
+// TestName: names that differ in spaces alone don't look the same on a page.
+func TestName(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                 "",
+		"ops team":         "ops team",
+		"ops  team":        `ops \u0020team`,
+		" ops ":            `\u0020ops\u0020`,
+		"a\tb\nc\u200b":    `a\u0009b\u000ac\u200b`,
+		`a\u0020b`:         `a\u005cu0020b`,
+		"می\u200cخواهم یک": "می\u200cخواهم یک",
+	} {
+		if got := Name(in); got != want {
+			t.Errorf("Name(%+q) = %+q, want %+q", in, got, want)
+		}
+	}
+}
+
 var escapes = regexp.MustCompile(`\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})`)
 
 // decode undoes Text and Line.
@@ -112,6 +155,9 @@ func TestNothingIsLost(t *testing.T) {
 		}
 		if got := decode(Line(s)); got != s || strings.ContainsAny(Line(s), "\n\t\x1b") {
 			t.Fatalf("Line(%+q) = %+q, which reads as %+q", s, Line(s), got)
+		}
+		if got := decode(Name(s)); got != s || strings.Contains(Name(s), "  ") {
+			t.Fatalf("Name(%+q) = %+q, which reads as %+q", s, Name(s), got)
 		}
 		if got, err := strconv.Unquote(Quote(s)); err != nil || got != s {
 			t.Fatalf("Quote(%+q) = %+q, which reads as %+q, %v", s, Quote(s), got, err)

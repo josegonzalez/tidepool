@@ -89,8 +89,8 @@
             <div class="form-actions"><button class="btn btn-primary" type="submit">Save</button></div>
           </form>
           <form method="post" action="/account/home/files/{{.ID}}/delete" hx-post="/account/home/files/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                hx-confirm="Delete the home file {{shown .Path}}? Homes it was written into keep it.">
-            <button class="btn btn-danger" type="submit" aria-label="Delete the home file {{shown .Path}}">Delete</button>
+                hx-confirm="Delete the home file {{named .Path}}? Homes it was written into keep it.">
+            <button class="btn btn-danger" type="submit" aria-label="Delete the home file {{named .Path}}">Delete</button>
           </form>
         </details>
       </li>
@@ -117,14 +117,14 @@
       <tbody role="rowgroup">
         {{- range .Archives}}
         <tr role="row">
-          <td role="cell" data-label="Name" class="mono wrap" title="SHA-256 {{.SHA256}}">{{shown .Name}}</td>
+          <td role="cell" data-label="Name" class="mono wrap" title="SHA-256 {{.SHA256}}">{{named .Name}}</td>
           <td role="cell" data-label="Format">{{.Format}}</td>
           <td role="cell" data-label="Size">{{.Size}}</td>
           <td role="cell" data-label="Uploaded"><time datetime="{{.Uploaded.ISO}}">{{.Uploaded.Text}}</time></td>
           <td role="cell" class="row-actions">
             <form method="post" action="/account/home/archives/{{.ID}}/delete" hx-post="/account/home/archives/{{.ID}}/delete" hx-target="#account-panel" hx-select="#account-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Delete the archive {{shown .Name}}? Homes it was unpacked into keep its files.">
-              <button class="btn btn-danger" type="submit" aria-label="Delete the archive {{shown .Name}}">Delete</button>
+                  hx-confirm="Delete the archive {{named .Name}}? Homes it was unpacked into keep its files.">
+              <button class="btn btn-danger" type="submit" aria-label="Delete the archive {{named .Name}}">Delete</button>
             </form>
           </td>
         </tr>

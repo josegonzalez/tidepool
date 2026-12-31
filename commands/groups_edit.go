@@ -9,6 +9,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // GroupsEditCommand renames a group or changes its description.
@@ -73,6 +74,6 @@ func (c *apiCommand) updateGroup(arg string, in gen.GroupUpdate, verb string) er
 	if c.IsJSON() {
 		return c.OutputJSON(g)
 	}
-	c.Success(fmt.Sprintf("%s group %s", verb, g.Name))
+	c.Success(fmt.Sprintf("%s group %s", verb, visible.Line(g.Name)))
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	flag "github.com/spf13/pflag"
 )
 
@@ -48,7 +49,7 @@ func (c *PermissionSetsDeleteCommand) Run(args []string) int {
 		if err := c.call(http.MethodDelete, "/api/admin/permission-sets/"+url.PathEscape(s.Id), nil, nil); err != nil {
 			return err
 		}
-		c.Success("Deleted permission set " + s.Name)
+		c.Success("Deleted permission set " + visible.Line(s.Name))
 		return nil
 	})
 }

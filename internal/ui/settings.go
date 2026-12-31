@@ -492,7 +492,7 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request) {
 		u.showTokens(w, r, "", "", err, keep)
 		return
 	}
-	u.showTokens(w, r, "Made the token "+visible.Text(t.Name)+".", value, nil, nil)
+	u.showTokens(w, r, "Made the token "+visible.Name(t.Name)+".", value, nil, nil)
 }
 
 func (u *UI) revokeToken(w http.ResponseWriter, r *http.Request) {

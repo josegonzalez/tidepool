@@ -378,13 +378,13 @@
         <ul class="share-list" aria-label="Shared with">
           {{- range .Grants}}
           <li data-grant="{{.Kind}}:{{.Subject}}">
-            <div class="share-who"><span>{{.Subject}}{{if eq .Kind "group"}} <span class="chip">group</span>{{end}}</span>
-              <span class="muted small">{{if .Set}}{{.Set}}: {{.Actions}}{{else}}a set that no longer exists: gives nothing{{end}}{{with .By}} · by {{.}}{{end}}</span></div>
+            <div class="share-who"><span>{{named .Subject}}{{if eq .Kind "group"}} <span class="chip">group</span>{{end}}</span>
+              <span class="muted small">{{if .Set}}{{named .Set}}: {{.Actions}}{{else}}a set that no longer exists: gives nothing{{end}}{{with .By}} · by {{.}}{{end}}</span></div>
             <form method="post" action="{{$vm.Href}}/grants/remove" hx-post="{{$vm.Href}}/grants/remove" hx-target="#vm-panel" hx-select="#vm-panel" hx-swap="outerHTML" data-swap-errors
-                  hx-confirm="Stop sharing {{$vm.Name}} with {{.Subject}}? Their open sessions end.">
+                  hx-confirm="Stop sharing {{$vm.Name}} with {{named .Subject}}? Their open sessions end.">
               <input type="hidden" name="kind" value="{{.Kind}}">
               <input type="hidden" name="subject" value="{{.SubjectID}}">
-              <button id="share-remove-{{.Kind}}-{{.SubjectID}}" class="btn btn-small" type="submit" aria-label="Stop sharing with {{.Subject}}">Remove</button>
+              <button id="share-remove-{{.Kind}}-{{.SubjectID}}" class="btn btn-small" type="submit" aria-label="Stop sharing with {{named .Subject}}">Remove</button>
             </form>
           </li>
           {{- end}}
@@ -408,7 +408,7 @@
           <div class="timer-form-row">
             <select id="share-set" name="set">
               {{- range .Sets}}
-              <option value="{{.Value}}">{{.Label}}</option>
+              <option value="{{.Value}}">{{named .Label}}</option>
               {{- end}}
             </select>
             <button id="share-add" class="btn" type="submit">Share</button>
@@ -433,7 +433,7 @@
           <dt class="muted">Arch</dt><dd>{{$vm.Arch}}</dd>
           <dt class="muted">Created</dt><dd><time datetime="{{$vm.Created.ISO}}">{{$vm.CreatedAt}}</time></dd>
           {{- with $vm.InstanceID}}
-          <dt class="muted">Instance</dt><dd class="mono wrap">{{shown .}}</dd>
+          <dt class="muted">Instance</dt><dd class="mono wrap">{{named .}}</dd>
           {{- end}}
           {{- with $vm.Public}}
           <dt class="muted">Public</dt><dd class="mono wrap">{{shown .}}</dd>

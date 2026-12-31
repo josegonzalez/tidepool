@@ -8,6 +8,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // GroupsCreateCommand creates a group.
@@ -62,7 +63,7 @@ func (c *GroupsCreateCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(g)
 		}
-		c.Success(fmt.Sprintf("Created group %s (%s)", g.Name, g.Id))
+		c.Success(fmt.Sprintf("Created group %s (%s)", visible.Line(g.Name), g.Id))
 		return nil
 	})
 }

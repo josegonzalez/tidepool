@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	flag "github.com/spf13/pflag"
 )
 
@@ -47,7 +48,7 @@ func (c *QuotasClearCommand) Run(args []string) int {
 			return err
 		}
 		c.Success(fmt.Sprintf("Removed the %s setting of %s %s", arguments["quota"].StringValue(),
-			arguments["kind"].StringValue(), arguments["name"].StringValue()))
+			arguments["kind"].StringValue(), visible.Line(arguments["name"].StringValue())))
 		return nil
 	})
 }

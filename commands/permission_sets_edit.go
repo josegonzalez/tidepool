@@ -9,6 +9,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // PermissionSetsEditCommand changes a permission set.
@@ -78,7 +79,7 @@ func (c *PermissionSetsEditCommand) Run(args []string) int {
 		if c.IsJSON() {
 			return c.OutputJSON(s)
 		}
-		c.Success("Updated permission set " + s.Name)
+		c.Success("Updated permission set " + visible.Line(s.Name))
 		return nil
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/josegonzalez/cli-skeleton/command"
+	"github.com/josegonzalez/tidepool/internal/visible"
 	flag "github.com/spf13/pflag"
 )
 
@@ -57,9 +58,9 @@ func (c *apiCommand) setMember(arguments map[string]command.Argument, member boo
 	if err != nil {
 		return err
 	}
-	method, msg := http.MethodPut, fmt.Sprintf("Added %s to %s", user, group)
+	method, msg := http.MethodPut, fmt.Sprintf("Added %s to %s", user, visible.Line(group))
 	if !member {
-		method, msg = http.MethodDelete, fmt.Sprintf("Removed %s from %s", user, group)
+		method, msg = http.MethodDelete, fmt.Sprintf("Removed %s from %s", user, visible.Line(group))
 	}
 	if err := c.call(method, "/api/admin/groups/"+url.PathEscape(groupID)+"/members/"+url.PathEscape(userID), nil, nil); err != nil {
 		return err

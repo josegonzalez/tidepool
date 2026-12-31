@@ -81,3 +81,54 @@ func TestStoreShowsItsFields(t *testing.T) {
 		t.Errorf("show = %q", got)
 	}
 }
+
+// TestNamesOfGroupsAndSets: names that differ in how many spaces they have
+// don't look the same. It changes the environment, so it isn't parallel.
+func TestNamesOfGroupsAndSets(t *testing.T) {
+	name, seen := "ops"+strings.Repeat(" ", 20)+"team", "ops"+strings.Repeat(" ", 16)+strings.Repeat(`\u0020`, 4)+"team"
+	item := `"id":"x1","name":"` + name + `"`
+	srv := httptest.NewServer(answerAll(`{` + item + `,"items":[{` + item + `}],"group":{` + item + `},"members":[],"permission_sets":[{` + item + `}],
+		"quota":"concurrent_vms","subject_kind":"group","subject":"` + name + `","limit":"3","kind":"group","permission_set":"` + name + `"}`))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	token, doc := filepath.Join(dir, "token"), filepath.Join(dir, "set.yml")
+	for file, text := range map[string]string{token: "bob", doc: "server: [connect]\n"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TIDEPOOL_SERVER", srv.URL)
+	t.Setenv("TIDEPOOL_TOKEN_FILE", token)
+	// The answer names the server like the group, which a server can't be.
+	for _, c := range []struct {
+		n    int
+		args []string
+	}{
+		{1, []string{"groups", "list"}},
+		{2, []string{"groups", "show", name}},
+		{1, []string{"groups", "create", name}},
+		{1, []string{"groups", "edit", name, "--description", "d"}},
+		{1, []string{"groups", "add-member", name, "x1"}},
+		{1, []string{"groups", "remove-member", name, "x1"}},
+		{1, []string{"groups", "delete", name}},
+		{1, []string{"permission-sets", "list"}},
+		{1, []string{"permission-sets", "show", name}},
+		{1, []string{"permission-sets", "create", name, "--permissions-file", doc}},
+		{1, []string{"permission-sets", "edit", name, "--description", "d"}},
+		{2, []string{"permission-sets", "grant", name, "--group", name}},
+		{2, []string{"permission-sets", "revoke", name, "--group", name}},
+		{1, []string{"permission-sets", "delete", name}},
+		{1, []string{"quotas", "set", "group", name, "concurrent_vms", "3"}},
+		{1, []string{"quotas", "clear", "group", name, "concurrent_vms"}},
+		{2, []string{"sharing", "add", "x1", "--group", name, "--set", name}},
+		{1, []string{"sharing", "remove", "x1", "--group", name}},
+	} {
+		if got := ok(t, c.args...); strings.Count(got, seen) != c.n || c.args[0] != "sharing" && strings.Contains(got, name) {
+			t.Errorf("%q = %q, want the name %d times as %q", c.args, got, c.n, seen)
+		}
+	}
+	grants := []gen.VMGrant{{Kind: "group", Subject: name, PermissionSet: name}}
+	if got := printable(vmText(gen.VM{Grants: &grants})); strings.Count(got, seen) != 2 {
+		t.Errorf("info = %q", got)
+	}
+}

@@ -29,7 +29,7 @@
         {{- end}}
         <div><dt>When</dt><dd><time datetime="{{.From.ISO}}" data-local>{{.From.Text}}</time> to <time datetime="{{.Until.ISO}}" data-local>{{.Until.Text}}</time>{{if .Early}}, ended early{{end}}</dd></div>
         {{- with .Token}}
-        <div><dt>With</dt><dd>API token <q>{{shown .}}</q></dd></div>
+        <div><dt>With</dt><dd>API token <q>{{named .}}</q></dd></div>
         {{- end}}
         <div><dt>{{.User}}'s reason</dt><dd><blockquote class="access-quote" data-reason>{{shown .Reason}}</blockquote></dd></div>
       </dl>

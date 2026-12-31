@@ -37,6 +37,26 @@ func Line(s string) string { return show(s, line, nil) }
 // is \n, a tab \t, and quotes and backslashes have a backslash before them.
 func Quote(s string) string { return `"` + show(s, quoted, nil) + `"` }
 
+// Name is Line for a name on a page, where two names must not look the same: a
+// browser shows a run of spaces as one, and none at the ends, so of each run
+// only the first space stays, and none at the start or the end.
+func Name(s string) string { return show(s, name, nil) }
+
+// QuoteCut is Quote in at most limit bytes. When that isn't all of s, the
+// quoted part ends at a character and has "..." after its quotes.
+func QuoteCut(s string, limit int) string {
+	q := Quote(s)
+	if len(q) <= limit {
+		return q
+	}
+	for end := len(s); end > 0 && len(q)+len("...") > limit; {
+		_, size := utf8.DecodeLastRuneInString(s[:end])
+		end -= size
+		q = Quote(s[:end])
+	}
+	return q + "..."
+}
+
 // JSON shows a JSON document with the characters that its strings hide
 // escaped. It stays the same document.
 func JSON(s string) string { return show(s, document, nil) }
@@ -96,6 +116,7 @@ type mode int
 const (
 	text mode = iota
 	line
+	name
 	quoted
 	document
 	assembled
@@ -108,7 +129,10 @@ func show(s string, m mode, marks []int) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	before := other
-	blank := 0
+	blank, most := 0, maxBlank
+	if m == name {
+		most = 1
+	}
 	// Blank space between a document's strings is its layout.
 	inString, backslash := false, false
 	for i, r := range s {
@@ -137,7 +161,7 @@ func show(s string, m mode, marks []int) string {
 		escape := false
 		switch {
 		case r == '\n' || r == '\t':
-			escape = m == line
+			escape = m == line || m == name
 			if m == quoted {
 				b.WriteString(map[rune]string{'\n': `\n`, '\t': `\t`}[r])
 				before, blank = other, 0
@@ -146,14 +170,14 @@ func show(s string, m mode, marks []int) string {
 		case m == quoted && (r == '"' || r == '\\'):
 			b.WriteByte('\\')
 		case r == '\\':
-			escape = (m == text || m == line) && looksEscaped(s[i:])
+			escape = (m == text || m == line || m == name) && looksEscaped(s[i:])
 		default:
 			escape = hidden(r) && !belongs(before, r, next)
 		}
 		switch {
 		case width > 0:
 			blank += width
-			escape = escape || blank > maxBlank && m != assembled && (m != document || inString)
+			escape = escape || m == name && (i == 0 || i+size == len(s)) || blank > most && m != assembled && (m != document || inString)
 		case blank > 0 && unicode.IsMark(r):
 			// An accent on a space hardly shows, so it doesn't end the
 			// blank space.

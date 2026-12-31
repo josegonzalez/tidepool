@@ -76,7 +76,7 @@
           <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">File</th><th scope="col" role="columnheader">Size</th></tr></thead>
           <tbody role="rowgroup">
             {{- range .Files}}
-            <tr role="row"><td role="cell" data-label="File"><span class="mono job-file">{{shown .Path}}</span></td><td role="cell" data-label="Size">{{.Size}}</td></tr>
+            <tr role="row"><td role="cell" data-label="File"><span class="mono job-file">{{named .Path}}</span></td><td role="cell" data-label="Size">{{.Size}}</td></tr>
             {{- end}}
           </tbody>
         </table>
@@ -85,7 +85,7 @@
         <div class="empty-state" data-empty="artifacts">
           {{- if eq .ArtifactsState "collected"}}
           <p class="empty-title">No files</p>
-          <p class="muted"><span class="mono">{{shown .ArtifactPath}}</span> held no files.</p>
+          <p class="muted"><span class="mono">{{named .ArtifactPath}}</span> held no files.</p>
           {{- else if eq .ArtifactsState "too_large"}}
           <p class="empty-title">Too large to collect</p>
           <p class="muted">{{shown .ArtifactsError}}.</p>
@@ -97,7 +97,7 @@
           <p class="muted">They were deleted at their retention.</p>
           {{- else}}
           <p class="empty-title">{{if .Live}}Not collected yet{{else}}None collected{{end}}</p>
-          <p class="muted">{{if .Live}}The files under <span class="mono">{{shown .ArtifactPath}}</span> are collected when the command ends.{{else}}The job ended before its artifacts were read.{{end}}</p>
+          <p class="muted">{{if .Live}}The files under <span class="mono">{{named .ArtifactPath}}</span> are collected when the command ends.{{else}}The job ended before its artifacts were read.{{end}}</p>
           {{- end}}
         </div>
         {{- end}}

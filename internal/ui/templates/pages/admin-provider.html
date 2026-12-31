@@ -47,12 +47,12 @@
             <label class="caption" for="provider_script">{{if .Module}}Module{{else}}Script{{end}}</label>
             <div class="field">
               {{- if .Config}}
-              <code id="provider_script">{{shown .Script}}</code>
+              <code id="provider_script">{{named .Script}}</code>
               {{- else}}
               <select id="provider_script" name="script" required>
-                {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
+                {{- range .Scripts}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{named .Name}}{{if .Missing}} (not in the folder){{end}}</option>{{end}}
               </select>
-              <span class="muted small">{{if .Module}}The folders{{else}}The executable files{{end}} in <code>{{shown .Folder}}</code>.</span>
+              <span class="muted small">{{if .Module}}The folders{{else}}The executable files{{end}} in <code>{{named .Folder}}</code>.</span>
               {{- end}}
             </div>
           </div>

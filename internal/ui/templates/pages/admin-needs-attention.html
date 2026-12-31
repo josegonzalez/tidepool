@@ -193,7 +193,7 @@
               {{- if eq .State "failed"}}<span class="chip chip-danger">failed</span>{{else}}<span class="chip chip-warn">retrying</span>{{end}}
               <code>{{.Kind}}</code>
               {{- if .VMID}} for <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{end}}
-              {{- if .Instance}} <span class="muted small">instance <code>{{shown .Instance}}</code>{{with .Provider}} at {{.}}{{end}}</span>{{end}}
+              {{- if .Instance}} <span class="muted small">instance <code>{{named .Instance}}</code>{{with .Provider}} at {{.}}{{end}}</span>{{end}}
               {{- with .Error}}<div class="small needs-error">{{shown .}}</div>{{end}}
               {{- if .HeldBy}}<div class="muted small">waiting for the provider {{.HeldBy}} to recover</div>{{else if .HasNextRun}}<div class="muted small">next try <time datetime="{{.NextRun.ISO}}">{{.NextRun.Text}}</time></div>{{end}}
             </div></td>
@@ -289,17 +289,17 @@
             <td role="cell" data-label="What"><div class="needs-what">
               {{- if eq .Kind "orphan_resource"}}
               <span class="chip chip-warn">orphan instance</span>
-              <code>{{if .Instance}}{{shown .Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
+              <code>{{if .Instance}}{{named .Instance}}{{else}}(no id yet){{end}}</code>{{with .State}} <span class="state state-{{.}}">{{.}}</span>{{end}}
               <div class="muted small">{{if .VMName}}labelled for {{.VMName}} (<code>{{.VMID}}</code>), {{.VMState}}{{else if .VMID}}labelled for <code>{{.VMID}}</code>, which no server has{{else}}no server label{{end}}</div>
               {{- with .Labels}}<div class="muted small needs-labels">labels: <code>{{shown .}}</code></div>{{end}}
               {{- else if eq .Kind "orphan_row"}}
               <span class="chip chip-danger">instance missing</span>
               <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
-              <div class="muted small">records <code>{{shown .Instance}}</code>, which the provider no longer lists</div>
+              <div class="muted small">records <code>{{named .Instance}}</code>, which the provider no longer lists</div>
               {{- else}}
               <span class="chip">state mismatch</span>
               <a href="/vms/{{.VMID}}">{{or .VMName .VMID}}</a>{{with .VMState}} <span class="state state-{{.}}">{{.}}</span>{{end}}
-              <div class="muted small">its instance <code>{{shown .Instance}}</code> is {{.State}}; this clears once they agree</div>
+              <div class="muted small">its instance <code>{{named .Instance}}</code> is {{.State}}; this clears once they agree</div>
               {{- end}}
               {{- if .Destroying}}<div class="small" data-destroying>Destroying…</div>{{end}}
               {{- if .DestroyFailed}}<div class="small needs-error" data-destroy-failed>The last destroy failed{{with .DestroyError}}: {{shown .}}{{end}}</div>{{end}}
@@ -327,7 +327,7 @@
               </details>
               {{- end}}
               {{- if and .Instance (not .Destroying)}}
-              <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{shown (or .Instance "with no id")}} at {{.Provider}}? It can't be undone.">
+              <form method="post" action="/admin/needs-attention/{{.ID}}/destroy" data-confirm="Destroy the instance {{named (or .Instance "with no id")}} at {{.Provider}}? It can't be undone.">
                 <button class="btn btn-danger btn-small" type="submit">Destroy</button>
               </form>
               {{- end}}

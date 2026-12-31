@@ -524,3 +524,20 @@ func TestRunDoesNotLogAPurgeCancelledAtShutdown(t *testing.T) {
 		t.Errorf("logged %s", logs.String())
 	}
 }
+
+// TestSummaryBounds: a summary of the most bytes stays whole, and a longer one
+// is cut before a character that doesn't fit, with its dots within the limit.
+func TestSummaryBounds(t *testing.T) {
+	t.Parallel()
+	f, _ := newFeed(t, Options{})
+	for n := MaxSummary - 2; n <= MaxSummary+2; n++ {
+		in := strings.Repeat("a", n-4) + "👩"
+		want := in
+		if n > MaxSummary {
+			want = strings.Repeat("a", min(MaxSummary-3, n-4)) + "..."
+		}
+		if got := record(t, f, Entry{Kind: KindJob, Action: "job.done", Summary: in}).Summary; got != want {
+			t.Errorf("%d bytes became %q, want %q", n, got, want)
+		}
+	}
+}

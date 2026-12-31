@@ -54,7 +54,7 @@ func (c *PermissionSetsShowCommand) Run(args []string) int {
 			return command.Internal(err)
 		}
 		c.Ui.Output(fmt.Sprintf("ID:           %s\nName:         %s\nDescription:  %s\nSource:       %s\nRead only:    %t\nTemplates:    %s\nPermissions:\n%s",
-			s.Id, s.Name, visible.Line(stringValue(s.Description)), s.Source, s.ReadOnly, templateRefsText(s.Templates), perms))
+			s.Id, visible.Line(s.Name), visible.Line(stringValue(s.Description)), s.Source, s.ReadOnly, templateRefsText(s.Templates), visible.JSON(string(perms))))
 		return nil
 	})
 }

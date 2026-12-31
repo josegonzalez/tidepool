@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +17,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/pki"
+	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
 // Outcomes of a review.
@@ -296,22 +296,6 @@ func roomForGlass(ctx context.Context, tx *sql.Tx, userID string, now time.Time)
 // leaves room for the reason after the longest names.
 const glassTokenBytes = 100
 
-// quoteWithin quotes s in at most limit bytes. When that isn't all of it, the
-// quoted part ends at a character and has "..." after its quotes.
-func quoteWithin(s string, limit int) string {
-	if q := strconv.Quote(s); len(q) <= limit {
-		return q
-	}
-	end, size := 0, len(`""...`)
-	for i, r := range s {
-		if size += len(strconv.Quote(string(r))) - len(`""`); size > limit {
-			break
-		}
-		end = i + utf8.RuneLen(r)
-	}
-	return strconv.Quote(s[:end]) + "..."
-}
-
 // recordGlass audits the use and alerts the admins in the activity feed.
 func (s *Service) recordGlass(ctx context.Context, tx *sql.Tx, g Grant, r Request, hs []Host, ids []string, token string) error {
 	after := grantView(g, ids)
@@ -333,10 +317,10 @@ func (s *Service) recordGlass(ctx context.Context, tx *sql.Tx, g Grant, r Reques
 	// Without this the feed doesn't say who, as it is their own grant.
 	summary := name + " gave themselves " + describe(r) + " on " + on
 	if token != "" {
-		summary += " with the API token " + quoteWithin(token, glassTokenBytes)
+		summary += " with the API token " + visible.QuoteCut(token, glassTokenBytes)
 	}
 	a, err := s.feed.RecordTx(ctx, tx, activity.Entry{Kind: activity.KindLifecycle, Action: "breakglass.use", ActorID: g.UserID, ActorName: name, OwnerID: g.UserID,
-		TargetType: "access_grant", TargetID: g.ID, TargetName: "break-glass", Summary: summary + ": " + quoteWithin(r.Reason, activity.MaxSummary-len(summary)-2)})
+		TargetType: "access_grant", TargetID: g.ID, TargetName: "break-glass", Summary: summary + ": " + visible.QuoteCut(r.Reason, activity.MaxSummary-len(summary)-2)})
 	if err == nil {
 		s.st.AfterCommit(tx, func() { s.feed.Publish(a) })
 	}

@@ -6,13 +6,15 @@
 
 ## What was done
 
-Pages and commands show each character that can't be seen as an escape, such as `\u202e`. The rules are in the new §7.15.4. One package, `internal/visible`, has them: templates write `{{shown .Field}}`, and the commands' tables do it for every cell. What is stored, the API, `--json` and exports are as before.
+Pages and commands show each character that can't be seen as an escape, such as `\u202e`. The rules are in the new §7.15.4. One package, `internal/visible`, has them: templates write `{{shown .Field}}`, or `{{named .Field}}` for a name, and the commands' tables do it for every cell. What is stored, the API, `--json` and exports are as before.
 
 The question before breaking the glass sent the cleaned reason on, so what was stored wasn't what the user typed. It sends the typed one now.
 
 Job lines in the activity feed are stored with the start of the command as it was typed, cut at a character. Before, runs of spaces and tabs became one space there and in `jobs list`.
 
-The line of a break-glass use in the feed quoted the reason first and cut the line then, which could end it within an escape. It now shortens the reason and the token's name before it quotes them.
+The line of a break-glass use in the feed quoted the reason first and cut the line then, which could end it within an escape. It now shortens the reason and the token's name before it quotes them, by the same rules as everything else, so words with joiners stay readable and a run of spaces is escaped there too.
+
+Names of groups and permission sets may have spaces inside, any number of them, so two could look the same. Pages escape every space of a name after the first in a row, and the commands those after 16. The other values that are printed as they are can't have any spaces or hidden characters, and `TestPlainValues` in each package that checks such a value says so.
 
 Whether the host granted a remote forward, the other point of #439, isn't part of this.
 

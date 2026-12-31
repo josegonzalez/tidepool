@@ -163,11 +163,11 @@ func vmText(v gen.VM) string {
 	}
 	if v.Grants != nil {
 		for _, g := range *v.Grants {
-			set := g.PermissionSet + " (" + actionsText(g.Actions) + ")"
+			set := visible.Line(g.PermissionSet) + " (" + actionsText(g.Actions) + ")"
 			if g.PermissionSet == "" {
 				set = "a set that no longer exists (gives nothing)"
 			}
-			text += fmt.Sprintf("\nShared with:  %s %s: %s, by %s", g.Kind, orDash(g.Subject), set, orDash(g.GrantedBy))
+			text += fmt.Sprintf("\nShared with:  %s %s: %s, by %s", g.Kind, orDash(visible.Line(g.Subject)), set, orDash(g.GrantedBy))
 		}
 	}
 	return text

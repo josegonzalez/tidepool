@@ -698,13 +698,24 @@ func TestGlassLineSaysThatItIsCut(t *testing.T) {
 	if len(line) > activity.MaxSummary || !regexp.MustCompile(`with the API token "(\\u202e)+"\.\.\.: "case(\\u200b)+"\.\.\.$`).MatchString(line) {
 		t.Errorf("%d bytes: %s", len(line), line)
 	}
-	for _, c := range []struct {
-		in    string
-		limit int
-		want  string
-	}{{"it's \"x\"", 12, `"it's \"x\""`}, {"éaé", 10, `"éaé"`}, {"éaéééé", 9, `"éa"...`}, {"\u202e", 7, `""...`}} {
-		if got := quoteWithin(c.in, c.limit); got != c.want {
-			t.Errorf("quoteWithin(%q, %d) = %s, want %s", c.in, c.limit, got, c.want)
-		}
+}
+
+// TestGlassLineKeepsWords: the feed's line has a reason's words as they were
+// typed, and no more blank space than elsewhere.
+func TestGlassLineKeepsWords(t *testing.T) {
+	t.Parallel()
+	e := glassEnv(t)
+	e.svc.SetFeed(activity.New(activity.Options{Store: e.st, Hub: events.New(events.Options{Clock: e.clock}), Clock: e.clock}))
+	if _, err := e.svc.BreakGlass(t.Context(), e.users["bob"], NewRequest{Labels: map[string]string{"env": "prod"}, Login: "root", Duration: time.Hour,
+		Reason: "می\u200cخواهم" + strings.Repeat(" ", 80) + "end"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	if err := e.st.DB().QueryRow(`SELECT summary FROM activity_events WHERE action = 'breakglass.use'`).Scan(&line); err != nil {
+		t.Fatal(err)
+	}
+	// 64 escapes don't fit after the names, so the line says it is cut.
+	if want := `: "` + "می\u200cخواهم" + strings.Repeat(" ", 16) + `\u0020`; len(line) > activity.MaxSummary || !strings.Contains(line, want) || strings.Contains(line, `\u200c`) {
+		t.Errorf("%d bytes: %s, want %s in it", len(line), line, want)
 	}
 }
