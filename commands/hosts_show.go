@@ -112,6 +112,9 @@ func certNamesText(h gen.Host) string {
 	why := "root on another host may get in to this one"
 	switch {
 	case h.CertificateNames != nil && *h.CertificateNames == gen.HostCertificateNamesHost:
+		if h.CertificateNamesError != nil {
+			return "for this host alone, but its agent says: " + *h.CertificateNamesError + "\n" + principalsText(h)
+		}
 		return "for this host alone. " + principalsText(h)
 	case h.CertificateNamesApplied != nil && *h.CertificateNamesApplied:
 		return "for this host alone"
@@ -133,7 +136,7 @@ func principalsText(h gen.Host) string {
 	} else {
 		need += " with"
 	}
-	return need + " these lines, above any Match block (reload sshd after):\n  " + strings.Join(*h.PrincipalsLines, "\n  ")
+	return need + " these lines, above any Match block (check that sshd -t takes them and that you and the gateway can still get in, then reload sshd):\n  " + strings.Join(*h.PrincipalsLines, "\n  ")
 }
 
 // hostLoginsText lists logins of the caller's, or that they may ask for.

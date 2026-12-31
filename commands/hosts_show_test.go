@@ -23,10 +23,11 @@ func TestCertNamesText(t *testing.T) {
 	host, login, yes, why, lines := gen.HostCertificateNamesHost, gen.HostCertificateNamesLogin, true, "a Match block", []string{"one", "two"}
 	for want, h := range map[string]gen.Host{
 		"for this host alone. It refuses every login of the gateway's until": {CertificateNames: &host},
+		"for this host alone, but its agent says: a Match block\nIt refuses every login of the gateway's until its sshd_config has these lines, above any Match block (check that sshd -t takes them and that you and the gateway can still get in, then reload sshd):\n  one\n  two": {Mode: gen.HostModeAgent, CertificateNames: &host, CertificateNamesError: &why},
 		"for this host alone": {Mode: gen.HostModeAgent, CertificateNames: &login, CertificateNamesApplied: &yes},
-		"so root on another host may get in to this one: a Match block":                     {Mode: gen.HostModeAgent, CertificateNames: &login, CertificateNamesError: &why},
-		"until its agent has had sshd take only its own":                                    {Mode: gen.HostModeAgent, CertificateNames: &login},
-		"after):\n  one\n  two\nThen run: tidepool hosts edit web --certificate-names host": {Name: "web", CertificateNames: &login},
+		"so root on another host may get in to this one: a Match block":                                {Mode: gen.HostModeAgent, CertificateNames: &login, CertificateNamesError: &why},
+		"until its agent has had sshd take only its own":                                               {Mode: gen.HostModeAgent, CertificateNames: &login},
+		"then reload sshd):\n  one\n  two\nThen run: tidepool hosts edit web --certificate-names host": {Name: "web", CertificateNames: &login},
 	} {
 		h.PrincipalsLines = &lines
 		if got := hostText(h); !strings.Contains(got, "\nCertificates: ") || !strings.Contains(got, want) {

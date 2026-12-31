@@ -477,7 +477,7 @@ func TestPlanLosesPort(t *testing.T) {
 	writePID(e.s, e.m, 101)
 	e.top("#p\n")
 	reloadsBy(e.m, func() { e.m.Listen(101, sshdPort); writePID(e.s, e.m, 101) })
-	e.refuses(saysUnsure+"the agent sees no sshd of the host's own that listens on port 22", "or start one if none runs", "do that by hand after the switch")
+	e.refuses(saysUnsure+"the agent sees no sshd of the host's own that listens on port 22", "or start one if none runs", "do it by hand after the switch, once sshd -t takes them and they let you and the gateway in")
 	e.p.Enforcement = planDirect
 	e.plan()
 	if e.plan(); e.told() != (told{}) || len(e.m.Offers(sshdPort)) < 2 {
@@ -749,7 +749,7 @@ func TestPlanListens(t *testing.T) {
 	const whatToDo = ". sshd has read them already if it was started, or reloaded by hand, since they changed" +
 		". Until this is fixed the gateway may not get in. Fix it on the host, through the gateway while that works. " +
 		"With direct_allowed in its profile the agent has sshd read its settings as they are, if sshd can: that may open passwords, and lets in only whom they allow. " +
-		"If the agent can't reload sshd safely, do that by hand after the switch"
+		"If the agent can't reload sshd safely, do it by hand after the switch, once sshd -t takes them and they let you and the gateway in"
 	const unsure = "the agent can't tell whether the gateway can log in"
 	says := func(at string) (what, why string) {
 		if why := bindsOther[at]; why != "" {
@@ -1013,8 +1013,8 @@ func TestPlanNamesShadowed(t *testing.T) {
 		openWrites      int
 		openReloads     int
 	}{
-		"another's":                {nil, 4, 3, 6, 0},
-		"unread":                   {[]func(*planned){opener}, 0, 0, 6, 0},
+		"another's":                {nil, 0, 1, 0, 0},
+		"unread":                   {[]func(*planned){opener}, 0, 0, 0, 0},
 		"without a name":           {[]func(*planned){func(e *planned) { e.p.CertificateName = nil }}, 1, 1, 1, 1},
 		"can't have names":         {[]func(*planned){noProgram}, 1, 2, 1, 1},
 		"can't have names, unread": {[]func(*planned){noProgram, opener}, 0, 0, 1, 1},
@@ -1039,7 +1039,24 @@ func TestPlanNamesShadowed(t *testing.T) {
 			}
 		}
 	}
-	// So does the host's own command.
+	// Without a program for them, the names go once, whatever wins over them.
+	for _, closed := range []bool{true, false} {
+		e, reloads := hosts(t), []int{0, 0}
+		if !closed {
+			e.p.Enforcement, reloads[0] = gen.AgentHostPlanEnforcementDirectAllowed, 1
+			e.plan()
+		}
+		noProgram(e)
+		startedWith("/bin/echo tidepool:host:h2:%u")(e)
+		e.others()
+		want, writes := strings.Replace(e.m.Read(SSHDDropIn), strings.Replace(namesLine, ":h1:", ":h2:", 1), "", 1), e.counted()
+		for i, wrote := range []int{1, 0} {
+			if n, w := e.plan(), writes(); n != reloads[i] || w != wrote || e.m.Read(SSHDDropIn) != want {
+				t.Errorf("option, closed %v, plan %d: %d reloads, %d writes, left %q", closed, i, n, w, e.m.Read(SSHDDropIn))
+			}
+		}
+	}
+	// The host's own command waits as well.
 	e := hosts(t)
 	e.top(letsIn)
 	e.m.RemoveAll(nameProgram)
@@ -1052,7 +1069,7 @@ func TestPlanNamesShadowed(t *testing.T) {
 // long the reason, and the end of the reason too.
 func TestRefusalFits(t *testing.T) {
 	t.Parallel()
-	const kept, end = 1024, "do that by hand after the switch"
+	const kept, end = 1024, "do it by hand after the switch, once sshd -t takes them and they let you and the gateway in"
 	why := errors.New("sshd has allowusers " + strings.Repeat("sömebody ", 200) + "which leaves no login")
 	for _, err := range []error{refusal(why, nil), refusal(nil, &openError{why.Error()}), refusal(nil, why), refusal(nil, errNoSSHD)} {
 		if got := err.Error(); len(got) > kept || !strings.HasSuffix(got, end) || !utf8.ValidString(got) || !strings.Contains(got, saysRead) ||
@@ -1347,7 +1364,7 @@ func TestPlanPenaltiesRefused(t *testing.T) {
 		if err := json.Unmarshal([]byte(all[len(all)-1]), &m); err != nil {
 			t.Fatal(err)
 		}
-		for _, w := range append(want, "fix what gateway_only's error says, if it has one, before you reload sshd") {
+		for _, w := range append(want, "fix what gateway_only's error says, if it has one, "+byHandFirst+"reload sshd") {
 			if !strings.Contains(m.Warning, w) {
 				t.Errorf("%s: warned %q, not %q", what, m.Warning, w)
 			}

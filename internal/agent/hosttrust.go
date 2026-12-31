@@ -46,10 +46,15 @@ const sshdEditName = "sshd-edit.json"
 const sshdUnseenName = "sshd-unseen"
 
 // errUnseen is that sshd's settings trust the SSH CA, but an sshd that
-// runs may not have read them. A reload by hand doesn't end that, as the
-// agent can't see it, so it says how to run sshd.
-var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; it may have stopped, so start it, or if it runs, run it as ssh.service or sshd.service, or else with " +
-	SSHDPIDFile + " as its pid file, without -f, with a PATH in its environment, in the host's own mount namespace and alone on its port")
+// runs may not have read them. A reload by hand doesn't always end that, as
+// the agent can't see it, so it says how it recognizes sshd (findSSHD).
+var errUnseen = errors.New("sshd's settings trust the SSH CA, but the agent didn't see an sshd running that it could be sure of and have read them; " +
+	byHandFirst + "start sshd if it has stopped, or else reload it by hand. The agent may go on saying this until it recognizes sshd: as ssh.service or sshd.service, as the only sshd on the ports its settings name or, if none is on them, by its usual pid file, " +
+	"without another file after -f, with a PATH in its environment and in the host's own mount namespace")
+
+// byHandFirst comes before what asks an admin to have sshd read its
+// settings, since nothing else may check them then.
+const byHandFirst = "check that sshd -t takes its settings and that they still let you and the gateway in, then "
 
 // movedError is errUnseen for an sshd that may have read other settings than
 // the agent checked, as someone changed them meanwhile.

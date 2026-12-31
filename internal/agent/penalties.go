@@ -189,9 +189,9 @@ func (s steps) notExempt(ctx context.Context, sshd string, why error) string {
 // (keepsClosed).
 func (s steps) askReload() string {
 	if closed, err := s.closed(); err == nil && !closed {
-		return "reload sshd"
+		return byHandFirst + "reload sshd"
 	}
-	return "fix what gateway_only's error says, if it has one, before you reload sshd"
+	return "fix what gateway_only's error says, if it has one, " + byHandFirst + "reload sshd"
 }
 
 // olderError is that the agent doesn't set exemptOption, for the sshd it
@@ -266,7 +266,7 @@ const sshdWarnedName = "sshd-warned"
 // exemptUnread and exemptReload end readExemption's warning on an open host.
 const (
 	exemptUnread = "sshd's settings exempt the gateway now, but the running sshd hasn't read them"
-	exemptReload = "; reload sshd"
+	exemptReload = "; " + byHandFirst + "reload sshd"
 )
 
 // readExemption has sshd read the settings that end hostExempt's warning,
