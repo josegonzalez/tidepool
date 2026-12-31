@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -73,8 +74,25 @@ func with(mode providers.Mode, result string, err error) *broken {
 	}}
 }
 
+// detachesOnce is a provider that lists modes, and has a detach only the
+// first time it is asked for one.
+func detachesOnce(modes []providers.Mode) *broken {
+	n := 0
+	return &broken{Fake: Fake{Volumes: true, Modes: modes}, answer: func(req providers.Request, resp providers.Response, err error) (providers.Response, error) {
+		if req.Mode == providers.ModeVolumeDetach {
+			if n++; n > 1 {
+				return providers.Response{}, &providers.Error{Mode: req.Mode, Kind: providers.KindUnsupported, Err: providers.ErrUnsupported}
+			}
+		}
+		return resp, err
+	}}
+}
+
 func TestSuiteCatchesBrokenProviders(t *testing.T) {
 	t.Parallel()
+	// has are the modes a plain Fake has.
+	has := []providers.Mode{providers.ModeCreate, providers.ModeStart, providers.ModeStop, providers.ModeDestroy, providers.ModeStatus,
+		providers.ModeList, providers.ModeRegions, providers.ModeSizes}
 	for _, tc := range []struct {
 		name  string
 		check func(tb, providers.Provider)
@@ -89,6 +107,11 @@ func TestSuiteCatchesBrokenProviders(t *testing.T) {
 		{"list drops labels", lifecycle, with(providers.ModeList, `{"instances":[{"instance_id":"i-1","state":"running","labels":{}}]}`, nil)},
 		{"list of the wrong type", lifecycle, with(providers.ModeList, `{"instances":[{"instance_id":"i-1","state":"running","labels":1}]}`, nil)},
 		{"a mode fails", otherModes, with(providers.ModeRegions, "", errors.New("no"))},
+		{"modes misses one", otherModes, &Fake{Modes: has[:len(has)-1]}},
+		{"modes has one too many", otherModes, &Fake{Modes: append(slices.Clone(has), providers.ModeVolumeDetach)}},
+		{"modes misses one that answers only once", otherModes, detachesOnce(append(slices.Clone(has), providers.ModeVolumeCreate,
+			providers.ModeVolumeDelete, providers.ModeVolumeAttach, providers.ModeVolumeResize))},
+		{"modes lists nothing", otherModes, with(providers.ModeModes, `{}`, nil)},
 		{"cancel ignored", cancelled, &broken{answer: func(providers.Request, providers.Response, error) (providers.Response, error) {
 			return providers.Response{}, nil
 		}}},
@@ -105,6 +128,9 @@ func TestSuiteCatchesBrokenProviders(t *testing.T) {
 		if failures := check(fn, &Fake{}); len(failures) > 0 {
 			t.Errorf("failures = %v", failures)
 		}
+	}
+	if failures := check(otherModes, &Fake{Modes: has}); len(failures) > 0 {
+		t.Errorf("with modes: failures = %v", failures)
 	}
 }
 
@@ -143,7 +169,7 @@ func TestSuiteUsesWhatTheProviderMade(t *testing.T) {
 	}
 	got := map[providers.Mode][]string{}
 	for _, req := range v.Calls() {
-		if req.Region != "east" && req.Mode != providers.ModeRegions && req.Mode != providers.ModeDestroy {
+		if req.Region != "east" && req.Mode != providers.ModeRegions && req.Mode != providers.ModeModes && req.Mode != providers.ModeDestroy {
 			t.Errorf("%s: region = %q, want east", req.Mode, req.Region)
 		}
 		id := req.SnapshotID
@@ -200,6 +226,7 @@ func TestSuiteNamesVolumeResources(t *testing.T) {
 		`volume-delete volume:vol-1 {"n":1}`,
 		"regions  ",
 		"sizes  ",
+		"modes  ",
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("calls =\n%q\nwant\n%q", got, want)

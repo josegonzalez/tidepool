@@ -66,6 +66,22 @@ func CheckResult(mode Mode, resp Response) error {
 	case ModeSizes:
 		var r SizesResult
 		return resp.Decode(&r)
+	case ModeModes:
+		var r ModesResult
+		if err := resp.Decode(&r); err != nil {
+			return err
+		}
+		if len(r.Modes) == 0 {
+			// Such as a script that answers modes it doesn't know with
+			// nothing, instead of exit 64.
+			return errors.New("the result lists no modes")
+		}
+		for _, m := range r.Modes {
+			// A misspelled mode mustn't read as one that isn't supported.
+			if !m.Valid() {
+				return fmt.Errorf("the result's modes has %q, which isn't a mode", m)
+			}
+		}
 	default:
 		var r struct{}
 		return resp.Decode(&r)

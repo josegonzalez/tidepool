@@ -6945,7 +6945,7 @@ type Provider struct {
 	Source ProviderSource `json:"source"`
 	Type   ProviderType   `json:"type"`
 
-	// UnsupportedModes The modes the provider has answered it doesn't support (exit 64) since the server started.
+	// UnsupportedModes The modes the provider has answered it doesn't support (exit 64) since the server started, and that haven't worked since. `modes` itself is left out.
 	UnsupportedModes []string `json:"unsupported_modes"`
 
 	// UpdatedAt A database provider's.

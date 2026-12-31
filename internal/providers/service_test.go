@@ -199,7 +199,8 @@ type serviceProvider struct{ svc *providers.Service }
 
 func (p serviceProvider) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
 	resource := "vm:1"
-	if req.Mode == providers.ModeList || req.Mode == providers.ModeRegions || req.Mode == providers.ModeSizes {
+	if req.Mode == providers.ModeList || req.Mode == providers.ModeRegions || req.Mode == providers.ModeSizes ||
+		req.Mode == providers.ModeModes {
 		resource = ""
 	}
 	return p.svc.Call(ctx, "docker", resource, req)
@@ -488,6 +489,51 @@ func TestHealth(t *testing.T) {
 	defer h.mu.Unlock()
 	if !slices.Equal(h.changes, []string{"Docker:degraded", "Docker:healthy"}) {
 		t.Errorf("changes = %v", h.changes)
+	}
+}
+
+// A modes call says nothing of a provider's health, either way, and one
+// that is unsupported isn't shown.
+func TestModesKeepHealth(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	modes := func(answer []providers.Mode, fails error) error {
+		h.fake.Modes = answer
+		if fails != nil {
+			h.fake.FailNext(providers.ModeModes, fails)
+		}
+		_, err := h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeModes})
+		return err
+	}
+	for range 3 {
+		if err := modes(nil, errors.New("boom")); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	if err := modes(nil, nil); !errors.Is(err, providers.ErrUnsupported) {
+		t.Fatalf("no modes: %v", err)
+	}
+	if err := modes([]providers.Mode{"bogus"}, nil); err == nil || !strings.Contains(err.Error(), `"bogus", which isn't a mode`) {
+		t.Fatalf("bad list: %v", err)
+	}
+	info, err := h.svc.Get(ctx, "config:docker")
+	if err != nil || info.Health != providers.HealthHealthy || info.LastError != "" || len(info.Unsupported) != 0 {
+		t.Errorf("info = %+v, %v", info, err)
+	}
+	// Nor does one that works start the count of failures over.
+	fail := func() {
+		h.fake.FailNext(providers.ModeRegions, errors.New("down"))
+		_, _ = h.svc.Call(ctx, "docker", "", providers.Request{Mode: providers.ModeRegions})
+	}
+	fail()
+	fail()
+	if err := modes([]providers.Mode{providers.ModeCreate}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fail()
+	if got := h.svc.Health("docker"); got != providers.HealthDegraded {
+		t.Errorf("health = %s", got)
 	}
 }
 

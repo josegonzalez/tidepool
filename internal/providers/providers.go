@@ -48,6 +48,8 @@ const (
 	ModeVolumeFromSnapshot Mode = "volume-from-snapshot"
 	ModeRegions            Mode = "regions"
 	ModeSizes              Mode = "sizes"
+	// ModeModes asks for the modes the provider supports.
+	ModeModes Mode = "modes"
 )
 
 // Modes lists every mode in the PRD's order.
@@ -55,7 +57,7 @@ var Modes = []Mode{
 	ModeCreate, ModeStart, ModeStop, ModeDestroy, ModeStatus, ModeList,
 	ModeVolumeCreate, ModeVolumeAttach, ModeVolumeDetach, ModeVolumeDelete, ModeVolumeResize,
 	ModeSnapshotCreate, ModeSnapshotDelete, ModeVolumeFromSnapshot,
-	ModeRegions, ModeSizes,
+	ModeRegions, ModeSizes, ModeModes,
 }
 
 // Valid reports whether m is one of Modes.
@@ -75,7 +77,7 @@ type Request struct {
 	// Provider is the provider's name; Call sets it.
 	Provider string `json:"provider"`
 	// ProviderID is the provider's id, and Resource what the call is
-	// about, such as "vm:<id>", or "" for list, regions and sizes; the
+	// about, such as "vm:<id>", or "" for list, regions, sizes and modes; the
 	// Service sets both. They aren't sent to scripts, whose state blob
 	// the Service keeps; a provider type that keeps state of its own,
 	// such as OpenTofu's, keys it by them (StateKey).
@@ -340,4 +342,9 @@ type RegionsResult struct {
 // SizesResult is sizes' result.
 type SizesResult struct {
 	Sizes []string `json:"sizes"`
+}
+
+// ModesResult is modes' result: every mode the provider supports.
+type ModesResult struct {
+	Modes []Mode `json:"modes"`
 }

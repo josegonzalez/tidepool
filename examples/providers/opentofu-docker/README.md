@@ -119,6 +119,8 @@ The outputs are `instance_id` (the container's name), `addresses` (no public add
 - `volume-delete` and `snapshot-delete` remove the volume. Docker refuses to remove a volume a container still mounts.
 - `regions` and `sizes` (the `catalog` folder) answer the module's one region, `local`, and the names of `sizes`, without keeping any state.
 
+Tidepool also reads `tidepool.json` before it terminates a server: `volume-detach` isn't listed, so the server isn't stopped first.
+
 Volume and snapshot ids have to be `tpv-` or `tps-` and 16 hex digits, on a volume whose `tidepool.docker.kind` label is `volume` or `snapshot`, so an id can't name a host path or another volume on the host, and a volume or snapshot that doesn't exist fails the call before Docker would make an empty one in its place. The module checks only shape and kind: that a volume belongs to the calling user is Tidepool's to check. Docker can't add or remove a container's mounts, and its volumes have no size, so `volume-attach`, `volume-detach` and `volume-resize` aren't listed and are answered as unsupported, as the Docker script does: a server's volumes are mounted when it is created.
 
 ## Not supported

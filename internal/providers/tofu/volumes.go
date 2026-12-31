@@ -68,6 +68,32 @@ func (r *Runner) optional(ctx context.Context, req providers.Request) (providers
 	return c.apply(key, rec)
 }
 
+// modes answers a server's own modes, which every module has, and those
+// the module's tidepool.json lists. A module.source module is fetched
+// first.
+func (r *Runner) modes(ctx context.Context, req providers.Request) (providers.Response, error) {
+	dir, strict, log := r.decl.Module.Path, r.decl.Module.Strict, ""
+	if r.decl.Module.Source != "" {
+		c, err := r.begin(ctx, req, nil)
+		defer c.end()
+		if err != nil {
+			return providers.Response{}, err
+		}
+		dir, strict, log = c.module, false, c.logTail()
+	}
+	listed, err := readManifest(dir, strict)
+	if err != nil {
+		return providers.Response{}, r.fail(req.Mode, providers.KindStart, 0, log, err)
+	}
+	var out providers.ModesResult
+	for _, m := range providers.Modes {
+		if folderOf(m) == "" || listed[m] {
+			out.Modes = append(out.Modes, m)
+		}
+	}
+	return result(out), nil
+}
+
 // supports reads the module's tidepool.json in dir, and checks the call
 // names a resource of the mode's kind. It returns the call's error when
 // the call is answered here, unsupported or refused, and nil to go on.

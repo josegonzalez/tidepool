@@ -116,6 +116,15 @@ func TestCheckResult(t *testing.T) {
 		{providers.ModeRegions, `{"regions":["a"]}`, true},
 		{providers.ModeRegions, `{"regions":"a"}`, false},
 		{providers.ModeSizes, `{"sizes":["s"]}`, true},
+		{providers.ModeModes, `{"modes":["create","volume-detach","modes"]}`, true},
+		{providers.ModeModes, `{"modes":["create","create"]}`, true},
+		{providers.ModeModes, ``, false},
+		{providers.ModeModes, `{}`, false},
+		{providers.ModeModes, `{"modes":[]}`, false},
+		{providers.ModeModes, `{"modes":["create","volume_detach"]}`, false},
+		{providers.ModeModes, `{"modes":"create"}`, false},
+		{providers.ModeModes, `["create"]`, false},
+		{providers.ModeModes, `{"modes":["create"],"more":1}`, false},
 		{providers.ModeStart, ``, true},
 		{providers.ModeStart, `{"user_data_delivered":true}`, true},
 		{providers.ModeStart, `{"user_data_delivered":"yes"}`, false},
@@ -133,7 +142,7 @@ func TestCheckResult(t *testing.T) {
 
 func TestModes(t *testing.T) {
 	t.Parallel()
-	if len(providers.Modes) != 16 || !providers.ModeVolumeFromSnapshot.Valid() || providers.Mode("shell").Valid() {
+	if len(providers.Modes) != 17 || !providers.ModeVolumeFromSnapshot.Valid() || providers.Mode("shell").Valid() {
 		t.Error("modes are wrong")
 	}
 }

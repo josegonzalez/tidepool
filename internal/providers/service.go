@@ -402,10 +402,10 @@ func (s *Service) Health(name string) Health {
 // Call runs req on the named provider. resource names what the call is
 // about, such as "vm:<id>": its stored state blob is handed to the
 // provider, and the one the response gives is stored, both under the
-// provider's name. An empty resource has no state, for list, regions and
-// sizes. A result that doesn't fit the mode is an *Error of
-// KindResponse. Every outcome but a cancelled call updates the
-// provider's health.
+// provider's name. An empty resource has no state, for list, regions,
+// sizes and modes. A result that doesn't fit the mode is an *Error of
+// KindResponse. Every outcome but a cancelled call and that of modes
+// updates the provider's health.
 func (s *Service) Call(ctx context.Context, name, resource string, req Request) (Response, error) {
 	return s.call(ctx, name, resource, req, nil)
 }
@@ -493,7 +493,13 @@ func (s *Service) call(ctx context.Context, name, resource string, req Request, 
 
 // record updates the provider's health with a call's outcome, keeping
 // secret, when set, out of the error it records.
+//
+// modes changes nothing: a list a script holds says nothing of whether
+// the provider works, and its callers go on without it.
 func (s *Service) record(name string, mode Mode, err error, secret string) {
+	if mode == ModeModes {
+		return
+	}
 	var perr *Error
 	if err != nil && !errors.As(err, &perr) {
 		// Not the provider's doing, such as a factory error.

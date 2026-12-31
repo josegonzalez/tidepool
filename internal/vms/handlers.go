@@ -146,9 +146,9 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 		// The provider degraded while the job ran: it waits from here.
 		return providers.Response{}, jobs.Hold(name)
 	}
-	if errors.Is(err, providers.ErrUnsupported) && strings.HasPrefix(string(req.Mode), "volume-") {
-		// A provider without a volume mode is no failure: the caller
-		// goes on without it and says so (§7.9.3).
+	if errors.Is(err, providers.ErrUnsupported) && (req.Mode == providers.ModeModes || strings.HasPrefix(string(req.Mode), "volume-")) {
+		// A provider without a volume mode, or without modes, is no
+		// failure: the caller goes on without it and says so (§7.9.3).
 		return providers.Response{}, jobs.Permanent(jobs.Safe(err))
 	}
 	detail := err.Error()

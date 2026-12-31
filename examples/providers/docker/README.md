@@ -120,10 +120,19 @@ With a `mounted` agent, any image works: when it has no sshd, the agent installs
 - `snapshot-create` archives a volume with `tar` into a snapshot volume (`tps-…`) on the same host, in a throwaway container of `DOCKER_PROVIDER_HELPER_IMAGE` (`busybox:1.37` pinned by digest by default) with no network, every capability dropped but `CHOWN`, `DAC_OVERRIDE`, `FOWNER` and `FSETID`, `no-new-privileges`, and capped processes and memory. `volume-from-snapshot` makes a volume from it on that host, and `snapshot-delete` removes it. A volume or snapshot id counts only when its volume has the `tidepool.docker.kind` label the script gave it (`volume` or `snapshot`), so an id can't name another volume on the host.
 - `volume-attach`, `volume-detach` and `volume-resize` exit 64: Docker can't change a running container's mounts, so volumes are mounted when the container is made.
 - `regions` lists the hosts and `sizes` the sizes.
+- `modes` lists every mode the script supports. `volume-detach` isn't one, so Tidepool terminates a server without stopping it first.
 
 Ids are `<host>:<name>`, so a call that names only an id finds its host. The script keeps no state, and every value from the request is read with `jq`, checked, and passed to `docker` as an argument of its own. Labels and options with control characters, NUL included, are refused.
 
 ## Writing your own provider
+
+Have your script answer `modes` with every mode it supports:
+
+```json
+{"result": {"modes": ["create", "start", "stop", "destroy", "status", "list", "modes"]}}
+```
+
+Tidepool stops a server that has volumes before it terminates it, unless `volume-detach` isn't listed. A script without `modes`, which exits 64 for it, works too, but when it can't detach volumes and its `stop` keeps failing, a terminate can get stuck. The list has to be complete: if your script supports `volume-detach` and doesn't list it, what a server wrote last can be lost. A list with a name that isn't a mode isn't used, nor is one that takes longer than a minute.
 
 A provider that makes containers should also start them with `--sysctl net.ipv4.ip_unprivileged_port_start=23`. Docker's default, 0, lets every user bind every port, so a user could take port 22 while sshd reloads. The agent can't set this in a container whose `/proc/sys` is read-only. Without it, the agent has sshd reload only while no process with a uid of 1000 or more runs. Until then, sshd keeps its old settings: password logins and keys in users' own files may still work, and certificate logins may fail. The `sshd` step in the server's progress names the process that holds it up.
 

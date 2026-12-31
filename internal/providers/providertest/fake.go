@@ -43,6 +43,9 @@ type Fake struct {
 	// Snapshots makes it support snapshot-create, snapshot-delete and
 	// volume-from-snapshot (§7.29), with Volumes.
 	Snapshots bool
+	// Modes is what modes answers; it is unsupported when empty, as with a
+	// provider written before there was one.
+	Modes []providers.Mode
 	// Unfinished makes a create that fails leave something behind that has
 	// no instance id: list reports it as pending until a create of the
 	// resource succeeds or a destroy, as OpenTofu does (§7.3.2).
@@ -295,6 +298,10 @@ func (f *Fake) Call(ctx context.Context, req providers.Request) (providers.Respo
 		return result(providers.RegionsResult{Regions: FakeRegions}, nil), nil
 	case providers.ModeSizes:
 		return result(providers.SizesResult{Sizes: FakeSizes}, nil), nil
+	case providers.ModeModes:
+		if len(f.Modes) > 0 {
+			return result(providers.ModesResult{Modes: f.Modes}, nil), nil
+		}
 	}
 	return providers.Response{}, f.err(req.Mode, providers.KindUnsupported, providers.ErrUnsupported)
 }

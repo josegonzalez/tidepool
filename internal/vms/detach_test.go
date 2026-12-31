@@ -18,7 +18,7 @@ import (
 // ending are the calls that end a server, without those that look.
 func (e *env) ending() []providers.Mode {
 	return slices.DeleteFunc(e.modes(), func(m providers.Mode) bool {
-		return m == providers.ModeStatus || m == providers.ModeList
+		return m == providers.ModeStatus || m == providers.ModeList || m == providers.ModeModes
 	})
 }
 
