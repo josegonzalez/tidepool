@@ -616,6 +616,13 @@ func (s *Service) DeleteState(ctx context.Context, name, resource string) error 
 	return err
 }
 
+// DeleteStateTx is DeleteState in tx, for the provider with the id. The
+// caller holds the resource (LockState).
+func (s *Service) DeleteStateTx(ctx context.Context, tx *sql.Tx, providerID, resource string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM provider_state WHERE resource_key = ?`, stateKey(providerID, resource))
+	return err
+}
+
 // LockState holds the named provider's resources, as a call does, until
 // the returned unlock: calls for them, and DeleteState, wait meanwhile.
 // They are locked in a fixed order, so two holders can't deadlock.

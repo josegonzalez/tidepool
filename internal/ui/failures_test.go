@@ -4,9 +4,12 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // degrade marks the site's fake provider degraded.
@@ -84,4 +87,32 @@ func TestStuckCleanups(t *testing.T) {
 	}
 	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK,
 		"waiting for the provider fake to recover")
+}
+
+// A removed server says why it is terminating, and its stuck terminate
+// offers the forced one, which ordinary terminates don't.
+func TestStuckRemoval(t *testing.T) {
+	t.Parallel()
+	s := newVMSite(t)
+	v := s.create("bob", "one")
+	s.running(v)
+	const force = "Force terminate"
+	if _, err := s.Store.DB().Exec(`UPDATE vms SET state = 'terminating', error = 'removed: x' WHERE id = ?`, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	job, _, err := s.Queue.Enqueue(s.Ctx, vms.KindTerminate, map[string]string{"vm_id": v.ID}, jobs.ForVM(v.ID), jobs.RetryForever())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB().Exec(`UPDATE jobs SET attempts = 5, stuck_at = ? WHERE id = ?`, s.Clock.Now(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodGet, "/vms/"+v.ID, nil, "X-Test-User", "bob"), http.StatusOK, "data-removing", "An admin removed this server",
+		"a temporary copy of a home is deleted with its changes")
+	expectPage(t, s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"), http.StatusOK, force)
+	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/servers/"+v.ID+"/terminate", url.Values{}, "X-Test-User", "ada"),
+		"/admin/needs-attention?done=forced")
+	if w := s.send(http.MethodGet, "/admin/needs-attention", nil, "X-Test-User", "ada"); strings.Contains(w.Body.String(), force) {
+		t.Error("an ordinary terminate offers a forced one")
+	}
 }

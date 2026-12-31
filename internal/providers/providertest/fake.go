@@ -361,6 +361,15 @@ func (f *Fake) instanceCall(req providers.Request) (providers.Response, error) {
 	return result(struct{}{}, nil), nil
 }
 
+// Lose has the instance go without the Fake being asked, as one deleted in
+// a provider's console. Its volumes stay recorded as attached to it until
+// they are detached, as with a provider that keeps its own record.
+func (f *Fake) Lose(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.instances, id)
+}
+
 // matches reports whether labels has every label of want.
 func matches(labels, want map[string]string) bool {
 	for k, v := range want {

@@ -940,19 +940,18 @@ func goneKey(v VM, id string) string { return v.ID + " " + id }
 // the second one.
 const goneFor = 10 * time.Minute
 
-// goneTwice notes that the provider says the server's instance id is
-// gone, and reports whether it said so before: at least jobs.DeferWait
-// ago, as a provider that fails for a moment may say so again and again,
-// and at most goneFor.
-func (s *Service) goneTwice(v VM, id string) bool {
-	now := s.clock.Now()
-	first, before := s.goneDetach.LoadOrStore(goneKey(v, id), now)
+// goneTwice notes that the provider said at answered that the server's
+// instance id is gone, and reports whether it said so before: at least
+// jobs.DeferWait earlier, as a provider that fails for a moment may say so
+// again and again, and at most goneFor.
+func (s *Service) goneTwice(v VM, id string, answered time.Time) bool {
+	first, before := s.goneDetach.LoadOrStore(goneKey(v, id), answered)
 	if !before {
 		return false
 	}
-	ago := now.Sub(first.(time.Time))
+	ago := answered.Sub(first.(time.Time))
 	if ago > goneFor {
-		s.goneDetach.Store(goneKey(v, id), now)
+		s.goneDetach.Store(goneKey(v, id), answered)
 	}
 	return ago >= jobs.DeferWait && ago <= goneFor
 }
@@ -994,7 +993,7 @@ func (s *Service) stopToDetach(ctx context.Context, v VM, id string, listed bool
 		}
 	}
 	if err == nil && state == providers.StateGone && !listed {
-		if !s.goneTwice(v, id) {
+		if !s.goneTwice(v, id, s.clock.Now()) {
 			return false, errDetachGoneOnce
 		}
 		s.event(ctx, v.ID, "volumes", instanceName(id)+" is gone, so its volumes need no detach")

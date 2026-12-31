@@ -770,8 +770,8 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 	}
 	// A network home is unmounted first, by the job's first attempt and
 	// within UnmountTimeout of the terminate (§7.9.6): its agent kept its
-	// certificate for it.
-	if job.Attempts <= 1 {
+	// certificate for it. A removed server's agent didn't.
+	if job.Attempts <= 1 && !v.Removing() {
 		s.unmountHome(ctx, v, UnmountTimeout-s.clock.Since(job.CreatedAt))
 	}
 	// A sync home's holder pushes first, with its agent's certificate.
@@ -819,11 +819,31 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 		return err
 	}
 	// Every live instance list finds is destroyed besides the recorded
-	// one: a create that failed may have made one all the same.
-	if _, err := s.destroyAll(ctx, v, true); err != nil {
+	// one: a create that failed may have made one all the same. A removed
+	// server's is only looked for.
+	reason := "terminate"
+	if v.Removing() {
+		reason = "remove"
+		err = s.removedGone(ctx, v)
+	} else {
+		_, err = s.destroyAll(ctx, v, true)
+	}
+	if err != nil {
+		if s.forced(ctx, v) {
+			// The next attempt mustn't wait for the removal's backoff.
+			return errForced
+		}
 		return err
 	}
-	if name, err := s.providerName(ctx, v); err == nil {
+	if name, err := s.providerName(ctx, v); err == nil && v.Removing() {
+		// Deleted once it is certain that no terminate was forced, which
+		// needs it. No call for the server saves it again meanwhile.
+		unlock, err := s.provs.LockState(ctx, name, resource(v))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	} else if err == nil {
 		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
 			return err
 		}
@@ -837,13 +857,21 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 		if err != nil || cur.State != StateTerminating {
 			return err
 		}
-		if err := s.releaseVolumesTx(wctx, tx, cur, "terminate"); err != nil {
+		if v.Removing() {
+			if !cur.Removing() {
+				return errForced
+			}
+			if err := s.provs.DeleteStateTx(wctx, tx, v.ProviderID, resource(v)); err != nil {
+				return err
+			}
+		}
+		if err := s.releaseVolumesTx(wctx, tx, cur, reason); err != nil {
 			return err
 		}
-		if err := s.releaseLeaseTx(wctx, tx, cur, "home.lease_release", "terminate"); err != nil {
+		if err := s.releaseLeaseTx(wctx, tx, cur, "home.lease_release", reason); err != nil {
 			return err
 		}
-		if cur, err = s.setStateTx(wctx, tx, cur, StateTerminated, ""); err != nil {
+		if cur, err = s.setStateTx(wctx, tx, cur, StateTerminated, cur.Error); err != nil {
 			return err
 		}
 		return record(s.entry(wctx, cur, "vm."+string(StateTerminated), string(StateTerminated)))

@@ -9747,7 +9747,8 @@ type ListVMsParams struct {
 
 // TerminateVMParams defines parameters for TerminateVM.
 type TerminateVMParams struct {
-	// Force Terminate without pushing the sync home. Admins only.
+	// Force Terminate without pushing the sync home, or destroy a removed
+	// server's instance that is there after all. Admins only.
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 }
 

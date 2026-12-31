@@ -3398,14 +3398,17 @@ paths:
         `force=true`, for admins only (`403` for anyone else), drops the
         lease without a push, losing what wasn't pushed. It is accepted
         for a server that is `terminating` too, while that has yet to
-        push.
+        push, or when an admin removed the server (PRD §7.34.3) and its
+        instance wasn't found gone yet: the instance is destroyed then.
       parameters:
         - name: force
           in: query
           required: false
           schema:
             type: boolean
-          description: Terminate without pushing the sync home. Admins only.
+          description: |
+            Terminate without pushing the sync home, or destroy a removed
+            server's instance that is there after all. Admins only.
       responses:
         "202":
           description: The server, in its new state, and the job that carries the action out.
@@ -6795,11 +6798,16 @@ paths:
       tags: [Admin]
       summary: Remove an orphan row
       description: |
-        Marks an orphan row's server `terminated` without calling its
-        provider, revoking its join tokens and agent certificates and
-        deleting its provider state; the row is kept for the record.
-        Another kind of item, or a server no longer in a state that
-        allows it, answers `409 conflict`. Admins only.
+        Ends an orphan row's server without calling its provider,
+        revoking its join tokens and agent certificates and releasing its
+        sync home's write lease; the row is kept for the record. A server
+        without volumes is `terminated` at once. One with volumes is
+        `terminating` and holds them until its provider said twice that
+        the instance is gone. Its home and data volumes are free then, and
+        a temporary copy of a home (`snapshot_copy`) is deleted with its
+        changes. No instance is destroyed. Another kind of item, a server
+        no longer in a state that allows it, or one that a job is running
+        for, answers `409 conflict`. Admins only.
       responses:
         "200":
           description: The removed server.

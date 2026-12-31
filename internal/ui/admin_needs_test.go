@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -84,7 +85,8 @@ func TestNeedsAttentionPage(t *testing.T) {
 		"Drift <span class=\"muted\" data-count>(3)</span>", "orphan instance", "<code>"+a+"</code>",
 		"labelled for <code>"+needsGhost+"</code>, which no server has", "instance missing", `<a href="/vms/`+one.ID+`">one</a>`,
 		"state mismatch", "is stopped; this clears once they agree", `<option value="go-dev">go-dev</option>`,
-		`<option value="`+a+`"></option>`, `list="relinks-`, "labels: <code>tidepool.installation=", "Re-link", "Remove", "Destroy", "listed")
+		`<option value="`+a+`"></option>`, `list="relinks-`, "labels: <code>tidepool.installation=", "Re-link", "Remove", "Destroy", "listed",
+		"a temporary copy of a home is deleted with its changes")
 
 	// Mistakes show on the page.
 	expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/"+ids[reconcile.StateMismatch]+"/remove", url.Values{},
@@ -122,6 +124,19 @@ func TestNeedsAttentionPage(t *testing.T) {
 		url.Values{"instance_id": {a}}, "X-Test-User", "ada"), "/admin/needs-attention?done=relinked")
 	s.fakeCall(two.ID, providers.Request{Mode: providers.ModeDestroy, InstanceID: two.InstanceID})
 	items = s.reconcile()
+	running, _, err := s.Queue.Enqueue(s.Ctx, vms.KindStop, map[string]string{"vm_id": two.ID}, jobs.ForVM(two.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"running", "succeeded"} {
+		if _, err := s.Store.DB().Exec(`UPDATE jobs SET state = ? WHERE id = ?`, state, running.ID); err != nil {
+			t.Fatal(err)
+		}
+		if state == "running" {
+			expectPage(t, s.send(http.MethodPost, "/admin/needs-attention/"+items[0].ID+"/remove", url.Values{}, "X-Test-User", "ada"),
+				http.StatusConflict, "A job is running for the server. Try again once it is done.")
+		}
+	}
 	expectRedirect(t, s.send(http.MethodPost, "/admin/needs-attention/"+items[0].ID+"/remove", url.Values{}, "X-Test-User", "ada"),
 		"/admin/needs-attention?done=removed")
 

@@ -129,6 +129,9 @@ type needsStuck struct {
 	Since                          timeText
 	NextRun                        timeText
 	HasNextRun                     bool
+	// Removing is set for a removed server's terminate, which only a forced
+	// one has destroy an instance that is there after all.
+	Removing bool
 }
 
 // needsKey is a server or registered host whose SSH host keys wait for an
@@ -387,7 +390,7 @@ func (u *UI) loadNeeds(r *http.Request) (*needsView, error) {
 			row.NextRun, row.HasNextRun = timeOf(j.RunAt), true
 		}
 		if sj.VM != nil {
-			row.VMName = sj.VM.Name
+			row.VMName, row.Removing = sj.VM.Name, sj.VM.Removing()
 		}
 		v.Stuck = append(v.Stuck, row)
 	}
@@ -466,14 +469,14 @@ var needsNotices = map[string]string{
 	"checked":   "A check is queued. Reload the page in a moment to see what it found.",
 	"adopted":   "The instance is adopted.",
 	"destroy":   "The instance is being destroyed. It leaves the list once the provider no longer has it.",
-	"removed":   "The server is removed.",
+	"removed":   "The server is removed. If it has volumes, it is terminating until its instance is confirmed gone.",
 	"relinked":  "The server is re-linked.",
 	"accepted":  "The host key is pinned. The gateway connects to the machine when it presents that key.",
 	"dismissed": "The host key is dismissed. The gateway keeps refusing the machine while it presents that key.",
 	"gone":      "The host is deregistered, and its name can be used again. Its agent takes Tidepool's SSH CA out of its sshd; on a host without an agent, do it yourself. Until then a host that shows its key could be let in there, so its keys still wait for you when another host has them.",
 	"retried":   "The job runs again now. Reload the page in a moment to see whether it succeeded.",
 	"started":   "The server is starting. It pushes its sync home's changes once its agent is back.",
-	"forced":    "The server is being terminated without pushing its sync home's changes.",
+	"forced":    "The server is being terminated and its instance destroyed. Changes to its sync home that weren't pushed are lost.",
 }
 
 func (u *UI) showNeeds(w http.ResponseWriter, r *http.Request, notice string, err error) {
@@ -619,6 +622,8 @@ func needsError(err error) (int, string) {
 		return http.StatusConflict, "A server records the instance now."
 	case errors.Is(err, vms.ErrLabelled):
 		return http.StatusConflict, "The instance is labelled for another server that isn't terminated, so it is that server's."
+	case errors.Is(err, vms.ErrJobRunning):
+		return http.StatusConflict, "A job is running for the server. Try again once it is done."
 	case errors.Is(err, vms.ErrState):
 		return http.StatusConflict, "The server or instance changed since the check. Check again, then decide."
 	case errors.Is(err, vms.ErrNameTaken):

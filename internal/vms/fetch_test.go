@@ -28,7 +28,7 @@ import (
 // fails while $DIR/fail-<mode> exists, once as many as it says have worked,
 // and with $DIR/hang-<mode>, a pipe, says there that it runs and waits on
 // the pipe $DIR/release to be stopped. After an apply, its output fails while
-// $DIR/no-output exists. It logs the fetches, applies and destroys in $DIR/log.
+// $DIR/no-output exists, and has no instance while $DIR/gone does. It logs the fetches, applies and destroys in $DIR/log.
 const fetchTofu = `#!/bin/sh
 d=%q
 mode=$TIDEPOOL_PROVIDER_MODE
@@ -44,7 +44,9 @@ init)
 	cp -R "$d/module/." "$to/" ;;
 output)
 	if [ -f "$d/no-output" ]; then exit 1; fi
-	printf '{"instance_id":{"value":"i-1"},"volume_id":{"value":"v-%%s"},"snapshot_id":{"value":"s-1"}}' "$$" ;;
+	printf '{'
+	[ -f "$d/gone" ] || printf '"instance_id":{"value":"i-1"},'
+	printf '"volume_id":{"value":"v-%%s"},"snapshot_id":{"value":"s-1"}}' "$$" ;;
 *)
 	echo "$mode" >>"$d/log" ;;
 esac
@@ -799,5 +801,44 @@ func TestClaimWithoutVolumes(t *testing.T) {
 	e.runOK(job)
 	if home := e.volumesOf(next.ID)[vms.VolumeHome]; home.ProviderVolumeID == "" {
 		t.Error("the later server has no home")
+	}
+}
+
+// OpenTofu goes on recording a removed server's volumes as attached to its
+// instance, and refuses to attach them elsewhere, until the terminate has
+// them detached. Its instance is asked for while its state is still there.
+func TestRemoveWithOpenTofu(t *testing.T) {
+	t.Parallel()
+	r := fetchEnv(t, "volume-create", "volume-attach", "volume-detach")
+	v, job := r.create(vms.CreateRequest{})
+	r.runOK(job)
+	v, _ = r.svc.Get(r.ctx, v.ID)
+	data := r.volumesOf(v.ID)[vms.VolumeData]
+	attach := func(id string) error {
+		_, err := r.Providers.Call(r.ctx, "fake", "volume:"+data.ID, providers.Request{Mode: providers.ModeVolumeAttach, InstanceID: id,
+			Volume: &providers.Volume{ID: data.ProviderVolumeID, Kind: vms.VolumeData}})
+		return err
+	}
+	if err := attach(v.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	r.log()
+	if _, err := r.svc.RemoveOrphan(r.ctx, v.ID, v.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	term := r.pending(vms.KindTerminate)[0]
+	if err := r.run(term); err == nil || !strings.Contains(err.Error(), "still has its instance") {
+		t.Errorf("while it runs: %v", err)
+	}
+	if err := attach("i-2"); err == nil || !strings.Contains(err.Error(), "is attached to "+v.InstanceID) {
+		t.Errorf("an attach elsewhere: %v", err)
+	}
+	r.write("gone", "")
+	r.letGo(term)
+	wantList(t, "terminate", r.log(), "status", "status", "status", "volume-detach", "volume-detach")
+	r.released()
+	// Only that i-2 doesn't exist here is in the way now.
+	if err := attach("i-2"); err == nil || !strings.Contains(err.Error(), `"i-2" isn't one this provider made`) {
+		t.Errorf("an attach once released: %v", err)
 	}
 }
