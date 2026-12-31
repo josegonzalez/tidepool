@@ -423,9 +423,15 @@ func (a *Agent) applyHostPlan(ctx context.Context, id Identity, p gen.AgentHostP
 	}
 	a.hostSettings.Lock()
 	defer a.hostSettings.Unlock()
+	if s.loaded() {
+		s.readBefore = s.settingsStamp()
+	}
 	report := func(string) {}
 	seen := s.seeStart()
 	defer func() { a.lookEnd(tctx, s, seen, report) }()
+	if err := s.seeOpened(tctx, func(ctx context.Context) error { return a.probeHost(ctx, p.HostKeys, true) }); err != nil {
+		a.log.Warn("agent: couldn't look whether the host was opened", slog.String("error", err.Error()))
+	}
 	dropped, err := s.dropUnknown(tctx)
 	if err != nil {
 		a.log.Error("agent: couldn't take a setting that an installed sshd doesn't know out of sshd's settings", slog.String("error", err.Error()))
