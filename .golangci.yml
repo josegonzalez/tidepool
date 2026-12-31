@@ -5,6 +5,7 @@ run:
   build-tags:
     - integration
     - dockere2e
+    - tofudockere2e
     - e2e
     - uitest
 
