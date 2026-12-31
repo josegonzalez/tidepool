@@ -87,10 +87,16 @@ var harmlessValues = map[string]string{
 // loginLists are the settings that name who may log in, from where.
 var loginLists = []string{"allowusers", "denyusers", "allowgroups", "denygroups"}
 
+// addrSep is between the addresses of sshdSettings. One in another routing
+// domain (VRF), or bound to a device, is "127.0.0.1:22 rdomain vrf1", and
+// in sshd's files the name may hold anything but a line break: sshd on
+// Linux checks only its first 15 bytes.
+const addrSep = "\n"
+
 // sshdSettings is what sshd says its settings are, by lower-case name,
 // with opts, the options the running one was started with. The entries of
-// loginLists and the addresses it listens on, a line each, are put
-// together.
+// loginLists, a line each, are put together, and so are the addresses it
+// listens on, with addrSep between them.
 func (s steps) sshdSettings(ctx context.Context, sshd string, opts []string) (map[string]string, error) {
 	text, err := s.showSSHD(ctx, sshd, opts...)
 	if err != nil {
@@ -103,7 +109,9 @@ func (s steps) sshdSettings(ctx context.Context, sshd string, opts []string) (ma
 		switch {
 		case out[k] == "":
 			out[k] = v
-		case k == "listenaddress" || slices.Contains(loginLists, k):
+		case k == "listenaddress":
+			out[k] += addrSep + v
+		case slices.Contains(loginLists, k):
 			out[k] += " " + v
 		}
 	}
@@ -785,7 +793,8 @@ func (s steps) setWay(way string) error {
 
 // takesGateway reports whether an sshd that listens on the address, as
 // sshd -T writes it, takes the connections to sshdAddr. Its IPv6 sockets
-// never have the IPv4 addresses.
+// never have the IPv4 addresses. One with rdomain after it doesn't count:
+// it takes them on lo, but not in a VRF.
 func takesGateway(addr string) bool {
 	a, err := netip.ParseAddrPort(addr)
 	return err == nil && a.Port() == sshdPort && (a.Addr() == netip.IPv4Unspecified() || a.Addr() == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
@@ -814,8 +823,13 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 	if err != nil {
 		return nil, err
 	}
-	if at := conf["listenaddress"]; at != "" && !slices.ContainsFunc(strings.Fields(at), takesGateway) && !s.socketKept() {
-		gateway = fmt.Errorf("sshd's settings have it listen on %s, which leaves out %s, where the gateway's connections come in", at, sshdAddr)
+	if at := conf["listenaddress"]; at != "" && !slices.ContainsFunc(strings.Split(at, addrSep), takesGateway) && !s.socketKept() {
+		at = strings.ReplaceAll(at, addrSep, ", ")
+		if strings.Contains(at, " rdomain") {
+			gateway = &rdomainError{at}
+		} else {
+			gateway = fmt.Errorf("sshd's settings have it listen on %s, which leaves out %s, where the gateway's connections come in", at, sshdAddr)
+		}
 	} else if gateway = certsRefused(conf, caKeys, s.names); gateway == nil {
 		in, err := s.barred(ctx, conf)
 		if err != nil {
@@ -840,6 +854,22 @@ func (s steps) onlySettings(ctx context.Context, sshd string, caKeys []string) (
 		return gateway, &openError{fmt.Sprintf("sshd still has %s, %s; remove that one", o, where)}
 	}
 	return gateway, nil
+}
+
+// rdomainError is that sshd's settings have it listen for the gateway at
+// most on addresses with rdomain, which may take its connections or not.
+type rdomainError struct{ at string }
+
+func (e *rdomainError) Error() string {
+	return fmt.Sprintf("sshd's settings have it listen on %s, and none of these is %s or 0.0.0.0:22 without rdomain; the agent can't tell whether the gateway's connections, which come in on %s, reach an address with rdomain", e.at, sshdAddr, sshdAddr)
+}
+
+// noLogin is what err, which keeps the gateway out or may do so, means.
+func noLogin(err error) string {
+	if _, ok := errors.AsType[*rdomainError](err); ok {
+		return "the agent can't tell whether the gateway can log in"
+	}
+	return "the gateway can't log in"
 }
 
 // openError is that sshd lets in someone without a certificate.
@@ -1054,7 +1084,7 @@ func (s steps) onlyInForce(ctx context.Context, caKeys []string, live func(conte
 	}
 	w.only = true
 	if err != nil {
-		return w, fmt.Errorf("the gateway can't log in: %w", err)
+		return w, fmt.Errorf("%s: %w", noLogin(err), err)
 	}
 	return w, nil
 }

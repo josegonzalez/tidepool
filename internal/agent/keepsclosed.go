@@ -59,7 +59,7 @@ func refusal(gateway, err error) error {
 	_, opens := errors.AsType[*openError](err)
 	switch {
 	case gateway != nil:
-		return &refusedError{what: "the gateway can't log in", why: gateway}
+		return &refusedError{what: noLogin(gateway), why: gateway}
 	case opens:
 		return &refusedError{what: "the gateway isn't the only way in", why: err}
 	case errors.Is(err, errNoSSHD):

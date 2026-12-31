@@ -695,6 +695,18 @@ func TestPlanListens(t *testing.T) {
 	t.Parallel()
 	closed := closedHosts(t, "")
 	const leavesOut = ", which leaves out 127.0.0.1:22, where the gateway's connections come in"
+	const mayLeaveOut = ", and none of these is 127.0.0.1:22 or 0.0.0.0:22 without rdomain; the agent can't tell whether the gateway's connections, which come in on 127.0.0.1:22, reach an address with rdomain"
+	const once = " once sshd reads its settings, so it wasn't reloaded: "
+	const whatToDo = ". sshd has read them already if it was started, or reloaded by hand, since they changed" +
+		". Until this is fixed the gateway may not get in. Fix it on the host, through the gateway while that works. " +
+		"With direct_allowed in its profile the agent has sshd read its settings as they are, if sshd can: that may open passwords, and lets in only whom they allow. " +
+		"If the agent can't reload sshd safely, do that by hand after the switch"
+	says := func(at string) (what, why string) {
+		if strings.Contains(at, "rdomain") {
+			return "the agent can't tell whether the gateway can log in", "sshd's settings have it listen on " + at + mayLeaveOut
+		}
+		return "the gateway can't log in", "sshd's settings have it listen on " + at + leavesOut
+	}
 	e := closed(t)
 	e.listening()
 	for _, tc := range []struct {
@@ -703,12 +715,22 @@ func TestPlanListens(t *testing.T) {
 	}{
 		{[]string{"192.0.2.5:22"}, true}, {[]string{"[::]:22"}, true}, {[]string{"[::ffff:127.0.0.1]:22"}, true}, {[]string{"127.0.0.2:22"}, true},
 		{[]string{"0.0.0.0:2222", "192.0.2.5:22"}, true},
+		// One with rdomain counts for nothing, also on a device that isn't a VRF.
+		{[]string{"127.0.0.1:22 rdomain vrf1"}, true}, {[]string{"127.0.0.1:22 rdomain lo"}, true}, {[]string{"127.0.0.1:22 rdomain"}, true},
+		// sshd checks 15 bytes of the name and prints all of it.
+		{[]string{"127.0.0.1:22 rdomain br-0123456789ab, 127.0.0.1:22"}, true},
+		{[]string{"192.0.2.5:22", "0.0.0.0:22 rdomain vrf1"}, true},
+		{[]string{"127.0.0.1:22 rdomain vrf1", "127.0.0.1:22"}, false}, {[]string{"0.0.0.0:22", "127.0.0.1:22 rdomain vrf1"}, false},
 		{[]string{"127.0.0.1:22"}, false}, {[]string{"0.0.0.0:22"}, false}, {[]string{"192.0.2.5:22", "[::1]:22", "127.0.0.1:22"}, false},
 	} {
 		lines := "ListenAddress " + strings.Join(tc.at, "\nListenAddress ") + "\n"
 		e.top(lines)
 		if tc.out {
-			e.refuses("the gateway can't log in once sshd reads its settings, so it wasn't reloaded: sshd's settings have it listen on " + strings.Join(tc.at, " ") + leavesOut)
+			what, why := says(strings.Join(tc.at, ", "))
+			want := what + once + why + whatToDo
+			if e.refuses(want); e.told().force != want {
+				t.Errorf("said %q, not %q", e.told().force, want)
+			}
 			e.cut(SSHDConfig, lines)
 		}
 		e.mended(lines)
@@ -717,6 +739,41 @@ func TestPlanListens(t *testing.T) {
 			e.mended("without " + lines)
 		}
 	}
+	// Opening the host and deregistering it don't ask for the address.
+	const vrf = "ListenAddress 127.0.0.1:22 rdomain vrf1\n"
+	for how, opens := range map[string]func(e *planned){
+		"direct_allowed": func(e *planned) {
+			e.p.Enforcement = planDirect
+			if e.plan(); e.told() != (told{}) {
+				t.Errorf("direct_allowed: %+v", e.told())
+			}
+		},
+		"deregistering": func(e *planned) {
+			if err := e.a.openLate(t.Context()); err != nil {
+				t.Errorf("deregistering: %v", err)
+			}
+		},
+	} {
+		x := closed(t)
+		x.listening()
+		x.top(vrf)
+		n := x.reloads()
+		if opens(x); x.reloads() == n || x.has(ownLine) || len(x.m.Offers(sshdPort)) < 2 || x.s.way() != "" || x.s.unseen() {
+			t.Errorf("%s: %d reloads, way %q, note %v, %q", how, x.reloads()-n, x.s.way(), x.s.unseen(), x.m.Read(SSHDDropIn))
+		}
+	}
+	// A host whose sshd has read it already stays closed.
+	e = closed(t)
+	e.listening()
+	e.top(vrf)
+	e.byHand()
+	toldNow(t, e.s)
+	what, why := says("127.0.0.1:22 rdomain vrf1")
+	if n := e.plan(); n != 0 || e.told() != (told{force: what + ": " + why, only: true, closed: true}) || !e.has(ownLine) {
+		t.Errorf("read already: %d reloads, %+v", n, e.told())
+	}
+	e = closed(t)
+	e.listening()
 	// systemd's socket stays as it is.
 	e.socketed(func() bool { return true })
 	e.m.Link("socket:[700]", "/proc/101/fd/3")
@@ -729,10 +786,19 @@ func TestPlanListens(t *testing.T) {
 	o.listening()
 	o.p.Enforcement = planDirect
 	o.plan()
-	o.top("ListenAddress 192.0.2.5:22\n")
-	o.p.Enforcement = planOnly
-	if o.plan(); o.has(ownLine) || !strings.Contains(o.told().force, leavesOut) {
-		t.Errorf("closed all the same: %+v, %q", o.told(), o.m.Read(SSHDDropIn))
+	for _, at := range []string{"192.0.2.5:22", "127.0.0.1:22 rdomain vrf1"} {
+		line := "ListenAddress " + at + "\n"
+		o.top(line)
+		o.note()
+		if o.p.Enforcement = planDirect; o.plan() != 1 || o.told() != (told{}) {
+			t.Errorf("%q on an open host: %+v", line, o.told())
+		}
+		o.p.Enforcement = planOnly
+		_, why := says(at)
+		if n := o.plan(); n != 0 || o.has(ownLine) || o.told() != (told{force: why}) {
+			t.Errorf("%q: closed all the same: %d reloads, %+v, %q", line, n, o.told(), o.m.Read(SSHDDropIn))
+		}
+		o.cut(SSHDConfig, line)
 	}
 }
 
