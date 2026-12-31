@@ -30,6 +30,9 @@ type fakeHost struct {
 	makes, starts error
 	made, pid     int
 	started       [][]string
+	// greeting, when set, runs once the agent has let go of what it gave
+	// sshd, right before sshd greets.
+	greeting func()
 }
 
 func (h *fakeHost) makeNet(string) error {
@@ -46,7 +49,28 @@ func (h *fakeHost) start(name string, args []string, conn *os.File) (int, error)
 	if h.starts != nil {
 		return 0, h.starts
 	}
-	_, _ = io.WriteString(conn, h.greets)
+	if h.greeting == nil {
+		_, _ = io.WriteString(conn, h.greets)
+		return h.pid, nil
+	}
+	// sshd's own descriptor.
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	fd := -1
+	if cerr := raw.Control(func(p uintptr) { fd, err = syscall.Dup(int(p)) }); cerr != nil || err != nil {
+		return 0, errors.Join(cerr, err)
+	}
+	theirs := os.NewFile(uintptr(fd), "sshd")
+	go func() {
+		// Nothing comes before the greeting, so it returns when the agent
+		// closes its own.
+		_, _ = conn.Read(make([]byte, 1))
+		h.greeting()
+		_, _ = io.WriteString(theirs, h.greets)
+		_ = theirs.Close()
+	}()
 	return h.pid, nil
 }
 
@@ -169,15 +193,41 @@ func TestOwnSSHDDirect(t *testing.T) {
 	if got := f.host.started[0]; filepath.Base(got[0]) != "sshd" || !slices.Equal(got[1:], []string{"-i", "-E", "/var/log/s", "-o", "Banner=a b"}) {
 		t.Errorf("started %q", got)
 	}
-	// Another sshd, with other options, and whose own is gone at once and
-	// its pid another's.
+	// Another sshd, with other options.
 	f.Exit(f.pid)
 	f.host.pid = f.SSHD(sshdPort)
-	if c := f.greet(t); c.monitor != (procID{}) {
-		t.Errorf("a monitor that is gone is %+v", c.monitor)
+	f.child(f.host.pid)
+	if c := f.greet(t); c.monitor.pid != f.host.pid {
+		t.Errorf("then the monitor is %+v", c.monitor)
 	}
 	if got := f.host.started[1]; len(got) != 2 {
 		t.Errorf("then started %q", got)
+	}
+	if f.warnings() != 0 {
+		t.Errorf("logged %s", f.logs)
+	}
+}
+
+// TestOwnSSHDNamedLate: a process that just started has the agent's name
+// for a moment, and sshd's by the time it greets.
+func TestOwnSSHDNamedLate(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t)
+	pid := f.SSHD(8022)
+	f.child(pid)
+	stat := "/proc/" + strconv.Itoa(pid) + "/stat"
+	named := f.Read(stat)
+	f.Write(stat, strings.Replace(named, "(sshd)", "(tidepool)", 1))
+	f.host.pid = pid
+	f.host.greeting = func() { f.Write(stat, named) }
+	c := f.greet(t)
+	want, ok := readSSHD(f.own.steps.sys, pid)
+	if !ok || c.monitor != want.procID {
+		t.Errorf("the monitor is %+v, not %+v", c.monitor, want.procID)
+	}
+	b, err := os.ReadFile(filepath.Join(f.own.steps.stateDir, ownStartedName))
+	if err != nil || string(b) != fmt.Sprintln(want.pid, want.start) {
+		t.Errorf("noted %q, %v", b, err)
 	}
 	if f.warnings() != 0 {
 		t.Errorf("logged %s", f.logs)
@@ -207,7 +257,9 @@ func TestOwnSSHDNot(t *testing.T) {
 			f.host.greets = ""
 			f.Fail("sshd", errors.New("exit status 255"), "line 1: Bad option\n")
 		}, want: "Bad option"},
-		"no greeting": {do: func(f *ownFixture) { f.host.greets = "" }, want: "didn't greet"},
+		"no greeting":       {do: func(f *ownFixture) { f.host.greets = "" }, want: "didn't greet"},
+		"gone":              {do: func(f *ownFixture) { f.host.pid = 1 << 30 }, want: "can't tell which process"},
+		"its pid another's": {do: func(f *ownFixture) { f.host.pid = f.SSHD(8022) }, want: "can't tell which process"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -141,9 +141,10 @@ type ownConn struct {
 	net.Conn
 	// first is what sshd sent before the connection was handed on.
 	first []byte
-	// monitor is the process that serves it, once it is known, and
-	// sockets otherwise reads the kernel's tables of the TCP sockets of
-	// its network.
+	// pid is the sshd that the agent started for it, and monitor that
+	// process once it greeted. For one that systemd started, sockets reads
+	// the kernel's tables of the TCP sockets of its network.
+	pid     int
 	monitor procID
 	sockets readSockets
 	// opts are the options its sshd was started with.
@@ -176,6 +177,8 @@ func (o *ownSSHD) dial(ctx context.Context) (*ownConn, error) {
 		if err = c.greeting(ctx); err != nil {
 			_ = c.Close()
 			err = o.whyNot(ctx, c.opts, err)
+		} else if err = o.identify(c); err != nil {
+			_ = c.Close()
 		}
 	}
 	o.sayMu.Lock()
@@ -207,6 +210,25 @@ func (c *ownConn) greeting(ctx context.Context) error {
 		return fmt.Errorf("it answered %q", b[:n])
 	}
 	c.first = b[:n]
+	return nil
+}
+
+// identify tells which process serves a connection whose sshd the agent
+// started. It has to wait for the greeting: right after the start the
+// process can still have the agent's name. One that can't be told isn't
+// used, as taking away direct access would end it.
+func (o *ownSSHD) identify(c *ownConn) error {
+	if c.sockets != nil {
+		return nil
+	}
+	// One that ended is gone, and another process may have its pid, but not
+	// this process as its parent.
+	p, ok := readSSHD(o.steps.sys, c.pid)
+	if !ok || p.ppid != os.Getpid() {
+		return errors.New("the agent can't tell which process is the sshd it started for a connection")
+	}
+	c.monitor = p.procID
+	o.noteStarted(p.procID)
 	return nil
 }
 
@@ -581,14 +603,7 @@ func (o *ownSSHD) direct(sshd string, opts []string) (*ownConn, error) {
 		_ = ours.Close()
 		return nil, fmt.Errorf("starting an sshd for the gateway: %w", err)
 	}
-	c := &ownConn{Conn: ours, opts: opts}
-	// One that ended at once is gone, and another process may have its pid,
-	// but not this process as its parent.
-	if p, ok := readSSHD(o.steps.sys, pid); ok && p.ppid == os.Getpid() {
-		c.monitor = p.procID
-		o.noteStarted(p.procID)
-	}
-	return c, nil
+	return &ownConn{Conn: ours, opts: opts, pid: pid}, nil
 }
 
 // noteStarted keeps the sshd for the agent that an upgrade makes of this
