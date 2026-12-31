@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/providers"
@@ -211,7 +212,7 @@ const (
 )
 
 // otherModes calls every mode but the instance's own, each answering a
-// valid result or ErrUnsupported. The volume and snapshot modes are asked
+// valid result or ErrUnsupported, and modes lists the supported ones. The volume and snapshot modes are asked
 // about the volume and snapshot the provider made, when it makes them,
 // with the suite's template, each call naming its resource and handed
 // the state blob its resource's last call returned, as the Service does.
@@ -229,9 +230,17 @@ func (o Options) otherModes(t tb, p providers.Provider) {
 		}
 		return callers[resource]
 	}
+	// supports is whether the provider has each mode, once for each call: a
+	// server's own, which lifecycle calls, and those called here.
+	supports := map[providers.Mode][]bool{}
+	for _, m := range []providers.Mode{providers.ModeCreate, providers.ModeStart, providers.ModeStop, providers.ModeDestroy,
+		providers.ModeStatus, providers.ModeList} {
+		supports[m] = []bool{true}
+	}
 	call := func(resource string, req providers.Request) providers.Response {
 		t.Helper()
 		resp, err := callerFor(resource).call(req)
+		supports[req.Mode] = append(supports[req.Mode], !errors.Is(err, providers.ErrUnsupported))
 		var pe *providers.Error
 		if err != nil && (!errors.Is(err, providers.ErrUnsupported) || !errors.As(err, &pe) || pe.Kind != providers.KindUnsupported) {
 			t.Errorf("%s: err = %v, want a result or ErrUnsupported", req.Mode, err)
@@ -308,6 +317,17 @@ func (o Options) otherModes(t tb, p providers.Provider) {
 	del(VolumeResource, providers.Request{Mode: providers.ModeVolumeDelete, Region: o.Region, Volume: vol})
 	call("", providers.Request{Mode: providers.ModeRegions})
 	call("", providers.Request{Mode: providers.ModeSizes, Region: o.Region})
+	// A provider that lists its modes lists those it has, no more and no
+	// less: a terminate relies on it (§7.4.5).
+	var listed providers.ModesResult
+	if err := call("", providers.Request{Mode: providers.ModeModes}).Decode(&listed); err != nil || !supports[providers.ModeModes][0] {
+		return
+	}
+	for mode, answers := range supports {
+		if in := slices.Contains(listed.Modes, mode); mode != providers.ModeModes && slices.Contains(answers, !in) {
+			t.Errorf("modes = %v, but whether it has %s is %v", listed.Modes, mode, answers)
+		}
+	}
 }
 
 func cancelled(t tb, p providers.Provider) {

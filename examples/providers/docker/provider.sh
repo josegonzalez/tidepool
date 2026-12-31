@@ -6,7 +6,8 @@
 # stdin, and reads the response as JSON on stdout (§7.3.1). Every value
 # from the request is data: it is read with jq, checked, and handed to
 # docker as an argument of its own, never through eval or a shell string.
-# Diagnostics go to stderr; exit 64 means the mode isn't supported.
+# Diagnostics go to stderr; exit 64 means the mode isn't supported, and
+# `modes` lists those that are.
 #
 # The operator's settings come from the provider's env (see README.md):
 #   DOCKER_HOST                       the single host, region "local"
@@ -31,6 +32,10 @@ set -euo pipefail
 umask 077
 
 readonly EX_USAGE=64
+# What the script supports, as modes answers it; main refuses the rest.
+readonly MODES=(create start stop destroy status list
+  volume-create volume-delete snapshot-create snapshot-delete volume-from-snapshot
+  regions sizes modes)
 readonly DEFAULT_SIZES="1cpu-1g=1:1g,2cpu-4g=2:4g,4cpu-8g=4:8g"
 readonly DEFAULT_HELPER_IMAGE="busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 readonly DEFAULT_RUNTIMES="runc,runsc"
@@ -770,6 +775,10 @@ mode_list() {
   answer "$(jq -cn --argjson instances "$all" '{instances: $instances}')"
 }
 
+mode_modes() {
+  answer "$(jq -cn '{modes: $ARGS.positional}' --args "${MODES[@]}")"
+}
+
 mode_regions() {
   answer "$(jq -cn '{regions: $ARGS.positional}' --args "${HOST_NAMES[@]}")"
 }
@@ -866,10 +875,8 @@ main() {
   volume-resize)
     unsupported "$mode: Docker volumes have no size"
     ;;
-  create | start | stop | destroy | status | list | regions | sizes | \
-    volume-create | volume-delete | snapshot-create | snapshot-delete | volume-from-snapshot) ;;
   *)
-    unsupported "unknown mode \"$mode\""
+    in_list "$mode" "${MODES[@]}" || unsupported "unknown mode \"$mode\""
     ;;
   esac
   command -v jq >/dev/null || die "jq isn't installed"
@@ -878,6 +885,12 @@ main() {
   jq -e 'type == "object"' <<<"$REQUEST" >/dev/null 2>&1 || die "the request isn't a JSON object"
   [[ $(field .version) == 1 ]] || die "the request's version isn't 1"
   [[ $(field .mode) == "$mode" ]] || die "the request's mode isn't $mode"
+
+  # The list depends on no setting and asks no Docker.
+  if [[ $mode == modes ]]; then
+    mode_modes
+    return
+  fi
 
   load_hosts
   load_sizes

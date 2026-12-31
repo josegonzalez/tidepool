@@ -7,6 +7,7 @@ package tofu
 //
 //	ok              every command succeeds; output prints FAKE_OUTPUTS
 //	                or outputs naming instance i-1
+//	                (a fetch of a module.source copies FAKE_FETCHED, if set)
 //	fail            apply and destroy write "boom" to stderr and exit 1
 //	big-log         apply writes more than MaxStderr bytes ending in
 //	                "THE END" to stderr and exits 1
@@ -153,6 +154,13 @@ func fakeTofu(behavior string) int {
 			out = defaultOutputs
 		}
 		_, _ = os.Stdout.WriteString(out)
+		return 0
+	case cmd == "init" && os.Getenv("TF_CLI_ARGS_init") != "" && os.Getenv("FAKE_FETCHED") != "":
+		// The fetch of a module.source.
+		if err := os.CopyFS(strings.TrimPrefix(args[0], "-chdir="), os.DirFS(os.Getenv("FAKE_FETCHED"))); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		return 0
 	case cmd == "init":
 		fmt.Println("Initializing the backend...")

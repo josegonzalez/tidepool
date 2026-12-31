@@ -784,6 +784,17 @@ func (s *Service) detachVolumes(ctx context.Context, v VM, found []string) error
 	if err != nil {
 		return err
 	}
+	// One that did detach is stopped whatever it lists: the last writes
+	// are at stake.
+	if known != modeSupported {
+		listed, err := s.listedMode(ctx, v, providers.ModeVolumeDetach)
+		if err != nil {
+			return err
+		}
+		if listed != modeUnknown {
+			known = listed
+		}
+	}
 	d := detaching{provider: name, stops: known != modeUnsupported, gone: map[string]bool{}}
 	if d.stops {
 		for _, id := range ids {
@@ -828,9 +839,12 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 		if _, held := jobs.IsHold(err); held {
 			return ids, err
 		}
-		// One that failed may have the mode: the next attempt stops first.
 		unsupported := errors.Is(err, providers.ErrUnsupported)
-		s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
+		// One that failed may have the mode, whatever it lists: the next
+		// attempt stops first.
+		if err == nil || unsupported || (ctx.Err() == nil && answered(err)) {
+			s.learnVolumeMode(ctx, d.provider, providers.ModeVolumeDetach, !unsupported)
+		}
 		switch {
 		case unsupported:
 		case err == nil:
@@ -850,6 +864,13 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 	return failed, first
 }
 
+// answered reports whether a failed call got as far as the provider, whose
+// failure it then is.
+func answered(err error) bool {
+	perr, ok := errors.AsType[*providers.Error](err)
+	return ok && perr.Kind != providers.KindStart
+}
+
 // detachedUnstopped says in the progress log that the volume was detached
 // from the instance id while it ran, when the provider was thought not to
 // detach volumes and so wasn't asked to stop it.
@@ -861,7 +882,7 @@ func (s *Service) detachedUnstopped(ctx context.Context, v VM, vol Volume, id st
 	if state, err := s.instanceState(ctx, v); err == nil && (state == providers.StateStopped || state == providers.StateGone) {
 		return
 	}
-	s.event(ctx, v.ID, "volumes", fmt.Sprintf("the %s was detached while %s ran, as the provider couldn't detach volumes before; "+
+	s.event(ctx, v.ID, "volumes", fmt.Sprintf("the %s was detached while %s ran, as the provider had said that it can't detach volumes; "+
 		"what the server wrote last may be lost", volumeLabel(vol.Kind), instanceName(id)))
 }
 

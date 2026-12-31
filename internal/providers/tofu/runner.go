@@ -135,6 +135,8 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 		}
 	case providers.ModeList:
 		return r.list(ctx, req)
+	case providers.ModeModes:
+		return r.modes(ctx, req)
 	default:
 		if folderOf(req.Mode) != "" {
 			return r.optional(ctx, req)

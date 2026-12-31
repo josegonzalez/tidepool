@@ -379,6 +379,57 @@ func TestFakeVolumeRefusals(t *testing.T) {
 	}
 }
 
+// modes answers a server's own modes and the manifest's, without running
+// OpenTofu for a module.path module.
+func TestModes(t *testing.T) {
+	t.Parallel()
+	modes := func(f *fakeRig) []providers.Mode {
+		t.Helper()
+		resp := must(t, f.r, providers.Request{Mode: providers.ModeModes, ProviderID: "pid"})
+		var r providers.ModesResult
+		if err := resp.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if err := providers.CheckResult(providers.ModeModes, resp); err != nil {
+			t.Error(err)
+		}
+		return r.Modes
+	}
+	own := []providers.Mode{providers.ModeCreate, providers.ModeStart, providers.ModeStop, providers.ModeDestroy, providers.ModeStatus,
+		providers.ModeList, providers.ModeModes}
+	// The test module lists all ten.
+	f := fake(t, nil, "ok", nil)
+	if got := modes(f); !slices.Equal(got, providers.Modes) {
+		t.Errorf("modes = %v", got)
+	}
+	dir := bareModule(t)
+	f.r.decl.Module.Path, f.r.decl.Module.Strict = dir, true
+	if got := modes(f); !slices.Equal(got, own) {
+		t.Errorf("without a manifest: modes = %v", got)
+	}
+	writeFile(t, filepath.Join(dir, ManifestFile), `{"modes":["volume_detach"]}`)
+	if pe := mustFail(t, f.r, providers.Request{Mode: providers.ModeModes}, providers.KindStart); !strings.Contains(pe.Error(), `lists "volume_detach"`) {
+		t.Errorf("bad manifest: %v", pe)
+	}
+	// A fetched module is read after its fetch, the only run so far. A
+	// fetch that fails is a failure.
+	f.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: f.decl.Module.Timeout}
+	if got := modes(f); !slices.Equal(got, own) {
+		t.Errorf("fetched without a manifest: modes = %v", got)
+	}
+	if calls := f.calls(t); len(calls) != 1 || calls[0].Args[1] != "init" {
+		t.Errorf("calls = %+v", calls)
+	}
+	f = fake(t, nil, "ok", map[string]string{"FAKE_FETCHED": testModule(t)})
+	f.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: f.decl.Module.Timeout}
+	if got := modes(f); !slices.Contains(got, providers.ModeVolumeDetach) || len(got) != len(providers.Modes) {
+		t.Errorf("fetched: modes = %v", got)
+	}
+	f = fake(t, nil, "fail-init", nil)
+	f.r.decl.Module = config.ProviderModule{Source: "example.com/mod", Timeout: f.decl.Module.Timeout}
+	_ = mustFail(t, f.r, providers.Request{Mode: providers.ModeModes}, providers.KindExit)
+}
+
 func TestManifest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

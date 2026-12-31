@@ -2,9 +2,12 @@ package vms
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 )
 
@@ -13,9 +16,10 @@ import (
 // provider that answered volume-create unsupported has no volumes, and
 // one that answered volume-attach unsupported can't attach a volume to a
 // running server. One that answered volume-detach unsupported needs no
-// stop before a terminate (§7.4.5). An unsupported answer is believed for volumeModeTTL,
-// then asked again, so a provider changed to support the mode is
-// noticed.
+// stop before a terminate (§7.4.5), which asks for the provider's list of
+// modes too (listedMode). An unsupported answer is believed for
+// volumeModeTTL, then asked again, so a provider changed to support the
+// mode is noticed.
 
 // volumeModeTTL is how long a mode a provider answered unsupported is
 // believed before it is asked again.
@@ -68,6 +72,43 @@ func (s *Service) learnVolumeMode(ctx context.Context, provider string, mode pro
 	if err != nil {
 		s.log.Error("vms: recording a provider's volume mode", "provider", provider, "mode", string(mode), "error", err.Error())
 	}
+}
+
+// modesTimeout is how long a provider has to list its modes, whatever its
+// own timeout: a terminate goes on without the list then.
+const modesTimeout = time.Minute
+
+// errModesTimeout is a modes call that ran past modesTimeout.
+var errModesTimeout = errors.New("vms: the provider didn't list its modes in time")
+
+// listedMode asks the server's provider for the modes it supports
+// (§7.3.1) and returns whether mode is one of them, or modeUnknown when it
+// doesn't say: it has no modes, or the call failed or took too long, as
+// the progress log then says. The answer isn't kept, so a changed provider
+// is noticed at once. An error is the end of the job's context, or a hold.
+func (s *Service) listedMode(ctx context.Context, v VM, mode providers.Mode) (modeKnowledge, error) {
+	mctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer s.clock.AfterFunc(modesTimeout, func() { cancel(errModesTimeout) }).Stop()
+	resp, err := s.callOn(mctx, v, "", providers.Request{Mode: providers.ModeModes}, "")
+	if _, held := jobs.IsHold(err); held || (err != nil && ctx.Err() != nil) {
+		return modeUnknown, err
+	}
+	if errors.Is(context.Cause(mctx), errModesTimeout) {
+		// A script that is stopped may still answer: that isn't used.
+		s.event(ctx, v.ID, "volumes", "the provider didn't list its modes within "+modesTimeout.String()+"; going on without")
+		return modeUnknown, nil
+	}
+	if err != nil {
+		return modeUnknown, nil
+	}
+	var res providers.ModesResult
+	// The Service checked the result's shape.
+	_ = resp.Decode(&res)
+	if slices.Contains(res.Modes, mode) {
+		return modeSupported, nil
+	}
+	return modeUnsupported, nil
 }
 
 // cantAttach reports whether the named provider has volumes but answered

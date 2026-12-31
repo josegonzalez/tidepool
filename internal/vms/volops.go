@@ -140,7 +140,12 @@ func (s *Service) volumeCall(ctx context.Context, v Volume, req providers.Reques
 		return providers.Response{}, fmt.Errorf("vms: the volume's provider %s doesn't exist", v.ProviderID)
 	}
 	req.Region = v.Region
-	return s.provs.Call(ctx, in.Name, volumeResource(v.ID), req)
+	resp, err := s.provs.Call(ctx, in.Name, volumeResource(v.ID), req)
+	if err == nil && req.Mode == providers.ModeVolumeDetach {
+		// A terminate stops its instances first from now on (§7.4.5).
+		s.learnVolumeMode(ctx, in.Name, req.Mode, true)
+	}
+	return resp, err
 }
 
 // AttachVolume attaches the data volume to the owner's server target,

@@ -116,6 +116,21 @@ root_owned() {
   [ ! -s "$FAKE/calls" ]
 }
 
+@test "modes lists what the script supports, and nothing else works" {
+  # It asks no Docker, and no setting can break it.
+  export DOCKER_PROVIDER_SIZES=bad DOCKER_PROVIDER_HOSTS=bad
+  call modes
+  [ "$status" -eq 0 ]
+  [ "$(result)" = '{"modes":["create","start","stop","destroy","status","list","volume-create","volume-delete","snapshot-create","snapshot-delete","volume-from-snapshot","regions","sizes","modes"]}' ]
+  [ ! -s "$FAKE/calls" ]
+  # A listed mode gets as far as the bad settings.
+  for mode in $(jq -r '.result.modes[] | select(. != "modes")' <<<"$output"); do
+    call "$mode"
+    [ "$status" -eq 1 ]
+    [[ $output == *"DOCKER_PROVIDER_HOSTS"* ]]
+  done
+}
+
 @test "needs exactly one mode" {
   run "$provider"
   [ "$status" -eq 1 ]
