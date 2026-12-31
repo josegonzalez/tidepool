@@ -205,6 +205,11 @@
                 <button class="btn btn-small" type="submit">Retry now</button>
               </form>
               {{- end}}
+              {{- if .Removing}}
+              <form method="post" action="/admin/needs-attention/servers/{{.VMID}}/terminate" data-confirm="Terminate {{or .VMName .VMID}} after all? Its instance is destroyed if the provider still has it. Home and data volumes are kept. A temporary copy of a home is deleted with its changes.">
+                <button class="btn btn-small btn-danger" type="submit">Force terminate</button>
+              </form>
+              {{- end}}
             </td>
           </tr>
           {{- end}}
@@ -335,7 +340,7 @@
                 <button class="btn btn-small" type="submit">Re-link</button>
               </form>
               {{- end}}
-              <form method="post" action="/admin/needs-attention/{{.ID}}/remove" data-confirm="Remove {{or .VMName .VMID}}? It is marked terminated without calling its provider.">
+              <form method="post" action="/admin/needs-attention/{{.ID}}/remove" data-confirm="Remove {{or .VMName .VMID}}? Its instance isn't destroyed. If it has volumes, they are free once the provider has confirmed that the instance is gone.">
                 <button class="btn btn-danger btn-small" type="submit">Remove</button>
               </form>
               {{- end}}

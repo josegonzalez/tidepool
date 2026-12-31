@@ -473,8 +473,14 @@ func (s *Service) SyncLeaseOf(ctx context.Context, vmID, serial string, take boo
 }
 
 // takeLeaseTx gives the lease to v, when it is still held by was ("" for
-// none), audited as home.lease_take.
+// none), audited as home.lease_take. A server that stopped being made or
+// started since v was read, as one that was removed, is refused (ErrState).
 func (s *Service) takeLeaseTx(ctx context.Context, tx *sql.Tx, v VM, was string) error {
+	if cur, err := get(ctx, tx, v.ID); err != nil {
+		return err
+	} else if cur.State != StateProvisioning && cur.State != StateBootstrapping {
+		return ErrState
+	}
 	now := s.clock.Now().UTC()
 	res, err := tx.ExecContext(ctx, `UPDATE sync_homes SET lease_vm_id = ?, lease_since = ?, lease_ready = 0, unpushed = 0,
 		final_since = NULL, updated_at = ? WHERE user_id = ? AND coalesce(lease_vm_id, '') = ?`,

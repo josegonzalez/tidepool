@@ -685,7 +685,8 @@ func (s *Service) Terminate(ctx context.Context, id string) (VM, jobs.Job, error
 // ForceTerminate is Terminate that doesn't push a sync home: the
 // server's write lease is dropped, audited as home.lease_force, and
 // changes it didn't push are lost. One that is terminating already, and
-// has yet to push, goes on without the push. For admins.
+// has yet to push, goes on without the push, and one that an admin removed
+// (RemoveOrphan) has its instance destroyed after all. For admins.
 func (s *Service) ForceTerminate(ctx context.Context, id string) (VM, jobs.Job, error) {
 	return s.terminate(ctx, id, true)
 }
@@ -696,8 +697,10 @@ func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, job
 	if force {
 		from = append(from, StateTerminating)
 	}
+	removing := false
 	before := func(tx *sql.Tx, prev VM) error {
-		if prev.State == StateTerminating {
+		removing = prev.Removing()
+		if prev.State == StateTerminating && !prev.Removing() {
 			if due, err := finalPushDueTx(ctx, tx, prev.ID); err != nil {
 				return err
 			} else if !due {
@@ -706,8 +709,24 @@ func (s *Service) terminate(ctx context.Context, id string, force bool) (VM, job
 		}
 		return s.syncTerminateTx(ctx, tx, prev, force, false)
 	}
-	v, err := s.transitionChecked(ctx, id, from, StateTerminating, "vm.terminate", before,
-		s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever()))
+	enqueue := s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever())
+	v, err := s.transitionChecked(ctx, id, from, StateTerminating, "vm.terminate", before, func(tx *sql.Tx, v VM) error {
+		if removing {
+			// The removal's job goes on as the terminate's, also one that
+			// runs: two would cancel each other.
+			active, err := s.queue.ActiveForVM(ctx, v.ID)
+			if err != nil {
+				return err
+			}
+			for _, j := range active {
+				if j.Kind == KindTerminate && !j.State.Final() {
+					job = j
+					return nil
+				}
+			}
+		}
+		return enqueue(tx, v)
+	})
 	if err != nil {
 		return VM{}, jobs.Job{}, err
 	}

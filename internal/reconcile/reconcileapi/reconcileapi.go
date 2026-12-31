@@ -87,6 +87,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, "conflict", "A server records the instance now.")
 	case errors.Is(err, vms.ErrLabelled):
 		server.WriteError(w, http.StatusConflict, "conflict", "The instance is labelled for another server that isn't terminated.")
+	case errors.Is(err, vms.ErrJobRunning):
+		server.WriteError(w, http.StatusConflict, "conflict", "A job is running for the server; try again once it is done.")
 	case errors.Is(err, vms.ErrState):
 		server.WriteError(w, http.StatusConflict, "conflict", "The server or instance has changed since the check; reconcile again.")
 	case errors.Is(err, vms.ErrNameTaken):

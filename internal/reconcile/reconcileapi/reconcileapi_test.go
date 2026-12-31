@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
 	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/reconcile"
@@ -213,6 +214,19 @@ func TestNeedsAttention(t *testing.T) {
 			removable = it.Id
 		}
 	}
+	// Not while a job runs for the server.
+	running, _, err := h.Queue.Enqueue(h.Ctx, vms.KindStop, map[string]string{"vm_id": stopped.ID}, jobs.ForVM(stopped.ID))
+	check(t, err)
+	setJob := func(state string) {
+		_, err := h.Store.DB().Exec(`UPDATE jobs SET state = ? WHERE id = ?`, state, running.ID)
+		check(t, err)
+	}
+	setJob("running")
+	if resp := h.send("ada", http.MethodPost, "/api/admin/needs-attention/"+removable+"/remove", "", http.StatusConflict); !strings.Contains(
+		string(resp.Body), "A job is running for the server; try again once it is done.") {
+		t.Errorf("remove while a job runs = %s", resp.Body)
+	}
+	setJob("succeeded")
 	var removed gen.VM
 	h.send("ada", http.MethodPost, "/api/admin/needs-attention/"+removable+"/remove", "", http.StatusOK).JSON(t, &removed)
 	if removed.State != gen.VMStateTerminated {

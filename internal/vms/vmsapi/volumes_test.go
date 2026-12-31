@@ -3,6 +3,7 @@ package vmsapi_test
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
@@ -188,4 +189,34 @@ func TestSeesVolume(t *testing.T) {
 	if j := vmsapi.HomeJSON(vms.Home{}); j.Mode != gen.VMHomeModeNone {
 		t.Errorf("home = %+v", j)
 	}
+}
+
+// A removed server holds its home until its instance is found gone twice,
+// as a terminating one does; a forced terminate, for admins, ends the wait.
+func TestCreateWhileARemovedServerHoldsTheHome(t *testing.T) {
+	t.Parallel()
+	h, _ := volHarness(t, false)
+	h.CreateTemplate("strict", `{"provider": "fake", "image": "img", "regions": ["local"], "home": {"second_server": "refuse"}}`)
+	a := h.stoppedServer("alpha")
+	v, err := h.Service.Get(h.Ctx, a.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Service.RemoveOrphan(h.Ctx, v.ID, v.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	create := func(status int) string {
+		t.Helper()
+		return string(h.expect("bob", http.MethodPost, "/api/vms", `{"name":"beta","template":"strict"}`, status).Body)
+	}
+	if got := create(http.StatusConflict); !strings.Contains(got, `"volume_in_use"`) || !strings.Contains(got, `"vm_name":"alpha"`) {
+		t.Errorf("create = %s", got)
+	}
+	if got := h.get("bob", v.ID); got.State != gen.VMStateTerminating || got.Error == nil || !strings.HasPrefix(*got.Error, "removed: ") {
+		t.Errorf("removed = %+v", got)
+	}
+	h.expect("bob", http.MethodDelete, "/api/vms/"+v.ID+"?force=true", "", http.StatusForbidden)
+	h.expect("ada", http.MethodDelete, "/api/vms/"+v.ID+"?force=true", "", http.StatusAccepted)
+	h.RunAll()
+	create(http.StatusAccepted)
 }

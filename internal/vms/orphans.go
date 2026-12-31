@@ -11,6 +11,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/activity"
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/hostkeys"
+	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/templates"
@@ -237,25 +238,86 @@ var orphanStates = []State{StateBootstrapping, StateRunning, StateStopping, Stat
 // lists.
 func OrphanState(st State) bool { return slices.Contains(orphanStates, st) }
 
-// RemoveOrphan marks terminated a server whose instance the provider no
-// longer lists, without calling the provider: its pending jobs are
-// cancelled, its join tokens and certificates revoked and its provider
-// state deleted. The row is kept for the record. Audited as vm.remove.
+// RemoveOrphan ends a server whose instance the provider no longer lists,
+// without calling the provider: its pending jobs are cancelled, its join
+// tokens and certificates revoked, and its sync home's write lease
+// released. One without volumes is terminated at once and its provider
+// state deleted. One with volumes is terminating, and holds them, until its
+// terminate job has found the instance gone (removedGone). The row is kept
+// for the record. Audited as vm.remove.
+//
+// A server with a job running is refused (ErrJobRunning): a cleanup or a
+// claim could destroy the instance, and with it what its sync home has yet
+// to push, after the removal. No job runs for ever: an attempt has a
+// timeout, and one whose worker was killed runs again and ends.
 //
 // instanceID is the instance the server was found without: a server
 // that records another since, as it was re-linked, is refused
 // (ErrState), so its new instance's state stays.
 func (s *Service) RemoveOrphan(ctx context.Context, id, instanceID string) (VM, error) {
 	const reason = "removed: the provider no longer lists its instance"
-	v, err := s.transitionErr(ctx, id, instanceID, orphanStates, StateTerminated, reason, "vm.remove")
+	var v VM
+	var job jobs.Job
+	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		var err error
+		if v, err = get(ctx, tx, id); err != nil {
+			return err
+		}
+		if !OrphanState(v.State) || v.InstanceID == "" || v.InstanceID != instanceID {
+			return ErrState
+		}
+		// Workers take jobs in transactions, so none starts before this one
+		// ends, and a job that starts after it finds the new state.
+		active, err := s.queue.ActiveForVM(ctx, v.ID)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(active, func(j jobs.Job) bool { return j.State != jobs.StatePending }) {
+			return ErrJobRunning
+		}
+		// Before the state changes: a terminating holder would push first.
+		if err := s.releaseLeaseTx(ctx, tx, v, "home.lease_release", "remove"); err != nil {
+			return err
+		}
+		// It can't be started again to push, as these may advise.
+		if _, err := tx.ExecContext(ctx, `UPDATE vms SET sync_error = nullif(sync_error, sync_attention), sync_attention = NULL
+			WHERE id = ?`, v.ID); err != nil {
+			return err
+		}
+		vols, err := queryVolumes(ctx, tx, `o.attached_vm_id = ?`, v.ID)
+		if err != nil {
+			return err
+		}
+		to := StateTerminated
+		if len(vols) > 0 {
+			to = StateTerminating
+		}
+		if v, err = s.setStateTx(ctx, tx, v, to, reason); err != nil {
+			return err
+		}
+		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: "vm.remove", Target: target(v),
+			Details: map[string]any{"instance_id": v.InstanceID}}); err != nil {
+			return err
+		}
+		if v.Removing() {
+			if err := s.enqueue(ctx, KindTerminate, &job, jobs.RetryForever())(tx, v); err != nil {
+				return err
+			}
+		}
+		return record(s.entry(ctx, v, "vm."+string(to), string(to)+": "+reason))
+	})
 	if err != nil {
 		return VM{}, err
 	}
-	if err := s.cancelPending(ctx, v.ID, ""); err != nil {
+	if err := s.cancelPending(ctx, v.ID, job.ID); err != nil {
 		s.log.Error("vms: cancelling a removed server's jobs", "vm", v.ID, "error", err.Error())
 	}
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 		return v, err
+	}
+	if v.Removing() {
+		// A provider may know the instance only by its state.
+		return v, nil
 	}
 	if name, err := s.providerName(ctx, v); err == nil {
 		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
@@ -265,28 +327,71 @@ func (s *Service) RemoveOrphan(ctx context.Context, id, instanceID string) (VM, 
 	return v, nil
 }
 
-// transitionErr is transition with the error the new state records, and
-// no job.
-func (s *Service) transitionErr(ctx context.Context, id, instanceID string, from []State, to State, errMsg, action string) (VM, error) {
-	var v VM
-	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
-		var err error
-		if v, err = get(ctx, tx, id); err != nil {
+// Removing reports whether an admin removed the server (RemoveOrphan) and
+// its terminate job has yet to find its instance gone. It is the only
+// terminating server with an error, which says so; a forced terminate
+// clears it, and destroys the instance.
+func (v VM) Removing() bool { return v.State == StateTerminating && v.Error != "" }
+
+// ErrJobRunning means a job runs for the server that has to end first.
+var ErrJobRunning = errors.New("vms: a job is running for the server")
+
+// errForced is a removal that an admin turned into a terminate while its
+// attempt ran: the next one destroys the instance.
+var errForced = jobs.Defer("the terminate was forced; destroying the instance")
+
+// forced reports whether the removal v is of was forced since.
+func (s *Service) forced(ctx context.Context, v VM) bool {
+	cur, err := s.Get(context.WithoutCancel(ctx), v.ID)
+	return err == nil && v.Removing() && !cur.Removing()
+}
+
+// errInstanceBack is a removal whose instance the provider still has.
+var errInstanceBack = jobs.Safe(errors.New("the server was removed, but the provider still has its instance, so its volumes stay attached; " +
+	"checking again later. To destroy the instance, force the server's terminate"))
+
+// removedGone is what a removed server's terminate does in place of
+// destroying its instance: it checks that the instance is gone, as status
+// says in two attempts in a row (goneTwice) while list shows none, and has
+// the provider detach the volumes from it, for its own record. An admin may
+// have removed the server on a wrong answer, so nothing is stopped or
+// destroyed.
+func (s *Service) removedGone(ctx context.Context, v VM) error {
+	// Status comes first: a provider's list may be what its last status
+	// found.
+	state, err := s.instanceState(ctx, v)
+	if err != nil {
+		return err
+	}
+	found, _, err := s.findInstances(ctx, v)
+	if err != nil {
+		return err
+	}
+	// What a create left without an id is no instance.
+	if state != providers.StateGone || slices.ContainsFunc(found, func(id string) bool { return id != "" }) {
+		return errInstanceBack
+	}
+	if !s.goneTwice(v, v.InstanceID) {
+		return errDetachGoneOnce
+	}
+	name, err := s.providerName(ctx, v)
+	if err != nil {
+		return err
+	}
+	vols, err := s.VMVolumes(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	d := detaching{provider: name, stops: true, gone: map[string]bool{v.InstanceID: true}}
+	for _, vol := range vols {
+		if vol.ProviderVolumeID == "" {
+			continue
+		}
+		if _, err := s.detachFrom(ctx, v, vol, []string{v.InstanceID}, d); err != nil {
 			return err
 		}
-		if !slices.Contains(from, v.State) || v.InstanceID == "" || v.InstanceID != instanceID {
-			return ErrState
-		}
-		if v, err = s.setStateTx(ctx, tx, v, to, errMsg); err != nil {
-			return err
-		}
-		if err := s.rec.RecordTx(ctx, tx, audit.Entry{Action: action, Target: target(v),
-			Details: map[string]any{"instance_id": v.InstanceID}}); err != nil {
-			return err
-		}
-		return record(s.entry(ctx, v, "vm."+string(to), string(to)+": "+errMsg))
-	})
-	return v, err
+	}
+	return nil
 }
 
 // Relink points a server whose instance the provider no longer lists at

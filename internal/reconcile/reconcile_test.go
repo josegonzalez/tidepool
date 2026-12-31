@@ -295,6 +295,46 @@ func TestOrphanRowRemove(t *testing.T) {
 	}
 }
 
+// A removed server with volumes holds them, off the list, until its
+// instance is found gone twice more. The removal itself asks nothing.
+func TestOrphanRowRemoveWithVolumes(t *testing.T) {
+	t.Parallel()
+	f := &providertest.Fake{Name: "fake", Volumes: true}
+	e := newEnv(t, f)
+	v := e.running("one")
+	f.Lose(v.InstanceID)
+	items := e.checkNow()
+	wantKinds(t, items, "orphan_row "+v.InstanceID+" "+v.ID)
+	f.ForgetCalls()
+	got, err := e.svc.Remove(e.Ctx, items[0].ID)
+	check(t, err)
+	if !got.Removing() || len(f.Calls()) != 0 || e.audits("vm.remove") != 1 {
+		t.Fatalf("removed = %+v, called %v", got, f.Calls())
+	}
+	wantKinds(t, e.checkNow())
+	active, err := e.Queue.ActiveForVM(e.Ctx, v.ID)
+	check(t, err)
+	if len(active) != 1 || active[0].Kind != vms.KindTerminate {
+		t.Fatalf("jobs = %+v", active)
+	}
+	for _, held := range []int{2, 0} {
+		if err := e.Run(active[0]); (err != nil) != (held > 0) {
+			t.Fatalf("the job = %v", err)
+		}
+		vols, err := e.Service.VMVolumes(e.Ctx, v.ID)
+		check(t, err)
+		if len(vols) != held {
+			t.Fatalf("%d volumes held, want %d", len(vols), held)
+		}
+		e.Clock.Advance(jobs.DeferWait)
+	}
+	got, err = e.Service.Get(e.Ctx, v.ID)
+	check(t, err)
+	if got.State != vms.StateTerminated || e.audits("vm.remove") != 1 {
+		t.Fatalf("ended = %+v", got)
+	}
+}
+
 func TestOrphanRowRelink(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)

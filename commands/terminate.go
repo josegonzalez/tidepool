@@ -39,7 +39,7 @@ func (c *TerminateCommand) Arguments() []command.Argument { return []command.Arg
 // FlagSet returns the command's flags.
 func (c *TerminateCommand) FlagSet() *flag.FlagSet {
 	f := c.flagSet(c.Name(), false)
-	f.BoolVar(&c.force, "force", false, "terminate without pushing the server's sync home first, losing changes it hasn't pushed (admins only)")
+	f.BoolVar(&c.force, "force", false, "terminate without pushing the server's sync home first, losing changes it hasn't pushed, or destroy a removed server's instance that is there after all (admins only)")
 	return f
 }
 
