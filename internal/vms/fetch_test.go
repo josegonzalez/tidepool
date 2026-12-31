@@ -2,6 +2,7 @@ package vms_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/tofu"
@@ -25,8 +27,8 @@ import (
 // fetchTofu is an OpenTofu whose fetch of a module.source copies $DIR/module,
 // fails while $DIR/fail-<mode> exists, once as many as it says have worked,
 // and with $DIR/hang-<mode>, a pipe, says there that it runs and waits on
-// the pipe $DIR/release to be stopped. It logs the fetches,
-// applies and destroys in $DIR/log.
+// the pipe $DIR/release to be stopped. After an apply, its output fails while
+// $DIR/no-output exists. It logs the fetches, applies and destroys in $DIR/log.
 const fetchTofu = `#!/bin/sh
 d=%q
 mode=$TIDEPOOL_PROVIDER_MODE
@@ -41,7 +43,8 @@ init)
 	if [ -p "$d/hang-$mode" ]; then echo up >"$d/hang-$mode"; read -r _ <"$d/release"; exit 1; fi
 	cp -R "$d/module/." "$to/" ;;
 output)
-	printf '{"instance_id":{"value":"i-1"},"volume_id":{"value":"v-%%s"}}' "$$" ;;
+	if [ -f "$d/no-output" ]; then exit 1; fi
+	printf '{"instance_id":{"value":"i-1"},"volume_id":{"value":"v-%%s"},"snapshot_id":{"value":"s-1"}}' "$$" ;;
 *)
 	echo "$mode" >>"$d/log" ;;
 esac
@@ -63,11 +66,13 @@ func fetchEnv(t *testing.T, modes ...string) *fetchRig {
 	late := &lateProvider{}
 	e := newEnvWith(t, late)
 	r := &fetchRig{env: e, dir: dir}
-	if err := os.MkdirAll(filepath.Join(dir, "module", "volume"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, folder := range []string{"volume", "snapshot"} {
+		if err := os.MkdirAll(filepath.Join(dir, "module", folder), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	r.write("module/tidepool.json", `{"modes":["`+strings.Join(modes, `","`)+`"]}`, 0o600)
-	r.write("tofu", fmt.Sprintf(fetchTofu, dir), 0o700)
+	r.lists(modes...)
+	exectest.Write(t, filepath.Join(dir, "tofu"), fmt.Sprintf(fetchTofu, dir))
 	b := tofu.NewBackend(tofu.BackendOptions{Store: e.st})
 	t.Cleanup(func() { _ = b.Close() })
 	late.Provider = tofu.New(config.Provider{Name: "fake", Type: config.ProviderTypeOpenTofu,
@@ -77,18 +82,35 @@ func fetchEnv(t *testing.T, modes ...string) *fetchRig {
 	return r
 }
 
-func (r *fetchRig) write(name, text string, mode os.FileMode) {
+func (r *fetchRig) write(name, text string) {
 	r.t.Helper()
-	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(text), mode); err != nil {
+	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(text), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+func (r *fetchRig) remove(name string) {
+	r.t.Helper()
+	if err := os.Remove(filepath.Join(r.dir, name)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// lists has the module's tidepool.json list modes.
+func (r *fetchRig) lists(modes ...string) {
+	r.t.Helper()
+	b, err := json.Marshal(map[string][]string{"modes": append([]string{}, modes...)})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.write("module/tidepool.json", string(b))
 }
 
 // fails has the fetches of mode fail once after more have worked, until
 // the returned func.
 func (r *fetchRig) fails(mode providers.Mode, after int) (works func()) {
 	r.t.Helper()
-	r.write("fail-"+string(mode), fmt.Sprintln(after), 0o600)
+	r.write("fail-"+string(mode), fmt.Sprintln(after))
 	return func() { _ = os.Remove(filepath.Join(r.dir, "fail-"+string(mode))) }
 }
 
@@ -214,7 +236,7 @@ func TestCreateWhenAFetchFails(t *testing.T) {
 			t.Parallel()
 			r := fetchEnv(t, "volume-create")
 			if how == "has no volumes" {
-				r.write("module/tidepool.json", `{"modes":[]}`, 0o600)
+				r.lists()
 			}
 			v, job := r.create(vms.CreateRequest{})
 			if how != "is cut short" {
@@ -359,7 +381,7 @@ func TestHeldVolumeCreate(t *testing.T) {
 				e.t.Fatal("the claim worked")
 			}
 			// Healthy again, so that degrade's failures are all used.
-			e.recovers()
+			e.recovers(providers.ModeRegions)
 			e.degrade()
 			e.wantHeld(claim)
 			return v
@@ -380,7 +402,7 @@ func TestHeldVolumeCreate(t *testing.T) {
 			t.Parallel()
 			e := volEnv(t, false)
 			v := c.run(e)
-			e.recovers()
+			e.recovers(providers.ModeRegions)
 			e.terminated(v.ID)
 			if all, lost := e.count(`SELECT count(*) FROM volumes`), e.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); all != c.lost || lost != c.lost {
 				t.Errorf("%d volumes, %d lost, want %d", all, lost, c.lost)
@@ -389,10 +411,10 @@ func TestHeldVolumeCreate(t *testing.T) {
 	}
 }
 
-// recovers has the provider answer a call, which makes it healthy.
-func (e *env) recovers() {
+// recovers has the provider answer mode, which makes it healthy.
+func (e *env) recovers(mode providers.Mode) {
 	e.t.Helper()
-	if _, err := e.Providers.Call(providers.WithProbe(e.ctx), "fake", "", providers.Request{Mode: providers.ModeRegions}); err != nil {
+	if _, err := e.Providers.Call(providers.WithProbe(e.ctx), "fake", "", providers.Request{Mode: mode}); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -547,4 +569,150 @@ func (e *env) unreadable(table, id string, fn func()) {
 	e.exec(`UPDATE `+table+` SET size_bytes = 'x' || size_bytes WHERE id = ?`, id)
 	fn()
 	e.exec(`UPDATE `+table+` SET size_bytes = CAST(substr(size_bytes, 2) AS INTEGER) WHERE id = ?`, id)
+}
+
+// A snapshot or a restore that an attempt may have made is kept as lost,
+// however its job ends after that, and its owner can delete it, which
+// deletes it at the provider.
+func TestLostAfterAnUncertainAttempt(t *testing.T) {
+	t.Parallel()
+	all := []string{"volume-create", "snapshot-create", "volume-from-snapshot", "volume-delete", "snapshot-delete"}
+	for _, kind := range []string{vms.KindSnapshotCreate, vms.KindVolumeRestore} {
+		for _, end := range []string{"fetch fails", "source gone", "unsupported", "job cancelled"} {
+			if kind == vms.KindSnapshotCreate && end == "job cancelled" {
+				continue // Only restores are swept.
+			}
+			t.Run(kind+" "+end, func(t *testing.T) {
+				t.Parallel()
+				r := fetchEnv(t, all...)
+				_, data := r.withData()
+				mode, table := providers.ModeSnapshotCreate, "snapshots"
+				var id, gone string
+				if kind == vms.KindSnapshotCreate {
+					n, err := r.svc.TakeSnapshot(r.ctx, data.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					id, gone = n.ID, `UPDATE volumes SET provider_volume_id = NULL WHERE id = '`+data.ID+`'`
+				} else {
+					n := r.snapshot(data.ID)
+					vol, err := r.svc.RestoreSnapshot(r.ctx, n.ID, vms.RestoreRequest{Name: "copy"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					mode, table = providers.ModeVolumeFromSnapshot, "volumes"
+					id, gone = vol.ID, `UPDATE snapshots SET state = 'deleting' WHERE id = '`+n.ID+`'`
+				}
+				job := r.pending(kind)[0]
+				r.log()
+				attempt := func(n int) error {
+					job.Attempts = n
+					return r.svc.RunJob(r.ctx, job)
+				}
+				marked := func() bool {
+					return r.count(`SELECT count(*) FROM `+table+` WHERE id = ? AND create_called_at IS NOT NULL`, id) == 1
+				}
+
+				works := r.fails(mode, 0)
+				if err := attempt(1); err == nil || marked() {
+					t.Errorf("a failed fetch: %v, marked %t", err, marked())
+				}
+				works()
+				r.write("no-output", "")
+				if err := attempt(2); err == nil || !strings.Contains(err.Error(), "reading the module's outputs: exited with status 1") || !marked() {
+					t.Errorf("a failed output: %v, marked %t", err, marked())
+				}
+				r.remove("no-output")
+				wantList(t, "attempts", r.log(), string(mode)+" fetch failed", string(mode))
+
+				switch end {
+				case "fetch fails":
+					works = r.fails(mode, 0)
+				case "source gone":
+					r.exec(gone)
+				case "unsupported":
+					r.lists("volume-delete", "snapshot-delete")
+				case "job cancelled":
+					if err := r.queue.Cancel(r.ctx, job.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if end == "job cancelled" {
+					if _, err := r.svc.Sweep(r.ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := attempt(3); err != nil {
+					t.Fatal(err)
+				}
+				works()
+				if n := r.count(`SELECT count(*) FROM `+table+` WHERE id = ? AND state = 'lost'`, id); n != 1 {
+					t.Fatal("it isn't kept as lost")
+				}
+
+				r.recovers(providers.ModeList)
+				r.log()
+				var err error
+				deletes := vms.KindSnapshotDelete
+				if table == "snapshots" {
+					_, err = r.svc.DeleteSnapshot(r.ctx, id)
+				} else {
+					deletes = vms.KindVolumeDelete
+					_, err = r.svc.DeleteVolume(r.ctx, id)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.runKind(deletes)
+				wantList(t, "delete", r.log(), strings.TrimSuffix(table, "s")+"-delete")
+				if n := r.count(`SELECT count(*) FROM `+table+` WHERE id = ?`, id); n != 0 {
+					t.Error("it is still there after its delete")
+				}
+			})
+		}
+	}
+}
+
+// A volume whose module was applied, but whose outputs couldn't be read,
+// may have been made: a terminate keeps it as lost.
+func TestVolumeCreateWithoutOutputs(t *testing.T) {
+	t.Parallel()
+	r := fetchEnv(t, "volume-create", "volume-detach")
+	v, job := r.create(vms.CreateRequest{})
+	r.write("no-output", "")
+	if err := r.run(job); err == nil {
+		t.Error("the create worked")
+	}
+	wantList(t, "create", r.log(), "volume-create")
+	r.remove("no-output")
+	r.terminated(v.ID)
+	if n := r.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); n != 1 {
+		t.Errorf("%d lost volumes", n)
+	}
+}
+
+// A snapshot or a restore whose provider isn't there was asked of no one:
+// it is dropped.
+func TestNoProviderMakesNothing(t *testing.T) {
+	t.Parallel()
+	e := snapEnv(t)
+	_, data := e.withData()
+	n := e.snapshot(data.ID)
+	if _, err := e.svc.RestoreSnapshot(e.ctx, n.ID, vms.RestoreRequest{Name: "copy"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.TakeSnapshot(e.ctx, data.ID); err != nil {
+		t.Fatal(err)
+	}
+	for kind, table := range map[string]string{vms.KindSnapshotCreate: "snapshots", vms.KindVolumeRestore: "volumes"} {
+		e.exec(`UPDATE ` + table + ` SET provider_id = 'config:gone' WHERE state = 'creating'`)
+		job := e.pending(kind)[0]
+		for job.Attempts = 1; job.Attempts <= 3; job.Attempts++ {
+			if err := e.svc.RunJob(e.ctx, job); (err == nil) != (job.Attempts == 3) {
+				t.Errorf("%s, attempt %d: %v", kind, job.Attempts, err)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM ` + table + ` WHERE state IN ('creating', 'lost')`); n != 0 {
+			t.Errorf("%s: %d left", kind, n)
+		}
+	}
 }

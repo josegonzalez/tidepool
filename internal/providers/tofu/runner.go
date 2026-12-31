@@ -619,7 +619,7 @@ func (c *call) checkWith(extra []string, args ...string) error {
 }
 
 // failed is the error of a step that exited with code.
-func (r *Runner) failed(mode providers.Mode, callCtx, ctx context.Context, code int, log string) error {
+func (r *Runner) failed(mode providers.Mode, callCtx, ctx context.Context, code int, log string) *providers.Error {
 	switch {
 	case errors.Is(context.Cause(callCtx), errTimeout):
 		return r.fail(mode, providers.KindTimeout, code, log, errTimeout)
@@ -663,7 +663,9 @@ func (o outputs) id(folder string) string {
 
 // outputs reads the module's outputs. They are read even when the call
 // was cut short once the module had done its work: reading them is
-// quick, and is given the kill delay.
+// quick, and is given the kill delay. The module has done its work by
+// then, so outputs that can't be read are a response that can't
+// (KindResponse), not a failure that made nothing.
 func (c *call) outputs() (outputs, error) {
 	readCtx, ctx := c.callCtx, c.ctx
 	if readCtx.Err() != nil {
@@ -675,10 +677,14 @@ func (c *call) outputs() (outputs, error) {
 	}
 	res, err := c.step(readCtx, "output", "-json", "-no-color")
 	if err != nil {
-		return outputs{}, c.r.fail(c.mode, providers.KindStart, 0, c.logTail(), err)
+		return outputs{}, c.r.fail(c.mode, providers.KindResponse, 0, c.logTail(), fmt.Errorf("reading the module's outputs: %w", err))
 	}
 	if res.Code != 0 {
-		return outputs{}, c.r.failed(c.mode, readCtx, ctx, res.Code, c.logTail())
+		perr := c.r.failed(c.mode, readCtx, ctx, res.Code, c.logTail())
+		if perr.Kind == providers.KindExit {
+			perr.Kind, perr.ExitCode, perr.Err = providers.KindResponse, 0, fmt.Errorf("reading the module's outputs: %w", perr.Err)
+		}
+		return outputs{}, perr
 	}
 	o, err := parseOutputs(res.Stdout, res.StdoutOver, c.folder)
 	if err != nil {

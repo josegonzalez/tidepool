@@ -588,12 +588,12 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			req.Mode, req.SnapshotID = providers.ModeVolumeFromSnapshot, snap.ProviderSnapshotID
 		}
 		// From here the provider may make it even if its answer is lost.
-		first, err := s.markCreateCalled(ctx, vol.ID)
+		first, err := s.markCreateCalled(ctx, "volumes", vol.ID)
 		if err != nil {
 			return false, err
 		}
 		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
-		if uerr := s.unmarkCreate(ctx, vol.ID, first, err); uerr != nil {
+		if _, uerr := s.unmarkCreate(ctx, "volumes", vol.ID, first, err); uerr != nil {
 			return false, uerr
 		}
 		if req.Mode == providers.ModeVolumeFromSnapshot && errors.Is(err, providers.ErrUnsupported) {
@@ -619,10 +619,10 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 	return true, nil
 }
 
-// markCreateCalled records that volume-create is called for the volume,
-// reporting whether this is the first call.
-func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error) {
-	res, err := s.st.DB().ExecContext(ctx, `UPDATE volumes SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
+// markCreateCalled records that the provider is asked to make the row of
+// table, volumes or snapshots, reporting whether this is the first call.
+func (s *Service) markCreateCalled(ctx context.Context, table, id string) (bool, error) {
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE `+table+` SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
 		s.clock.Now().UTC(), id)
 	if err != nil {
 		return false, err
@@ -631,15 +631,24 @@ func (s *Service) markCreateCalled(ctx context.Context, id string) (bool, error)
 	return n == 1, nil
 }
 
-// unmarkCreate forgets that volume-create was called for the volume when
-// that call, the first one, failed with err and made nothing: the provider
-// said so, or it is degraded and wasn't asked. An earlier call's mark stays.
-func (s *Service) unmarkCreate(ctx context.Context, id string, first bool, err error) error {
-	if !first || !definite(err) && !errors.Is(err, providers.ErrDegraded) {
-		return nil
+// unmarkCreate forgets markCreateCalled's mark when that call, the first
+// one, failed with err and made nothing: the provider said so, or it
+// wasn't asked. An earlier call's mark stays. It reports whether the mark
+// stays: the provider may have made the volume or snapshot.
+func (s *Service) unmarkCreate(ctx context.Context, table, id string, first bool, err error) (bool, error) {
+	if !first || !definite(err) && !errors.Is(err, providers.ErrDegraded) && !errors.Is(err, errNoProvider) {
+		return true, nil
 	}
-	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE volumes SET create_called_at = NULL WHERE id = ?`, id)
-	return err
+	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE `+table+` SET create_called_at = NULL WHERE id = ?`, id)
+	return false, err
+}
+
+// createCalled reports whether the row of table has markCreateCalled's
+// mark, so that the provider may have made it.
+func (s *Service) createCalled(ctx context.Context, table, id string) (bool, error) {
+	var called bool
+	err := s.st.DB().QueryRowContext(ctx, `SELECT create_called_at IS NOT NULL FROM `+table+` WHERE id = ?`, id).Scan(&called)
+	return called, err
 }
 
 // definite reports whether a provider call failed with an answer that

@@ -34,7 +34,9 @@ const (
 	// stopped at shutdown. It says nothing about the provider.
 	KindCancelled Kind = "cancelled"
 	// KindResponse means the response wasn't valid: not JSON, too large,
-	// or a result that doesn't fit the mode.
+	// or a result that doesn't fit the mode; or that the outputs of an
+	// OpenTofu module that was applied couldn't be read. The provider may
+	// have done what was asked.
 	KindResponse Kind = "response"
 )
 

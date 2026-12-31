@@ -113,11 +113,20 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 	}
 }
 
+// errNoProvider is what a noProvider is: the provider to call isn't there,
+// so nothing was asked of it.
+var errNoProvider = errors.New("vms: the provider doesn't exist")
+
+type noProvider string
+
+func (e noProvider) Error() string        { return string(e) }
+func (e noProvider) Is(target error) bool { return target == errNoProvider }
+
 // providerName is the name the server's provider is called by.
 func (s *Service) providerName(ctx context.Context, v VM) (string, error) {
 	in, err := s.provs.Get(ctx, v.ProviderID)
 	if err != nil {
-		return "", jobs.Safe(fmt.Errorf("the server's provider %s doesn't exist", v.ProviderID))
+		return "", jobs.Safe(noProvider("the server's provider " + v.ProviderID + " doesn't exist"))
 	}
 	return in.Name, nil
 }
