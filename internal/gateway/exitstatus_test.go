@@ -186,7 +186,8 @@ func (c *toldChannel) SendRequest(typ string, _ bool, _ []byte) (bool, error) {
 }
 
 // The time for the exit status starts once the end of the input was written
-// to the server, which can block, though not for longer than inputWait.
+// to the server, which can block. The wait for that and for the requests before
+// it is 2*inputWait at most.
 func TestExitStatusAfterAHeldInputEnd(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ written, status bool }{

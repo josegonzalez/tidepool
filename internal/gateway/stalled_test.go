@@ -203,11 +203,7 @@ func TestNothingPassesOnceCutOff(t *testing.T) {
 	}
 	// The shell's input ends at what came after.
 	eventually(t, "the end of the shell's input", func() bool {
-		return slices.ContainsFunc(taps, func(t *tapped) bool {
-			t.upMu.Lock()
-			defer t.upMu.Unlock()
-			return t.upEOF
-		})
+		return slices.ContainsFunc(taps, func(t *tapped) bool { return t.upEOF.Load() })
 	})
 	if strings.Contains(tm.out.String(), "after") {
 		t.Error("the open shell ran what was typed")
@@ -238,12 +234,12 @@ func TestJoinerOfACutOffSession(t *testing.T) {
 	t.Parallel()
 	l := newLiveEnv(t)
 	w := l.webWatch(l.vera, true)
-	if err := w.ls.input([]byte("before\r")); err != nil {
+	if _, err := w.Write([]byte("before\r")); err != nil {
 		t.Fatal(err)
 	}
 	c := l.gw.userConns(l.vera.ID, "")[0]
 	c.cutOff()
-	if err := w.ls.input([]byte("after\r")); !errors.Is(err, io.ErrClosedPipe) {
+	if _, err := w.Write([]byte("after\r")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("input = %v", err)
 	}
 	if got := l.tap.seen(); slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "after") }) {

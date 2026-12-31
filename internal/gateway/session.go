@@ -521,14 +521,16 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	go func() {
 		defer close(inputEnded)
 		<-begun
-		_, _ = io.Copy(up, tapReader{t, down})
-		// A read-write joiner's input can't race the end of the input.
-		t.upMu.Lock()
-		t.upEOF = true
-		t.upMu.Unlock()
+		_, _ = io.Copy(userInput{t}, down)
+		t.upEOF.Store(true)
 		close(inputOver)
 		holdEnd(sent, inputWait, clk)
-		if !t.byTap.Load() {
+		// The end can't race a joiner's input: it comes after what is being
+		// written, and nothing is written after it.
+		t.upMu.Lock()
+		ending := t.byTap.Load()
+		t.upMu.Unlock()
+		if !ending {
 			_ = up.CloseWrite()
 		}
 	}()
@@ -587,7 +589,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	// The server's side closed: no status follows.
 	undecided := false
 	if t.connOpen() && !t.targetFirst.Load() && !t.userGone.Load() {
-		if t.inputEnded() {
+		if t.upEOF.Load() {
 			data.Wait()
 			t.waitTold()
 			sent, now := t.endOutput()

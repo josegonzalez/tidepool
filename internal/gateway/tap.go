@@ -210,12 +210,10 @@ type tapped struct {
 	unbind func()
 	// live is the session's live view once it started a shell or a
 	// command with a terminal (live.go); pty, cols and rows are its
-	// terminal as the user asked for it, which forward alone sets, and
-	// carry is input filter gave back that didn't fit a read.
+	// terminal as the user asked for it, which forward alone sets.
 	live       atomic.Pointer[liveSession]
 	pty        bool
 	cols, rows int
-	carry      []byte
 	// eof is set once the end of the server's output was passed on,
 	// under eofMu, after which no notice is written (notice).
 	eofMu sync.Mutex
@@ -224,11 +222,13 @@ type tapped struct {
 	// the connection's hop, before which their side isn't closed
 	// (holdHostSessions).
 	told atomic.Pointer[chan struct{}]
-	// upEOF is set once the user's input ended, under upMu, after which a
-	// joiner's input isn't passed on (liveSession.input). The server is
-	// told a little later, after the requests before it (relay).
+	// upMu is held by whoever writes to the server (send), and upErr is why
+	// a write failed, after which there are no more. upEOF is set once the
+	// user's input ended, after which a joiner's isn't passed on. The server
+	// is told a little later, after the requests before it (relay).
 	upMu  sync.Mutex
-	upEOF bool
+	upErr error
+	upEOF atomic.Bool
 	// notices are the notices waiting to be written, in order, by one
 	// goroutine at a time while noticing is set.
 	noticeMu sync.Mutex
@@ -413,51 +413,64 @@ func (w tapWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// tapReader is the user's channel as it is read: what the watch sees on
-// the way to the server.
-type tapReader struct {
-	t   *tapped
-	src io.Reader
+// userInput is the server's side as the user's input is written to it. An
+// answer to a join request is taken out first (live.go), without waiting for
+// the server.
+type userInput struct{ t *tapped }
+
+func (w userInput) Write(p []byte) (int, error) {
+	t, in := w.t, p
+	if ls := t.live.Load(); ls != nil {
+		in = ls.filter(p)
+	}
+	if len(in) == 0 {
+		return len(p), nil
+	}
+	if err := t.send(in, func() bool { return false }); err != nil {
+		if t.cut() {
+			t.short.Store(true)
+		}
+		return 0, err
+	}
+	return len(p), nil
 }
 
-func (r tapReader) Read(p []byte) (int, error) {
-	t := r.t
-	for {
-		var n int
-		var err error
-		if len(t.carry) > 0 {
-			n = copy(p, t.carry)
-			t.carry = t.carry[n:]
-		} else {
-			n, err = r.src.Read(p)
-			if ls := t.live.Load(); ls != nil && n > 0 {
-				// An answer to a join request is taken out (live.go).
-				q := ls.filter(p[:n])
-				n = copy(p, q)
-				t.carry = append(t.carry, q[n:]...)
-			}
-		}
-		if t.cut() {
-			if n > 0 {
-				t.short.Store(true)
-			}
-			return 0, io.EOF
-		}
-		if t.byTap.Load() {
-			// The session is ending: this doesn't reach the server.
-			return 0, io.EOF
-		}
-		if n > 0 {
-			if terr := t.tap.Input(p[:n]); terr != nil {
-				t.end(terr)
-				return 0, terr
-			}
-			return n, err
-		}
-		if err != nil || len(p) == 0 {
-			return 0, err
-		}
+// send passes input to the server, the user's or a joiner's, once the watch
+// saw it. One is sent at a time, whole: golang.org/x/crypto/ssh keeps one
+// packet for all writes to a channel, and what is recorded is in the order
+// in which it is sent. A server that doesn't read holds up the others' input,
+// which it doesn't read either, but nothing else: no more may wait for upMu
+// without a limit. Input isn't sent (io.ErrClosedPipe) once the session is
+// ending, the connection is cut off or over says so, also when that comes
+// while it waits for its turn.
+func (t *tapped) send(p []byte, over func() bool) error {
+	refused := func() bool { return t.byTap.Load() || t.cut() || over() }
+	if refused() {
+		return io.ErrClosedPipe
 	}
+	// It is typed now, whenever its turn comes.
+	if ct, ok := t.tap.(connTap); ok && ct.slot != nil {
+		ct.slot.Input()
+	}
+	t.upMu.Lock()
+	if t.upErr != nil || refused() {
+		err := t.upErr
+		t.upMu.Unlock()
+		if err == nil {
+			err = io.ErrClosedPipe
+		}
+		return err
+	}
+	err := t.tap.Input(p)
+	if err != nil {
+		t.upMu.Unlock()
+		t.end(err)
+		return err
+	}
+	_, err = t.up.Write(p)
+	t.upErr = err
+	t.upMu.Unlock()
+	return err
 }
 
 // request is forward's view of a request for the watch: false refuses
@@ -539,13 +552,6 @@ func early(req *ssh.Request) bool {
 func (t *tapped) connOpen() bool {
 	ct, ok := t.tap.(connTap)
 	return !ok || ct.ss.c.closedBy.Load() == 0
-}
-
-// inputEnded reports whether the user's input ended.
-func (t *tapped) inputEnded() bool {
-	t.upMu.Lock()
-	defer t.upMu.Unlock()
-	return t.upEOF
 }
 
 // endOutput passes the end of the server's output on, once. It reports
