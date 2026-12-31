@@ -292,7 +292,7 @@ func (w *sshdSupervisor) logPath() string { return filepath.Join(w.steps.stateDi
 // logTail is the end of sshd's log.
 func (w *sshdSupervisor) logTail() string {
 	t := newTail(sshdLogTail)
-	copyTail(t, w.logPath())
+	copyTail(t, w.logPath(), outputKeep)
 	return t.String()
 }
 

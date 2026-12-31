@@ -377,13 +377,16 @@ func (a *Agent) checkStateDir() error {
 	return nil
 }
 
-// removeOutputs removes the command output files an earlier agent left
-// in the state directory, as when it stopped while a command ran; a
-// daemon still writing to one keeps writing to its unlinked file.
+// removeOutputs removes the files of commands' output, and those of their
+// standard error alone, that an earlier agent left in the state directory,
+// as when it stopped while a command ran; a daemon still writing to one
+// keeps writing to its unlinked file.
 func (a *Agent) removeOutputs() {
-	left, _ := filepath.Glob(filepath.Join(a.dir, "command-*.out"))
-	for _, f := range left {
-		_ = os.Remove(f)
+	for _, name := range []string{"command-*.out", "command-*.err"} {
+		left, _ := filepath.Glob(filepath.Join(a.dir, name))
+		for _, f := range left {
+			_ = os.Remove(f)
+		}
 	}
 }
 

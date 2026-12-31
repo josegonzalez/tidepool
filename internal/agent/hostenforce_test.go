@@ -847,8 +847,10 @@ func TestSSHDOptions(t *testing.T) {
 		"no value":       {"/usr/sbin/sshd\x00-o\x00", nil, false},
 		"a stray word":   {"/usr/sbin/sshd\x00x\x00", nil, false},
 		"one in a title": {"sshd: /usr/sbin/sshd -D x [listener] 0 of 10-100 startups", nil, false},
+		"families":       {"/usr/sbin/sshd\x00-D4e\x00-6\x00-p22\x00", []string{"-4", "-6", "-p", "22"}, true},
+		"one in a value": {"sshd: /usr/sbin/sshd -46D -h /k-4 [listener] 0 of 10-100 startups", []string{"-4", "-6"}, true},
 	} {
-		if got, ok := sshdOptions(tc.line, "op"); ok != tc.ok || ok && !slices.Equal(got, tc.want) {
+		if got, ok := sshdOptions(tc.line, "op46"); ok != tc.ok || ok && !slices.Equal(got, tc.want) {
 			t.Errorf("%s = %q, %v", name, got, ok)
 		}
 	}

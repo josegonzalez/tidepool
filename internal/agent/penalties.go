@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -103,13 +102,12 @@ func (s steps) sshds() []string {
 func (s steps) knowsPenalties(ctx context.Context) (all bool, older, lacks string) {
 	some := false
 	for _, sshd := range s.sshds() {
-		var out bytes.Buffer
-		err := s.runSSHD(ctx, &out, sshd, "-T", "-f", "/dev/null")
+		out, errs, err := s.printed(ctx, sshd, "-T", "-f", "/dev/null")
 		if err != nil {
 			s.warn("agent: sshd doesn't say which options it knows, so the gateway isn't exempt from its penalties for failed logins",
-				slog.String("sshd", sshd), slog.String("error", err.Error()), slog.String("output", keepEnd(out.String(), maxStepOutput)))
+				slog.String("sshd", sshd), slog.String("error", err.Error()), slog.String("output", keepEnd(out+errs, maxStepOutput)))
 		}
-		if _, ok := exemptList(out.String()); ok && err == nil {
+		if _, ok := exemptList(out); ok && err == nil {
 			some = true
 			continue
 		}

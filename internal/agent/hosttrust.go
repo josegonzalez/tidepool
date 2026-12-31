@@ -517,17 +517,33 @@ func (s steps) writeCheckKey() error {
 // criteria, such as LocalPort, need.
 const testConnection = "user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
 
+// printed is what sshd prints with the options: its settings, for -T, and
+// apart from them its warnings and errors. A warning may hold lines that
+// look like settings, as from the name of an included file.
+func (s steps) printed(ctx context.Context, sshd string, opts ...string) (settings, errs string, err error) {
+	var out, e bytes.Buffer
+	err = s.runSSHD(ctx, apart{&out, &e}, sshd, opts...)
+	return out.String(), e.String(), err
+}
+
+// errManySettings is that sshd's settings may have been cut short, which
+// can leave the end of a value as a setting of its own.
+var errManySettings = errors.New("sshd prints 1 MiB of settings or more, so the agent doesn't change them")
+
 // showSSHD has sshd show its settings, as they are with more options.
 func (s steps) showSSHD(ctx context.Context, sshd string, opts ...string) (string, error) {
-	var out bytes.Buffer
-	if s.runSSHD(ctx, &out, sshd, append([]string{"-T"}, opts...)...) != nil {
-		out.Reset()
-		if err := s.runSSHD(ctx, &out, sshd, append([]string{"-T", "-C", testConnection}, opts...)...); err != nil {
+	out, _, err := s.printed(ctx, sshd, append([]string{"-T"}, opts...)...)
+	if err != nil {
+		var errs string
+		if out, errs, err = s.printed(ctx, sshd, append([]string{"-T", "-C", testConnection}, opts...)...); err != nil {
 			return "", &outputError{err: fmt.Errorf("sshd can't show its settings, so the agent doesn't change them: %w", err),
-				output: keepEnd(out.String(), maxStepOutput)}
+				output: keepEnd(out+errs, maxStepOutput)}
 		}
 	}
-	return out.String(), nil
+	if len(out) >= apartKeep {
+		return "", errManySettings
+	}
+	return out, nil
 }
 
 // sshdTrusts asks sshd which file of CA keys its settings name, "" for

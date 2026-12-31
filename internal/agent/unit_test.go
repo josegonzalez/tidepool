@@ -439,6 +439,7 @@ func TestStateDirMadePrivate(t *testing.T) {
 	// Command output files and home credentials an earlier agent left
 	// are removed; the rest stays.
 	_ = os.WriteFile(filepath.Join(dir, "command-123.out"), []byte("x"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "command-123.err"), []byte("x"), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, credentialsName), 0o700)
 	_ = os.WriteFile(filepath.Join(dir, credentialsName, "keytab"), []byte("x"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "keep"), []byte("x"), 0o600)
