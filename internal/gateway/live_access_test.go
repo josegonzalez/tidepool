@@ -20,13 +20,22 @@ import (
 // webWatch watches the session as the page does.
 func (l *liveEnv) webWatch(u auth.User, write bool) *Watcher {
 	l.t.Helper()
-	ctx, cancel := context.WithTimeout(l.ctx, waitLimit)
-	defer cancel()
-	w, err := l.gw.Join(ctx, JoinRequest{User: u, SessionID: l.id, Write: write, Via: "web"})
-	if err != nil {
-		l.t.Fatal(err)
+	// Join's last check doesn't end with a context of this test's: when it
+	// hangs, recv fails the test, and the cleanup stops the gateway.
+	type joined struct {
+		w   *Watcher
+		err error
 	}
-	return w
+	done := make(chan joined, 1)
+	go func() {
+		w, err := l.gw.Join(l.ctx, JoinRequest{User: u, SessionID: l.id, Write: write, Via: "web"})
+		done <- joined{w, err}
+	}()
+	j := recv(l.t, "the watch", done)
+	if j.err != nil {
+		l.t.Fatal(j.err)
+	}
+	return j.w
 }
 
 // waitEnd waits for the session to end, however it ends.

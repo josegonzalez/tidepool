@@ -470,7 +470,9 @@ func mode(write bool) string {
 // asks no one, and the session user's own join from another terminal
 // asks no one either. It returns a *Refusal when the session isn't
 // live or can't be joined, or the request was declined or timed out,
-// and ctx's error when ctx ends first.
+// and ctx's error when ctx ends before r.User is let in. From then on it
+// returns the watcher, also when ctx ends meanwhile, and the caller
+// closes it.
 func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 	ls := s.lives.get(r.SessionID)
 	if ls == nil {
