@@ -804,7 +804,7 @@ const lingerDir = "/var/lib/systemd/linger"
 const toolTimeout = 10 * time.Second
 
 // tool runs a tool the image may have, for at most toolTimeout, and
-// returns what it printed: nothing when it isn't there.
+// returns what it printed to standard output: nothing when it isn't there.
 func (s steps) tool(ctx context.Context, name string, args ...string) string {
 	p, err := s.sys.LookPath(name)
 	if err != nil {
@@ -812,9 +812,8 @@ func (s steps) tool(ctx context.Context, name string, args ...string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
 	defer cancel()
-	out := newTail(maxStepOutput)
-	_ = s.sys.Run(ctx, out, p, args...)
-	return out.String()
+	out, _, _ := askCommand(ctx, s.sys, p, args...)
+	return out
 }
 
 // crontabs are the login's crontab files.
@@ -833,7 +832,11 @@ func (s steps) crontabs(login string) []string {
 func (s steps) atJobs(ctx context.Context, login string) []string {
 	var out []string
 	for line := range strings.Lines(s.tool(ctx, "atq")) {
-		if f := strings.Fields(line); len(f) > 1 && f[len(f)-1] == login {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[len(f)-1] != login {
+			continue
+		}
+		if _, err := strconv.ParseUint(f[0], 10, 64); err == nil {
 			out = append(out, f[0])
 		}
 	}

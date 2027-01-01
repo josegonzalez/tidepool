@@ -413,12 +413,12 @@ func ownUnits(sshd string, opts []string) (socket, service string) {
 
 // version is systemd's, 0 when it can't be told.
 func (o *ownSSHD) version(ctx context.Context, systemctl string) int {
-	out := newTail(maxStepOutput)
-	if o.steps.sys.Run(ctx, out, systemctl, "--version") != nil {
+	out, _, err := askCommand(ctx, o.steps.sys, systemctl, "--version")
+	if err != nil {
 		return 0
 	}
 	// "systemd 257 (257.13-1~deb13u1)" and its features.
-	if f := strings.Fields(out.String()); len(f) > 1 {
+	if f := strings.Fields(out); len(f) > 1 {
 		v, _ := strconv.Atoi(f[1])
 		return v
 	}
@@ -484,12 +484,12 @@ func (o *ownSSHD) sayLimits(ctx context.Context, systemctl string) {
 		if !strings.HasSuffix(unit, ".service") {
 			continue
 		}
-		out := newTail(maxStepOutput)
-		if o.steps.sys.Run(ctx, out, systemctl, "show", "--property=FragmentPath,DropInPaths", "--value", unit) != nil {
+		out, _, err := askCommand(ctx, o.steps.sys, systemctl, "show", "--property=FragmentPath,DropInPaths", "--value", unit)
+		if err != nil {
 			return
 		}
 		// Not those that the system came with, in /usr/lib.
-		files := slices.DeleteFunc(strings.Fields(out.String()), func(f string) bool {
+		files := slices.DeleteFunc(strings.Fields(out), func(f string) bool {
 			return !strings.HasPrefix(f, "/etc/systemd/") && !strings.HasPrefix(f, ownUnitDir)
 		})
 		if len(files) > 0 {
@@ -542,11 +542,11 @@ func (o *ownSSHD) end(id procID, ok func(now sshdProcess) bool) {
 // sweep has the monitors end that an earlier agent's connections left:
 // those closed with that agent.
 func (o *ownSSHD) sweep(ctx context.Context, systemctl string) {
-	out := newTail(maxStepOutput)
-	if o.steps.sys.Run(ctx, out, systemctl, "show", "--property=MainPID", "--value", strings.Replace(ownService, "@", "@*", 1)) != nil {
+	out, _, err := askCommand(ctx, o.steps.sys, systemctl, "show", "--property=MainPID", "--value", strings.Replace(ownService, "@", "@*", 1))
+	if err != nil {
 		return
 	}
-	for _, f := range strings.Fields(out.String()) {
+	for _, f := range strings.Fields(out) {
 		if pid, err := strconv.Atoi(f); err == nil && pid > 1 {
 			if p, ok := readSSHD(o.steps.sys, pid); ok && p.uid == 0 {
 				o.left(p.procID)

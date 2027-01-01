@@ -225,8 +225,7 @@ func (d *directSessions) passwd(ctx context.Context, key string, field int) ([]s
 	ctx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
 	if getent, err := d.sys.LookPath("getent"); err == nil {
-		out := newTail(maxStepOutput)
-		err := d.sys.Run(ctx, out, getent, "passwd", key)
+		out, said, err := askCommand(ctx, d.sys, getent, "passwd", key)
 		if code, ok := errors.AsType[interface {
 			error
 			ExitCode() int
@@ -234,9 +233,9 @@ func (d *directSessions) passwd(ctx context.Context, key string, field int) ([]s
 			return nil, nil
 		}
 		if err != nil {
-			return nil, &outputError{err: fmt.Errorf("getent failed: %w", err), output: out.String()}
+			return nil, &outputError{err: fmt.Errorf("getent failed: %w", err), output: said}
 		}
-		if f := entryIn(out.String(), key, field); f != nil {
+		if f := entryIn(out, key, field); f != nil {
 			return f, nil
 		}
 		// Only its exit status says that there is none. On a full disk it can

@@ -366,17 +366,17 @@ func (s steps) members(ctx context.Context, group string) ([]string, error) {
 	if err != nil || group == "" || group[0] == '-' || strings.ContainsAny(group, "*?") {
 		return nil, nil //nolint:nilerr // Then the host's files are all there is to look in.
 	}
-	out := newTail(maxStepOutput)
-	if err := s.sys.Run(ctx, out, getent, "group", group); err != nil {
+	out, said, err := askCommand(ctx, s.sys, getent, "group", group)
+	if err != nil {
 		if code, ok := errors.AsType[interface {
 			error
 			ExitCode() int
 		}](err); ok && code.ExitCode() == 2 {
 			return nil, nil
 		}
-		return nil, &outputError{err: fmt.Errorf("getent failed: %w", err), output: out.String()}
+		return nil, &outputError{err: fmt.Errorf("getent failed: %w", err), output: said}
 	}
-	f := strings.Split(strings.TrimSpace(out.String()), ":")
+	f := strings.Split(strings.TrimSpace(out), ":")
 	if len(f) != 4 || f[3] == "" {
 		return nil, nil
 	}
@@ -397,11 +397,11 @@ func (s steps) groupsOf(ctx context.Context, login string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the groups of %s can't be read: %w", login, err)
 	}
-	out := newTail(maxStepOutput)
-	if err := s.sys.Run(ctx, out, id, "-Gn", login); err != nil {
-		return nil, &outputError{err: fmt.Errorf("reading the groups of %s: %w", login, err), output: out.String()}
+	out, said, err := mustAnswer(ctx, s.sys, id, "-Gn", login)
+	if err != nil {
+		return nil, &outputError{err: fmt.Errorf("reading the groups of %s: %w", login, err), output: said}
 	}
-	return strings.Fields(out.String()), nil
+	return strings.Fields(out), nil
 }
 
 // open is the first setting that lets in someone without a certificate,

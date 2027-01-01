@@ -694,14 +694,14 @@ func (s steps) startsForLogins(ctx context.Context, systemctl string) bool {
 		if !s.unitActive(ctx, systemctl, socket) {
 			return false
 		}
-		out := newTail(maxStepOutput)
-		if s.sys.Run(ctx, out, systemctl, "show", "--property=Accept,Triggers", socket) != nil {
+		out, _, err := askCommand(ctx, s.sys, systemctl, "show", "--property=Accept,Triggers", socket)
+		if err != nil {
 			return false
 		}
 		// With Accept=yes it starts the service of its own name for each
 		// connection.
-		w := strings.FieldsFunc(out.String(), func(r rune) bool { return r == '=' || r == ' ' || r == '\n' })
-		return strings.Contains(out.String(), "Accept=yes") || slices.Contains(w, "ssh.service") || slices.Contains(w, "sshd.service")
+		w := strings.FieldsFunc(out, func(r rune) bool { return r == '=' || r == ' ' || r == '\n' })
+		return strings.Contains(out, "Accept=yes") || slices.Contains(w, "ssh.service") || slices.Contains(w, "sshd.service")
 	}) {
 		return false
 	}
@@ -719,9 +719,8 @@ func (s steps) startsForLogins(ctx context.Context, systemctl string) bool {
 func (s steps) unitSSHD(ctx context.Context, systemctl, unit string) sshdListener {
 	all := s.listeningSockets()
 	var l sshdListener
-	out := newTail(maxStepOutput)
-	if s.sys.Run(ctx, out, systemctl, "show", "--property=MainPID", unit) == nil {
-		_, v, _ := strings.Cut(strings.TrimSpace(out.String()), "MainPID=")
+	if out, _, err := askCommand(ctx, s.sys, systemctl, "show", "--property=MainPID", unit); err == nil {
+		_, v, _ := strings.Cut(strings.TrimSpace(out), "MainPID=")
 		if l.pid, _ = strconv.Atoi(v); l.pid > 0 {
 			l.sockets, _ = s.socketsOf(l.pid, all)
 		}

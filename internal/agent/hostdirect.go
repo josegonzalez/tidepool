@@ -356,11 +356,11 @@ func passwdLine(ctx context.Context, sys System, key string, field int) []string
 	if err != nil {
 		return nil
 	}
-	out := newTail(maxStepOutput)
-	if sys.Run(ctx, out, getent, "passwd", key) != nil {
+	out, _, err := askCommand(ctx, sys, getent, "passwd", key)
+	if err != nil {
 		return nil
 	}
-	return find(out.String())
+	return find(out)
 }
 
 // hostDirectLogins are the direct logins that the control server wants on a
