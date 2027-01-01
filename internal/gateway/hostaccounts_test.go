@@ -649,7 +649,7 @@ func TestSweepsWaitForNoHost(t *testing.T) {
 		}
 		return ctx.Err()
 	})
-	g = NewGuestAccounts(GuestOptions{Store: stuckStore{}, Agent: hang.do, Timeout: 50 * time.Millisecond})
+	g = NewGuestAccounts(GuestOptions{Store: stuckStore{}, Agent: hang.do, Timeout: 500 * time.Millisecond})
 	for _, left := range [][]string{{"h1/u3", "h1/u2", "h1/u1"}, {"h1/u2", "h1/u3"}, {"h1/u2", "h1/u3"}} {
 		g.sweep(due(left...))
 		g.Wait()

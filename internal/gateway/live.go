@@ -65,6 +65,9 @@ const (
 	// out or was withdrawn waits before asking to join the same session
 	// again.
 	JoinCooldown = 30 * time.Second
+	// accessCheckTimeout bounds the check of a user's watches as they
+	// join, which goes on when they leave meanwhile.
+	accessCheckTimeout = 10 * time.Second
 	// watcherQueue is the most output bytes a watcher may fall behind
 	// by before it is cut off, and replayBytes how much of the
 	// session's latest output a new watcher sees first.
@@ -467,7 +470,9 @@ func mode(write bool) string {
 // asks no one, and the session user's own join from another terminal
 // asks no one either. It returns a *Refusal when the session isn't
 // live or can't be joined, or the request was declined or timed out,
-// and ctx's error when ctx ends first.
+// and ctx's error when ctx ends before r.User is let in. From then on it
+// returns the watcher, also when ctx ends meanwhile, and the caller
+// closes it.
 func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 	ls := s.lives.get(r.SessionID)
 	if ls == nil {
@@ -477,6 +482,9 @@ func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 	// demoted since: only one who is an admin now watches silently.
 	cur, ok := s.currentUser(ctx, r.User)
 	if !ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, &Refusal{Code: CodeJoinNotAllowed, Message: leaveReasonAccess}
 	}
 	r.User = cur
@@ -495,8 +503,12 @@ func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 		cur, ok := s.currentUser(ctx, r.User)
 		if !ok || !s.allowed(ctx, cur, ls, r.Write, false) {
 			ls.tell(fmt.Sprintf("%s's request to join this session was withdrawn", r.User.Username))
-			ls.audit(context.WithoutCancel(ctx), r, auditJoinDecline, declineAccess, nil)
-			return nil, &Refusal{Code: CodeJoinNotAllowed, Message: leaveReasonAccess}
+			why, err := declineAccess, error(&Refusal{Code: CodeJoinNotAllowed, Message: leaveReasonAccess})
+			if ctx.Err() != nil {
+				why, err = declineCanceled, ctx.Err()
+			}
+			ls.audit(context.WithoutCancel(ctx), r, auditJoinDecline, why, nil)
+			return nil, err
 		}
 		r.User = cur
 	}
@@ -505,8 +517,13 @@ func (s *Server) Join(ctx context.Context, r JoinRequest) (*Watcher, error) {
 		return nil, err
 	}
 	// An access change from here on finds the watch; one that came
-	// between the check and the join is checked now.
-	s.accessChanged(ctx, r.User.ID)
+	// between the check and the join is checked now, also when the asker
+	// leaves meanwhile: a read cut short would end their other watches.
+	check, cancel := context.WithCancel(s.stopping)
+	defer cancel()
+	timer := s.clock.AfterFunc(accessCheckTimeout, cancel)
+	defer timer.Stop()
+	s.accessChanged(check, r.User.ID)
 	return w, nil
 }
 

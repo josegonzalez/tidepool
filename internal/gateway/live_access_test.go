@@ -20,11 +20,22 @@ import (
 // webWatch watches the session as the page does.
 func (l *liveEnv) webWatch(u auth.User, write bool) *Watcher {
 	l.t.Helper()
-	w, err := l.gw.Join(l.ctx, JoinRequest{User: u, SessionID: l.id, Write: write, Via: "web"})
-	if err != nil {
-		l.t.Fatal(err)
+	// Join's last check doesn't end with a context of this test's: when it
+	// hangs, recv fails the test, and the cleanup stops the gateway.
+	type joined struct {
+		w   *Watcher
+		err error
 	}
-	return w
+	done := make(chan joined, 1)
+	go func() {
+		w, err := l.gw.Join(l.ctx, JoinRequest{User: u, SessionID: l.id, Write: write, Via: "web"})
+		done <- joined{w, err}
+	}()
+	j := recv(l.t, "the watch", done)
+	if j.err != nil {
+		l.t.Fatal(j.err)
+	}
+	return j.w
 }
 
 // waitEnd waits for the session to end, however it ends.
@@ -237,6 +248,131 @@ func TestWatchesEndWhenTheUserCantBeRead(t *testing.T) {
 	l.gw.AccessChanged([]string{boss.ID})
 	if err := <-asked; !errors.As(err, &r) || r.Message != "your access changed" {
 		t.Errorf("a waiting request: %v", err)
+	}
+}
+
+// hookedUsers are users whose reads again (GetUser) call hook first, when
+// it is set.
+type hookedUsers struct {
+	Users
+	hook *atomic.Pointer[func(context.Context)]
+}
+
+func (u hookedUsers) GetUser(ctx context.Context, id string) (auth.User, error) {
+	if f := u.hook.Load(); f != nil {
+		(*f)(ctx)
+	}
+	return u.Users.(userGetter).GetUser(ctx, id)
+}
+
+// onRead has hook called with the context of the nth read from now.
+func (u hookedUsers) onRead(nth int32, hook func(context.Context)) {
+	f := func(ctx context.Context) {
+		if atomic.AddInt32(&nth, -1) == 0 {
+			hook(ctx)
+		}
+	}
+	u.hook.Store(&f)
+}
+
+// newHookedEnv is newLiveEnv with its hookedUsers.
+func newHookedEnv(t *testing.T) (*liveEnv, hookedUsers) {
+	t.Helper()
+	users := hookedUsers{hook: &atomic.Pointer[func(context.Context)]{}}
+	return newLiveEnv(t, func(c *envConfig) { c.users = func(u Users) Users { users.Users = u; return users } }), users
+}
+
+// An asker who leaves while the gateway reads them again isn't told that
+// their access changed, and keeps their other watches.
+func TestLeavingWhileAccessIsChecked(t *testing.T) {
+	t.Parallel()
+	l, users := newHookedEnv(t)
+	other := l.webWatch(l.ada, false)
+	defer other.Close()
+	join := func(read int32, write bool) error {
+		ctx, leave := context.WithCancel(l.ctx)
+		defer leave()
+		users.onRead(read, func(context.Context) { leave() })
+		left := make(chan error, 1)
+		go func() {
+			w, err := l.gw.Join(ctx, JoinRequest{User: l.ada, SessionID: l.id, Write: write})
+			if w != nil {
+				w.Close()
+			}
+			left <- err
+		}()
+		if write {
+			l.waitAsks(1)
+			l.owner.send("\x1dy")
+		}
+		err := recv(t, "the join", left)
+		if other.left() {
+			t.Errorf("leaving at read %d, write %v, ended their other watch: %q", read, write, other.Reason())
+		}
+		return err
+	}
+	if err := join(1, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("leaving at the first check: %v", err)
+	}
+	// Once they watch.
+	if err := join(2, false); err != nil {
+		t.Errorf("leaving at the last check: %v", err)
+	}
+	// Once they were accepted.
+	if err := join(2, true); !errors.Is(err, context.Canceled) {
+		t.Errorf("leaving as they are accepted: %v", err)
+	}
+	l.waitAuditsHave("session.join_decline failure canceled ada")
+}
+
+// The last check of an asker's access goes on when they leave, but not
+// for longer than its limit or the gateway runs: then their access isn't
+// confirmed, and they watch nothing.
+func TestLastAccessCheckEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(l *liveEnv, check context.Context){
+		"at its limit": func(l *liveEnv, check context.Context) {
+			l.clock.Advance(accessCheckTimeout - 1)
+			if check.Err() != nil {
+				l.t.Error("the check ended before its limit")
+			}
+			l.clock.Advance(1)
+		},
+		"as the gateway stops": func(l *liveEnv, _ context.Context) { l.stopGateway() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l, users := newHookedEnv(t)
+			other := l.webWatch(l.ada, false)
+			defer other.Close()
+			checks := make(chan context.Context, 1)
+			users.onRead(2, func(ctx context.Context) {
+				checks <- ctx
+				select {
+				case <-ctx.Done():
+				case <-l.ctx.Done():
+				}
+			})
+			ctx, leave := context.WithCancel(l.ctx)
+			defer leave()
+			joined := make(chan *Watcher, 1)
+			go func() {
+				w, err := l.gw.Join(ctx, JoinRequest{User: l.ada, SessionID: l.id})
+				if err != nil {
+					t.Errorf("Join = %v", err)
+				}
+				joined <- w
+			}()
+			check := recv(t, "the last check", checks)
+			leave()
+			if check.Err() != nil {
+				t.Error("the check ended as the asker left")
+			}
+			end(l, check)
+			if w := recv(t, "the join", joined); w == nil || !w.left() || !other.left() {
+				t.Error("a watch goes on without its access confirmed")
+			}
+		})
 	}
 }
 

@@ -309,6 +309,10 @@ type Server struct {
 	lives    lives
 	wg       sync.WaitGroup
 	listener net.Listener
+	// stopping ends, by stop, when the gateway stops: for what doesn't
+	// end with a connection.
+	stopping context.Context
+	stop     context.CancelFunc
 }
 
 // refusalWindow counts a user's audited refusals in the current minute.
@@ -335,6 +339,7 @@ func New(o Options) (*Server, error) {
 	s := &Server{o: o, lim: o.Limits.withDefaults(), clock: o.Clock, log: o.Logger, limiter: o.Limiter, random: rand.Float64, reply: (*ssh.Request).Reply,
 		conns: map[*conn]struct{}{}, perAddr: map[string]int{}, perNet: map[string]int{}, perBlock: map[string]int{}, byUser: map[string]map[*conn]struct{}{},
 		userChannels: map[string]int{}, userSessions: map[string]int{}, refusals: map[string]refusalWindow{}}
+	s.stopping, s.stop = context.WithCancel(context.Background())
 	if s.clock == nil {
 		s.clock = clock.New()
 	}
@@ -401,6 +406,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // shutdown closes the listener and every connection, and refuses new
 // ones.
 func (s *Server) shutdown() {
+	s.stop()
 	s.mu.Lock()
 	s.closed = true
 	ln := s.listener
