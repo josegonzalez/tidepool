@@ -684,6 +684,27 @@ type apart struct {
 	errs io.Writer
 }
 
+// askCommand runs a command whose standard output is taken apart, and returns
+// the end of that alone: a warning beside it, as of a library that can't be
+// loaded, isn't a part of it, and is dropped. said is for the error of one
+// that fails, the end of all it printed, its standard error last.
+func askCommand(ctx context.Context, sys System, name string, args ...string) (out, said string, err error) {
+	o, errs, all := newTail(maxStepOutput), newTail(maxStepOutput), newTail(maxStepOutput)
+	err = sys.Run(ctx, apart{o, errs}, name, args...)
+	_, _ = io.WriteString(all, o.String()+errs.String())
+	return o.String(), all.String(), err
+}
+
+// mustAnswer is askCommand for a command that always has an answer. Without
+// one it fails: its output may be lost, as on a full disk.
+func mustAnswer(ctx context.Context, sys System, name string, args ...string) (out, said string, err error) {
+	out, said, err = askCommand(ctx, sys, name, args...)
+	if err == nil && strings.TrimSpace(out) == "" {
+		err = errors.New("it succeeded without an answer")
+	}
+	return out, said, err
+}
+
 // runCommand runs the command in a process group of its own, which is
 // killed whole when ctx ends, with a plain environment, from /. Its
 // output goes to a file in dir rather than a pipe, so a child it leaves

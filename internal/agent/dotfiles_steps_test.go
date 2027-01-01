@@ -1046,7 +1046,7 @@ func newFollowEnv(t *testing.T) *followEnv {
 			_, _ = io.WriteString(out, cmp.Or(e.labels[strings.TrimPrefix(id, "sha256:")], "null")+"\n")
 		case slices.Contains(args, "inspect"):
 			if id == goneID && e.gone {
-				_, _ = io.WriteString(out, "Error: No such container: "+goneID+"\n")
+				_, _ = io.WriteString(errorsOf(out), "Error: No such container: "+goneID+"\n")
 				return errors.New("exit status 1")
 			}
 			_, _ = io.WriteString(out, id+" "+e.state+"\n")

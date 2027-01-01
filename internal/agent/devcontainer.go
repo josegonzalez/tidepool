@@ -238,12 +238,11 @@ func (s steps) followDevcontainer(ctx context.Context, a gen.AgentAccount, last 
 	run := func(ctx context.Context, docker string, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, dockerAskTimeout)
 		defer cancel()
-		out := newTail(maxStepOutput)
-		err := s.sys.Run(ctx, out, docker, args...)
-		if err != nil && strings.Contains(out.String(), "No such container") {
+		out, said, err := askCommand(ctx, s.sys, docker, args...)
+		if err != nil && strings.Contains(said, "No such container") {
 			return nil, devcontainer.ErrNoContainer
 		}
-		return []byte(out.String()), err
+		return []byte(out), err
 	}
 	if rec.Error == "" {
 		if _, err := devcontainer.ContainerState(ctx, run, docker, "", rec.Container); !errors.Is(err, devcontainer.ErrNoContainer) {

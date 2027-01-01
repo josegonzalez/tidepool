@@ -304,8 +304,7 @@ func (s steps) lookup(ctx context.Context, db, key string) (string, error) {
 	if err != nil {
 		return "", nil //nolint:nilerr // Without it the host's files are all there is to look in.
 	}
-	out := newTail(maxStepOutput)
-	err = s.sys.Run(ctx, out, getent, db, key)
+	out, said, err := askCommand(ctx, s.sys, getent, db, key)
 	if code, ok := errors.AsType[interface {
 		error
 		ExitCode() int
@@ -313,9 +312,9 @@ func (s steps) lookup(ctx context.Context, db, key string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", &outputError{err: fmt.Errorf("getent failed: %w", err), output: out.String()}
+		return "", &outputError{err: fmt.Errorf("getent failed: %w", err), output: said}
 	}
-	name, _, _ := strings.Cut(out.String(), ":")
+	name, _, _ := strings.Cut(out, ":")
 	if name == "" {
 		name = key
 	}
@@ -570,9 +569,9 @@ func (s steps) extraRights(ctx context.Context, req tunnel.GuestRequest) (string
 	if err != nil {
 		return "", fmt.Errorf("the groups of the account can't be read: %w", err)
 	}
-	out := newTail(maxStepOutput)
-	if err := s.sys.Run(ctx, out, id, "-Gn", login); err != nil {
-		return "", &outputError{err: fmt.Errorf("reading the groups of the account: %w", err), output: out.String()}
+	out, said, err := mustAnswer(ctx, s.sys, id, "-Gn", login)
+	if err != nil {
+		return "", &outputError{err: fmt.Errorf("reading the groups of the account: %w", err), output: said}
 	}
 	usual, err := s.usualGroups()
 	if err != nil {
@@ -580,7 +579,7 @@ func (s steps) extraRights(ctx context.Context, req tunnel.GuestRequest) (string
 	}
 	usual = append(usual, login)
 	given := false // whether it is in a group of the defaults
-	for g := range strings.FieldsSeq(out.String()) {
+	for g := range strings.FieldsSeq(out) {
 		if !slices.Contains(usual, g) {
 			return "is in the group " + g, nil
 		}
@@ -631,11 +630,11 @@ func (s steps) extraSudo(ctx context.Context, sudo string, req tunnel.GuestReque
 	if err != nil {
 		return "", err
 	}
-	out := newTail(maxStepOutput)
-	if err := s.sys.Run(ctx, out, sudo, "-V"); err != nil {
-		return "", &outputError{err: fmt.Errorf("asking %s which it is: %w", filepath.Base(sudo), err), output: out.String()}
+	out, said, err := mustAnswer(ctx, s.sys, sudo, "-V")
+	if err != nil {
+		return "", &outputError{err: fmt.Errorf("asking %s which it is: %w", filepath.Base(sudo), err), output: said}
 	}
-	rs := strings.HasPrefix(out.String(), "sudo-rs")
+	rs := strings.HasPrefix(out, "sudo-rs")
 	rules = slices.DeleteFunc(rules, func(r string) bool { return slices.Contains(all, r) })
 	own := "the sudo rule " + strings.Join(rules, "; ")
 	if len(rules) == 0 {
