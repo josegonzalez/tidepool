@@ -10,7 +10,7 @@ Only standard output counts. Standard error is still in the error when `sshd -T`
 
 A closed host with nothing unfinished stays closed when the agent can't tell, with the error, and opening or deregistering a host is never held up by it. When a closing isn't finished and sshd has read the settings, the host opens, as for other settings that the check refuses. With a line break in an option the agent also doesn't set the host's own certificate names, and lets no direct logins in. Two sshds on port 22 of which one has `-4` and the other `-6` have different options now, so the agent can't tell them either.
 
-Two limits stay. sshd's title doesn't keep the words of a value together, so a word that starts with a dash counts as an option: with `-o "Banner=/etc/b -4"` the agent takes `-4` for a flag. And the sshd that the agent starts for the gateway's own connections (`gateway_sshd`) still gets options from the title as they are there, with `\t` for a tab.
+One limit stays. sshd's title doesn't keep the words of a value together, so a word that starts with a dash counts as an option: with `-o "Banner=/etc/b -4"` the agent takes `-4` for a flag.
 
 ## Why
 

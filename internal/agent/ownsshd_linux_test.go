@@ -29,7 +29,7 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 	if os.Getenv(realSSHDOwn) == "" {
 		t.Skip("run in a container of its own, by the e2e suite")
 	}
-	uid, key, _ := startRealSSHD(t, "-o", "MaxStartups=10", "-o", "PerSourceMaxStartups=none", "-o", "SetEnv=TIDEPOOL_OPTION=a%h$b")
+	uid, key, _ := startRealSSHD(t, "-o", "MaxStartups=10", "-o", "PerSourceMaxStartups=none", "-o", "SetEnv=TIDEPOOL_OPTION=\"a%h$b\tc\\\\jos\u00e9\"")
 	logs := &syncLog{}
 	log := slog.New(slog.NewTextHandler(io.MultiWriter(logs, t.Output()), nil))
 	g := newGatewayConns(HostSystem{}, clock.New(), log)
@@ -80,7 +80,7 @@ func TestGatewaySSHDWithSSHD(t *testing.T) { //nolint:paralleltest // one sshd, 
 		}
 	}
 	// The listener's options hold there too, word for word.
-	if got := output(t, session.Client, "echo $TIDEPOOL_OPTION"); got != "a%h$b" {
+	if got := output(t, session.Client, `printf %s "$TIDEPOOL_OPTION"`); got != "a%h$b\tc\\jos\u00e9" {
 		t.Errorf("the option of sshd's command line gave %q", got)
 	}
 	if got := output(t, session.Client, "echo $SSH_CONNECTION"); !strings.HasPrefix(got, "127.0.0.1 ") {

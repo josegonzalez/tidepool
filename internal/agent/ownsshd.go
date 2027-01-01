@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,6 +105,9 @@ type ownSSHD struct {
 	// from is the listener whose options opts are.
 	from *sshdListener
 	opts []string
+	// untold is why the options of the listener seen last can't be told, nil
+	// when they were. Those read before it don't count then.
+	untold error
 	// stderr is whether that listener logs to its stderr.
 	stderr bool
 	// limitsOf is the listener whose unit was looked at for limits, and
@@ -336,16 +340,49 @@ func (o *ownSSHD) systemctl() string {
 // how it listens.
 const repeated = "Ecfghoqu"
 
+// commandCut finds in sshd's title an option whose value is a command,
+// followed by a word with a dash that isn't another -o: it can be the
+// command's own, as in "ForceCommand=internal-sftp -R".
+var commandCut = regexp.MustCompile(` -\w*o[\\t"= ]*(?i:\w+command|subsystem)\b[^ ]*( [^ -][^ ]*| )* -[^o]`)
+
+// ownOptions are the options in the listener's command line that the
+// gateway's sshd gets, as the listener was given them. ok is false when
+// they can't be told, so that it isn't started with fewer or other ones.
+func ownOptions(cmdline string) (opts []string, ok bool) {
+	if len(cmdline) >= maxProcRead {
+		// readProc may have cut it.
+		return nil, false
+	}
+	if title, is := strings.CutPrefix(cmdline, "sshd: "); is {
+		// Past 1023 bytes sshd cuts its title, and [listener] can be an
+		// option's.
+		const end = " [listener]"
+		i := strings.LastIndex(title, end)
+		if i < 0 || strings.Trim(title[i+len(end):], "0123456789 -ofstarup\x00") != "" || commandCut.MatchString(title) {
+			return nil, false
+		}
+	} else if args := strings.TrimRight(cmdline, "\x00"); !strings.Contains(args, "\x00") && strings.Contains(args, " ") {
+		// The title of an sshd that was started under another name.
+		return nil, false
+	}
+	opts, ok = sshdOptions(cmdline, repeated)
+	return opts, ok && asGiven(cmdline, opts)
+}
+
 // readOptions reads the options of the sshd that listens on sshdPort,
 // unless it is the one they were read of. While none is seen, as when an
 // admin stopped it, the ones it had count, also in the unit of an earlier
-// agent.
+// agent, unless they couldn't be told.
 func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 	if o.from != nil && o.same(*o.from) {
+		o.untold = nil
 		return nil
 	}
 	ls := o.steps.gatewaySSHD()
 	if len(ls) == 0 {
+		if o.untold != nil {
+			return o.untold
+		}
 		if o.from != nil || systemctl != "" && o.steps.unitActive(ctx, systemctl, ownSocket) {
 			return nil
 		}
@@ -358,15 +395,16 @@ func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 		if err != nil {
 			return err
 		}
-		got, ok := sshdOptions(string(b), repeated)
+		got, ok := ownOptions(string(b))
 		if !ok || i > 0 && !slices.Equal(got, opts) {
-			return fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
+			o.untold = fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
+			return o.untold
 		}
 		opts = got
 		e, _ := sshdOptions(string(b), "e")
 		stderr = len(e) > 0 && !slices.Contains(opts, "-E")
 	}
-	o.from, o.opts, o.stderr = &ls[0], opts, stderr
+	o.from, o.opts, o.stderr, o.untold = &ls[0], opts, stderr, nil
 	return nil
 }
 
@@ -385,9 +423,23 @@ func (o *ownSSHD) same(l sshdListener) bool {
 	return maps.Equal(now, had)
 }
 
-// unitWord is a word of a command in a systemd unit.
+// unitWord is a word of a command in a systemd unit, which is UTF-8 and
+// ends a line at a carriage return too.
 func unitWord(w string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$", "\n", `\n`).Replace(w) + `"`
+	out := []byte(`"`)
+	for _, c := range []byte(w) {
+		switch {
+		case c < ' ' || c > '~':
+			out = fmt.Appendf(out, `\x%02x`, c)
+		case c == '\\' || c == '"':
+			out = append(out, '\\', c)
+		case c == '%' || c == '$':
+			out = append(out, c, c)
+		default:
+			out = append(out, c)
+		}
+	}
+	return string(append(out, '"'))
 }
 
 // ownUnits are the private listener's units, for sshd with opts.

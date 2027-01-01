@@ -289,9 +289,134 @@ func TestOwnSSHDNot(t *testing.T) {
 	}
 }
 
+// TestOwnOptions: the gateway's sshd gets the options that the listener was
+// given, or none when they can't be told.
+func TestOwnOptions(t *testing.T) {
+	t.Parallel()
+	title := func(args string) string {
+		return "sshd: /usr/sbin/sshd -D " + args + " [listener] 0 of 10-100 startups\x00\x00"
+	}
+	raw := func(args ...string) string { return "/usr/sbin/sshd\x00-D\x00" + strings.Join(args, "\x00") + "\x00" }
+	fill := func(short int) string { return strings.Repeat("a", maxProcRead-short-len(raw("-h", ""))) }
+	for name, tc := range map[string]struct {
+		line string
+		want []string // nil when they can't be told
+	}{
+		"a tab":                       {title(`-o DenyUsers=a\troot`), []string{"-o", "DenyUsers=a\troot"}},
+		"a backslash":                 {title(`-o AllowUsers=corp\\ada`), []string{"-o", `AllowUsers=corp\ada`}},
+		"an accent":                   {title(`-oAllowUsers=jos\303\251`), []string{"-o", "AllowUsers=jos\u00e9"}},
+		"not UTF-8":                   {title(`-o Banner=/a\377`), []string{"-o", "Banner=/a\xff"}},
+		"another option's":            {title(`-E /a\tb -h /k\\1`), []string{"-E", "/a\tb", "-h", `/k\1`}},
+		"two spaces":                  {title(`-o Banner=/a  b`), []string{"-o", "Banner=/a  b"}},
+		"a line break":                {title(`-o DenyUsers=a\nroot`), nil},
+		"no escape of sshd's":         {title(`-o DenyUsers=a\qroot`), nil},
+		"half an escape":              {title(`-o DenyUsers=a\30`), nil},
+		"an old sshd's backslash":     {raw("-o", `AllowUsers=a\troot`), []string{"-o", `AllowUsers=a\troot`}},
+		"an old sshd's tab":           {raw("-o", "DenyUsers=a\troot"), []string{"-o", "DenyUsers=a\troot"}},
+		"an old sshd's line break":    {raw("-o", "DenyUsers=a\nroot"), nil},
+		"an old sshd's command":       {raw("-o", "ForceCommand=internal-sftp -R"), []string{"-o", "ForceCommand=internal-sftp -R"}},
+		"a command's flag":            {title("-o ForceCommand=internal-sftp -R"), nil},
+		"a command's option":          {title("-o Subsystem sftp /x  -p read"), nil},
+		"a capital O":                 {title("-o ForceCommand=/x -O"), nil},
+		"after a tab and a quote":     {title(`-4o\t"forcecommand"\t/x -u 22`), nil},
+		"another -o after a command":  {title("-o AuthorizedKeysCommand /x %u -o AuthorizedKeysCommandUser a -e"), []string{"-o", "AuthorizedKeysCommand /x %u", "-o", "AuthorizedKeysCommandUser a"}},
+		"a flag after another option": {title("-o Banner=/x -e"), []string{"-o", "Banner=/x"}},
+		"a cut title":                 {"sshd: /usr/sbin/sshd -D -o Banner=/a", nil},
+		"cut within its counts":       {"sshd: /usr/sbin/sshd -D -o Banner=/a [listener] 0 of 1", []string{"-o", "Banner=/a"}},
+		"cut within an option":        {"sshd: /usr/sbin/sshd -D -o Banner=/a [listener] b -o Deny", nil},
+		"another name's title":        {"other: /x/other -D -o DenyUsers=root [listener] 0 of 10-100 startups\x00\x00", nil},
+		"another name's, cut":         {"other: /x/other -D -o DenyUsers=ro\x00", nil},
+		"an old sshd without any":     {"/usr/sbin/sshd\x00", []string{}},
+		"all that is read":            {raw("-h", fill(0)), nil},
+		"less than that":              {raw("-h", fill(1)), []string{"-h", fill(1)}},
+	} {
+		if got, ok := ownOptions(tc.line); ok != (tc.want != nil) || ok && !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %q, %v", name, got, ok)
+		}
+	}
+}
+
+// TestUnitWord: whatever an option holds, it stays one word on one line of
+// printable ASCII.
+func TestUnitWord(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"a\tb": `"a\x09b"`, "a\rUser=x": `"a\x0dUser=x"`, "a\nUser=x": `"a\x0aUser=x"`, "jos\u00e9": `"jos\xc3\xa9"`,
+		"\xff1": `"\xff1"`, "\x7f": `"\x7f"`, `a\tb`: `"a\\tb"`, `" ; '`: `"\" ; '"`, "%h$b${c}": `"%%h$$b$${c}"`, "": `""`,
+	} {
+		if got := unitWord(in); got != want {
+			t.Errorf("%q = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// TestOwnSSHDDecodes: both ways to start the gateway's sshd give it what the
+// listener was given. While that can't be told the gateway uses the
+// listener, and the agent says so.
+func TestOwnSSHDDecodes(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t, "-o", `DenyUsers=a\troot`, "-o", `AllowUsers=corp\\jos\303\251`)
+	f.greet(t)
+	if got := f.host.started[0][1:]; !slices.Equal(got, []string{"-i", "-o", "DenyUsers=a\troot", "-o", "AllowUsers=corp\\jos\u00e9"}) {
+		t.Errorf("started %q", got)
+	}
+	f.systemd(t)
+	// What an earlier agent left.
+	f.Write(ownUnitDir+"/"+ownService, `ExecStart=-"/usr/sbin/sshd" -i "-o" "DenyUsers=a\\troot"`+"\n")
+	f.greet(t)
+	if got, want := f.Read(ownUnitDir+"/"+ownService), ` -i "-o" "DenyUsers=a\x09root" "-o" "AllowUsers=corp\\jos\xc3\xa9"`+"\n"; !strings.Contains(got, want) {
+		t.Errorf("the service is\n%s", got)
+	}
+	f.Exit(f.pid)
+	f.SSHD(sshdPort, "-o", `DenyUsers=a\nroot`)
+	for range 2 {
+		if _, err := f.own.dial(t.Context()); err == nil || !strings.Contains(err.Error(), "can't tell which options") {
+			t.Errorf("with a line break: %v", err)
+		}
+	}
+	if f.warnings() != 1 {
+		t.Errorf("logged %s", f.logs)
+	}
+}
+
+// TestOwnSSHDUntold: once the options can't be told, those of the sshd
+// before don't come back while none listens, only with one that can be told.
+func TestOwnSSHDUntold(t *testing.T) {
+	t.Parallel()
+	for name, systemd := range map[string]bool{"systemd": true, "direct": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newOwn(t, "-o", "Banner=/a")
+			if systemd {
+				f.systemd(t)
+			}
+			f.greet(t)
+			listener := f.pid
+			// What the agent starts.
+			f.host.pid = f.SSHD(8022)
+			f.child(f.host.pid)
+			for range 2 {
+				f.Exit(listener)
+				f.greet(t) // None listens, and the options are known.
+				untold := f.SSHD(sshdPort, "-o", "ForceCommand=internal-sftp -R")
+				for _, listens := range []bool{true, false} {
+					if !listens {
+						f.Exit(untold)
+					}
+					if _, err := f.own.dial(t.Context()); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("(pid %d)", untold)) {
+						t.Errorf("listens %v: %v", listens, err)
+					}
+				}
+				listener = f.SSHD(sshdPort, "-o", "Banner=/b")
+				f.greet(t)
+			}
+		})
+	}
+}
+
 func TestOwnSSHDPrivate(t *testing.T) {
 	t.Parallel()
-	args := []string{"-D", "-f", "/etc/other", "-o", `Banner=a "%h$b\`}
+	args := []string{"-D", "-f", "/etc/other", "-o", `Banner=a "%h$b\\`}
 	f := newOwn(t, args...)
 	f.systemd(t)
 	ran := func(want ...string) {
