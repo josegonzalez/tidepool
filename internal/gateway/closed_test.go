@@ -67,12 +67,17 @@ func newClosedSession(t *testing.T, tap *fakeTap) *closedSession {
 
 func newClosedSessionOn(t *testing.T, tap SessionTap, started bool) *closedSession {
 	t.Helper()
+	return newClosedSessionLive(t, tap, started, nil)
+}
+
+func newClosedSessionLive(t *testing.T, tap SessionTap, started bool, live *liveStart) *closedSession {
+	t.Helper()
 	s := &closedSession{t: t, clk: clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)),
 		fromServer: make(chan *ssh.Request), fromUser: make(chan *ssh.Request), done: make(chan struct{})}
 	s.up, s.out = newSlowServer(t)
 	go func() {
 		defer close(s.done)
-		bridge(s.up, s.fromServer, endedChannel{left: true}, s.fromUser, tap, s.clk, started, nil)
+		bridge(s.up, s.fromServer, endedChannel{left: true}, s.fromUser, tap, s.clk, started, live)
 	}()
 	return s
 }
@@ -417,6 +422,7 @@ func TestTheEndDoesNotWaitForASlowExit(t *testing.T) {
 			t.Cleanup(let)
 			tp := &tapped{exit: &ssh.Request{Type: "exit-status"}, tap: connTap{SessionTap: slow, ss: &session{srv: srv, c: &conn{}},
 				slot: &SessionSlot{s: srv, userID: "vera", started: true}}}
+			tp.userGone.Store(true)
 			saw := func() bool { return slices.Contains(tap.seen(), "server exit-status") }
 			if before {
 				go tp.sawExit()
@@ -433,14 +439,88 @@ func TestTheEndDoesNotWaitForASlowExit(t *testing.T) {
 				t.Error("the end is recorded before the exit status")
 			default:
 			}
+			// What closes the connection now didn't end the session.
+			tp.tap.(connTap).ss.c.cutOff()
 			let()
-			recv(t, "the session's end", tap.closed)
+			if r := recv(t, "the session's end", tap.closed); r != EndClient {
+				t.Errorf("closed %q, want %q", r, EndClient)
+			}
 			if tp.sawExit() {
 				t.Error("the exit status is taken twice")
 			}
 			if got, want := tap.seen(), []string{"server exit-status"}; !slices.Equal(got, want) {
 				t.Errorf("seen %q, want %q", got, want)
 			}
+		})
+	}
+}
+
+// All about the end is decided when it comes, though the watchers are slow to
+// leave: the session stops counting, and what happens until its recording is
+// closed doesn't change how it ended.
+func TestTheEndIsDecidedBeforeTheWatchersLeave(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]bool{"exit before the end": true, "exit after it": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				srv := &Server{clock: clock.NewFake(time.Time{}), userSessions: map[string]int{"vera": 1}}
+				release := make(chan struct{})
+				let := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(let)
+				srv.o.LiveChanged = func(string) {
+					if srv.lives.get("live") == nil {
+						<-release
+					}
+				}
+				ss := &session{srv: srv, c: &conn{}}
+				ss.target.Agent.Kind = pki.KindVM
+				tap := newFakeTap()
+				s := newClosedSessionLive(t, connTap{SessionTap: &fakeSessionTap{f: tap, id: "live"}, ss: ss,
+					slot: &SessionSlot{s: srv, userID: "vera", started: true}}, true, &liveStart{cols: 80, rows: 24})
+				synctest.Wait()
+				ls := srv.lives.get("live")
+				if ls == nil {
+					t.Fatal("the session isn't live")
+				}
+				exit := func() {
+					s.try("the exit status to be read", func() { s.fromServer <- &ssh.Request{Type: "exit-status"} })
+					synctest.Wait()
+				}
+				if before {
+					exit()
+				}
+				close(s.fromUser)
+				s.due(limitEndWait)
+				s.clk.Advance(limitEndWait)
+				synctest.Wait()
+				if n := srv.Sessions("vera"); n != 0 {
+					t.Errorf("%d sessions count past the limit", n)
+				}
+				if !before {
+					exit()
+				}
+				// The gateway cuts the connection off, which drops output, and
+				// the watch fails.
+				ss.c.cutOff()
+				s.print("late")
+				ls.t.byTap.Store(true)
+				synctest.Wait()
+				let()
+				if r := recv(t, "the session's end", tap.closed); r != EndClient {
+					t.Errorf("closed %q, want %q", r, EndClient)
+				}
+				_ = s.out.Close()
+				close(s.fromServer)
+				recv(t, "the channel's end", s.done)
+				var want []string
+				if before {
+					want = []string{"server exit-status"}
+				}
+				if got := tap.seen(); !slices.Equal(got, want) {
+					t.Errorf("seen %q, want %q", got, want)
+				}
+			})
 		})
 	}
 }
