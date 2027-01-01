@@ -581,18 +581,16 @@ func (t *tapped) relay(upReqs <-chan *ssh.Request, downReqs *requests) {
 	open := false
 	fromServer := t.request(false)
 	t.forward(requestsOf(upReqs, func() {}), down, toUser, func(req *ssh.Request) {
-		t.endMu.Lock()
+		t.exitMu.Lock()
 		t.exit = req
-		t.endMu.Unlock()
+		t.exitMu.Unlock()
 		data.Wait()
 		open = t.connOpen()
 	}, func(req *ssh.Request) bool {
 		if !isExit(req.Type) {
 			return fromServer(req)
 		}
-		t.endMu.Lock()
-		defer t.endMu.Unlock()
-		return t.exited(req)
+		return t.sawExit()
 	}, func(req *ssh.Request, sent bool) {
 		if isExit(req.Type) {
 			if open {

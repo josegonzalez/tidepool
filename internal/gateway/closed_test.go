@@ -367,19 +367,78 @@ func TestAnExitBeforeTheEndIsSeen(t *testing.T) {
 	for _, typ := range []string{"exit-status", "exit-signal"} {
 		t.Run(typ, func(t *testing.T) {
 			t.Parallel()
-			s := newClosedSession(t, newFakeTap())
-			close(s.fromUser)
-			s.due(limitEndWait)
-			s.try("how the command ended to be read", func() { s.fromServer <- &ssh.Request{Type: typ} })
-			// It waits for the output, and isn't taken for the session's end.
-			s.print("still open")
-			eventually(t, "the output to be seen", func() bool { return slices.Contains(s.tap.seen(), "out still open") })
-			s.clk.Advance(limitEndWait)
-			recv(t, "the session's end", s.tap.closed)
-			_ = s.out.Close()
-			close(s.fromServer)
-			recv(t, "the channel's end", s.done)
-			if got, want := s.tap.seen(), []string{"out still open", "server " + typ}; !slices.Equal(got, want) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newClosedSession(t, newFakeTap())
+				close(s.fromUser)
+				s.due(limitEndWait)
+				s.try("how the command ended to be read", func() { s.fromServer <- &ssh.Request{Type: typ} })
+				// It waits for the output, and isn't taken for the session's end.
+				synctest.Wait()
+				s.print("still open")
+				eventually(t, "the output to be seen", func() bool { return slices.Contains(s.tap.seen(), "out still open") })
+				s.clk.Advance(limitEndWait)
+				recv(t, "the session's end", s.tap.closed)
+				_ = s.out.Close()
+				close(s.fromServer)
+				recv(t, "the channel's end", s.done)
+				if got, want := s.tap.seen(), []string{"out still open", "server " + typ}; !slices.Equal(got, want) {
+					t.Errorf("seen %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// slowExit is a watch that is slow to record how the command ended.
+type slowExit struct {
+	SessionTap
+	release chan struct{}
+}
+
+func (s slowExit) Request(fromUser bool, typ string, payload []byte) error {
+	err := s.SessionTap.Request(fromUser, typ, payload)
+	if isExit(typ) {
+		<-s.release
+	}
+	return err
+}
+
+// A session stops counting, and its output being seen, though how its command
+// ended is still being recorded, which comes once and before the session's end.
+func TestTheEndDoesNotWaitForASlowExit(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]bool{"recorded by the end": false, "before the end": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := &Server{clock: clock.NewFake(time.Time{}), userSessions: map[string]int{"vera": 1}}
+			tap := newFakeTap()
+			slow := slowExit{SessionTap: tap.Open(t.Context(), TapInfo{}), release: make(chan struct{})}
+			let := sync.OnceFunc(func() { close(slow.release) })
+			t.Cleanup(let)
+			tp := &tapped{exit: &ssh.Request{Type: "exit-status"}, tap: connTap{SessionTap: slow, ss: &session{srv: srv, c: &conn{}},
+				slot: &SessionSlot{s: srv, userID: "vera", started: true}}}
+			saw := func() bool { return slices.Contains(tap.seen(), "server exit-status") }
+			if before {
+				go tp.sawExit()
+				eventually(t, "the exit status to be seen", saw)
+			}
+			go tp.close()
+			eventually(t, "the session to stop counting", func() bool { return srv.Sessions("vera") == 0 })
+			eventually(t, "the exit status to be seen", saw)
+			if _, err := (tapWriter{tp, io.Discard, tp.tap.Output}).Write([]byte("late")); !errors.Is(err, io.EOF) {
+				t.Errorf("output past the end: %v", err)
+			}
+			select {
+			case <-tap.closed:
+				t.Error("the end is recorded before the exit status")
+			default:
+			}
+			let()
+			recv(t, "the session's end", tap.closed)
+			if tp.sawExit() {
+				t.Error("the exit status is taken twice")
+			}
+			if got, want := tap.seen(), []string{"server exit-status"}; !slices.Equal(got, want) {
 				t.Errorf("seen %q, want %q", got, want)
 			}
 		})

@@ -212,13 +212,16 @@ type tapped struct {
 	// relayed is closed once both channels ended and nothing uses them any
 	// more, and letGo when end stops waiting for that. over is set once the
 	// session ended, after which its watch sees nothing. It is set under
-	// endMu, which goLive holds, so that no session goes live after. exit
-	// is how the command ended, which waits for the output before it; the
-	// watch sees it when the session ends before that. endMu guards it.
+	// endMu, which goLive holds, so that no session goes live after.
 	relayed, letGo chan struct{}
 	over           atomic.Bool
 	endMu          sync.Mutex
-	exit           *ssh.Request
+	// exit is how the command ended, which waits for the output before it;
+	// the watch sees it when the session ends before that. exitMu guards it,
+	// and is held while the watch looks at it, so that it is recorded before
+	// the session's end is.
+	exitMu sync.Mutex
+	exit   *ssh.Request
 	// userGone is set once the user's channel is closed, before that
 	// reaches the server; targetFirst when the server's side ended while
 	// the user's was open (targetEnded); byTap when the watch ended the
@@ -592,11 +595,14 @@ func early(req *ssh.Request) bool {
 	return false
 }
 
-// exited has the watch see req, how the command ended, unless it saw that, the
-// session is over or the watch ended it: then it isn't how the session did. It
-// reports whether the user may be told. endMu is held.
-func (t *tapped) exited(req *ssh.Request) bool {
-	if t.over.Load() || t.byTap.Load() {
+// sawExit has the watch see how the command ended, unless it saw that or ended
+// the session: then it isn't how the session did. It reports whether the user
+// may be told.
+func (t *tapped) sawExit() bool {
+	t.exitMu.Lock()
+	defer t.exitMu.Unlock()
+	req := t.exit
+	if req == nil || t.byTap.Load() {
 		return false
 	}
 	t.exit = nil
@@ -644,13 +650,15 @@ func (t *tapped) close() {
 		t.unbind()
 	}
 	t.endMu.Lock()
-	if t.exit != nil {
-		t.exited(t.exit)
-	}
 	t.over.Store(true)
 	t.endMu.Unlock()
-	// Watchers leave before the session's end is recorded.
+	// Watchers leave, and the session stops counting, before its end is
+	// recorded, which can be slow.
 	t.endLive()
+	if ct, ok := t.tap.(connTap); ok {
+		ct.release()
+	}
+	t.sawExit()
 	reason := EndTarget
 	if t.userGone.Load() && !t.byTap.Load() && !t.targetFirst.Load() {
 		reason = EndClient

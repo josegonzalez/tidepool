@@ -470,12 +470,20 @@ func (ct connTap) Close(reason string) {
 		if r := ct.slot.Reason(); r != "" {
 			reason = r
 		}
-		ct.slot.Close()
-		ct.ss.c.sessionEnded(ct.slot)
 	}
+	ct.release()
 	ct.SessionTap.Close(reason)
 	if ct.used != nil {
 		ct.used()
+	}
+}
+
+// release stops the slot, and with it the session's counting. It may be called
+// more than once.
+func (ct connTap) release() {
+	if ct.slot != nil {
+		ct.slot.Close()
+		ct.ss.c.sessionEnded(ct.slot)
 	}
 }
 
