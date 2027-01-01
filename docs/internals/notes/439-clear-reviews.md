@@ -35,7 +35,7 @@ Requests for remote forwards that were granted and refused had the same row, whi
 - The row of a remote forward doesn't say when it was canceled or whether it still listens. With `grant_expiry: continue`, a port can still be open after the access ended, and the review's number of sessions that still run leaves it out.
 - It repeats what the host said. On which addresses the host listens depends on its `GatewayPorts`.
 - The gateway doesn't ask the host for an answer that the client didn't want, since a host that never answers would hold up the connection.
-- `recordings list` shows such a row with the kind and a length of 0s, and not the answer.
+- `recordings list` shows such a row with the kind and the request's length, usually 0s, or "running" while the host hasn't answered. It doesn't show the answer.
 - The server's progress log and the search within a session on its page are put together in the browser, and aren't escaped there. The log's text is cleaned of control and format characters before it is stored.
 - `jobs list`, `recordings list` and the feed end what they shorten with dots, which a command can also end with. The whole command is on the job's or session's page and in `jobs show`. The jobs page says "shortened" beside the command.
 - Messages about a form that was refused, and a command's error messages, are Tidepool's own sentences. Where one quotes what was typed, it does so with Go's escapes.

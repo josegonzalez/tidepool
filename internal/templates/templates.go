@@ -68,6 +68,9 @@ var (
 	// ErrVersionConflict means the template's current version isn't the
 	// one the change was made from: someone else published since.
 	ErrVersionConflict = errors.New("templates: the template changed since it was read")
+	// ErrRenamed means the template's name isn't the one the change was made
+	// from.
+	ErrRenamed = errors.New("templates: the template was renamed since it was read")
 	// ErrInUse means a server that isn't terminated was made from the
 	// template, which then can't be deleted.
 	ErrInUse = errors.New("templates: a server uses the template")
@@ -674,6 +677,10 @@ type Change struct {
 	// another, so a page opened before someone else's publish can't undo
 	// it.
 	BaseVersion *int
+	// BaseName, when set, is the name the change was made from: a change to
+	// a template that has another answers ErrRenamed, as a rename makes no
+	// version.
+	BaseName *string
 }
 
 // Published is what a change did.
@@ -722,7 +729,8 @@ func changedKeys(before, after config.TemplateSettings, a, b config.TemplateSpec
 // resolved; publishing to it, or changing a declared template, answers
 // ErrConfigManaged. A spec equal to the current one publishes nothing,
 // and one made from another version than the current answers
-// ErrVersionConflict.
+// ErrVersionConflict. A change made from another name than the current
+// answers ErrRenamed.
 func (s *Service) Update(ctx context.Context, by, id string, c Change) (Published, error) {
 	if c.Name != nil {
 		if err := checkName(*c.Name); err != nil {
@@ -751,6 +759,9 @@ func (s *Service) Update(ctx context.Context, by, id string, c Change) (Publishe
 		}
 		if c.Spec != nil && c.BaseVersion != nil && *c.BaseVersion != t.Version {
 			return ErrVersionConflict
+		}
+		if c.BaseName != nil && *c.BaseName != t.Name {
+			return ErrRenamed
 		}
 		did := false
 		now := s.clock.Now().UTC()

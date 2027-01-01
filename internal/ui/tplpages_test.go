@@ -30,6 +30,8 @@ type editorSite struct {
 	h   http.Handler
 	mu  sync.Mutex
 	cfg *config.Config
+	// reading, when set, runs at each read of the configuration.
+	reading func()
 }
 
 func newEditorSite(t *testing.T) *editorSite {
@@ -42,7 +44,14 @@ func newEditorSite(t *testing.T) *editorSite {
 	logger := slog.New(slog.DiscardHandler)
 	fake := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	rec := audit.New(audit.Options{Store: s.st, Clock: fake, Logger: logger})
-	cfg := func() *config.Config { s.mu.Lock(); defer s.mu.Unlock(); return s.cfg }
+	cfg := func() *config.Config {
+		if s.reading != nil {
+			s.reading()
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.cfg
+	}
 	s.svc = templates.New(templates.Options{Store: s.st, Recorder: rec, Clock: fake, Logger: logger, Config: cfg})
 	u, err := New(Options{Logger: logger, Templates: s.svc, Config: cfg})
 	if err != nil {
@@ -194,6 +203,7 @@ func TestTemplatePages(t *testing.T) {
 	// Publishing a change, resetting a field to inherit and renaming.
 	next := editorForm(tpl.Settings.FlatValues())
 	next.Set("name", "golang")
+	next.Set("base_name", "go-dev")
 	next.Set("f.idle_timeout", "3h")
 	next.Set("f.recording", "output_input")
 	next.Set("inherit", "regions")
@@ -251,6 +261,7 @@ func TestTemplatePages(t *testing.T) {
 	}
 	clash := editorForm(got.Settings.FlatValues())
 	clash.Set("name", "rust")
+	clash.Set("base_name", "golang")
 	expectPage(t, s.send(http.MethodPost, page, clash), http.StatusConflict, "Another template has that name", `value="rust"`, `aria-describedby="editor-error"`)
 
 	// A declared template is read-only; the database one it hides can
@@ -269,8 +280,7 @@ func TestTemplatePages(t *testing.T) {
 	expectPage(t, s.send(http.MethodGet, "/admin/templates", nil), http.StatusOK, "hidden by configuration", "configuration file")
 	declared := editorForm(cfg.TemplateBase().FlatValues())
 	expectPage(t, s.send(http.MethodPost, "/admin/templates/config:golang", declared), http.StatusConflict, "managed in the configuration file")
-	renamed := editorForm(got.Settings.FlatValues())
-	renamed.Set("name", "golang-old")
+	renamed := url.Values{"name": {"golang-old"}, "base_name": {"golang"}, "base_version": {"2"}}
 	expectRedirect(t, s.send(http.MethodPost, page, renamed), page+"?renamed=1")
 	expectPage(t, s.send(http.MethodGet, page+"?renamed=1", nil), http.StatusOK, "Renamed the template.")
 	if hidden, _ := s.svc.Get(t.Context(), tpl.ID); hidden.Name != "golang-old" || hidden.Version != 2 {

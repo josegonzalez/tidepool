@@ -210,6 +210,33 @@ test.describe("a stale page", () => {
     await expect(page.getByLabel("Image", { exact: true })).toHaveValue("mine");
     await expect(page.getByRole("link", { name: "Open the current version" })).toBeVisible();
   });
+
+  test("can't undo a rename, also when sent again", async ({ page, request }) => {
+    const name = await create(page, "renamed");
+    const id = page.url().match(/templates\/([A-Z0-9]+)/)[1];
+    const answer = await request.patch(`/api/admin/templates/${id}`, { data: { name: name + "-now" } });
+    expect(answer.status()).toBe(200);
+    await page.getByLabel("Image", { exact: true }).fill("mine");
+    for (const again of [false, true]) {
+      await page.getByRole("button", { name: "Publish v2" }).click();
+      const dialog = page.getByRole("dialog");
+      const policy = dialog.getByLabel("Apply policy changes to running servers");
+      await expect(policy).toBeChecked({ checked: again });
+      await policy.check();
+      const refused = page.waitForResponse((r) => r.request().method() === "POST" && r.status() === 409);
+      await dialog.getByRole("button", { name: "Publish", exact: true }).click();
+      await refused;
+      await expect(dialog).toBeHidden();
+      await page.waitForFunction(() => window.Alpine !== undefined);
+      await expect(page.getByRole("alert")).toContainText("someone renamed the template since you opened this page");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Template: ${name}-now`);
+      await expect(page.getByLabel("Name", { exact: true })).toHaveValue(name);
+      await expect(page.getByLabel("Image", { exact: true })).toHaveValue("mine");
+      await expect(page.locator(".tpl-changes")).toHaveText("1 unpublished change");
+    }
+    const now = await (await request.get(`/api/admin/templates/${id}`)).json();
+    expect([now.name, now.version]).toEqual([name + "-now", 1]);
+  });
 });
 
 for (const theme of ["light", "dark"]) {

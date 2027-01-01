@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -101,23 +102,43 @@ func (s HostProfileSpec) Keys() []string {
 // UnknownKeys returns the dotted keys in the spec that are no host profile
 // field, sorted: another version of Tidepool may have set them.
 func (s HostProfileSpec) UnknownKeys() []string {
+	return unknownKeys(hostProfileType, s.Map(), true)
+}
+
+// UnknownKeys returns the dotted keys in the spec that are no template
+// field, sorted; one in a list names the entry, as home_files[0].owner. A
+// group with a value of another kind is known, and a problem of its own.
+func (s TemplateSpec) UnknownKeys() []string {
+	return unknownKeys(reflect.TypeFor[TemplateSettings](), s.Map(), false)
+}
+
+// unknownKeys lists the keys of m that the settings type t doesn't have, and
+// with badGroups the groups whose value is no object too.
+func unknownKeys(t reflect.Type, m map[string]any, badGroups bool) []string {
 	var out []string
-	unknownKeys(hostProfileType, "", s.Map(), &out)
+	addUnknown(t, "", m, badGroups, &out)
 	sort.Strings(out)
 	return out
 }
 
-func unknownKeys(t reflect.Type, prefix string, m map[string]any, out *[]string) {
+func addUnknown(t reflect.Type, prefix string, m map[string]any, badGroups bool, out *[]string) {
 	fields := specFields(t)
 	for k, v := range m {
 		f, known := fields[k]
 		group := known && f.Type.Kind() == reflect.Struct && !isText(f.Type)
 		sub, isObject := v.(map[string]any)
+		list, _ := v.([]any)
 		switch {
 		case group && isObject:
-			unknownKeys(f.Type, prefix+k+".", sub, out)
-		case group || !known:
+			addUnknown(f.Type, prefix+k+".", sub, badGroups, out)
+		case group && badGroups || !known:
 			*out = append(*out, prefix+k)
+		case f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Struct && !isText(f.Type.Elem()):
+			for i, e := range list {
+				if entry, ok := e.(map[string]any); ok {
+					addUnknown(f.Type.Elem(), fmt.Sprintf("%s%s[%d].", prefix, k, i), entry, badGroups, out)
+				}
+			}
 		}
 	}
 }

@@ -37,3 +37,9 @@
 
 {{/* What says that an input of the field is wrong, and points at why. */}}
 {{define "editor-invalid"}}{{if .Error}} aria-invalid="true" aria-describedby="err-{{.Key}}"{{end}}{{end}}
+
+{{/* The fields that a version sets and this version of Tidepool doesn't know,
+     by their keys. The host profile's dialog lists each data-unknown. */}}
+{{define "editor-unknown"}}{{if .}}
+  <p class="notice notice-warn">It sets fields that this version of Tidepool doesn't know: {{range $i, $k := .}}{{if $i}}, {{end}}<code data-unknown="{{named $k}}">{{named $k}}</code>{{end}}. Publishing removes them.</p>
+{{- end}}{{end}}
