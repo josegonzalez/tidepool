@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ const LiveRoute = "/api/sessions/{id}/live"
 // Watcher is a live session's watcher (gateway.Watcher).
 type Watcher interface {
 	Next(ctx context.Context) (gateway.LiveEvent, error)
-	Write(p []byte) (int, error)
+	Send(ctx context.Context, p []byte) error
 	Close()
 	Reason() string
 	Writable() bool
@@ -161,6 +162,10 @@ func serveLive(w http.ResponseWriter, r *http.Request, o Options) {
 // refuses stops the relay without ending the watch, which the gateway
 // ends with its reason (the session's input closed, or the session
 // ended), for the page to say.
+//
+// The browser is read while its input waits for the session, so that its
+// leaving is seen. Nothing is handed on once it left or broke a limit, and
+// what waits for its turn then is given up.
 func relayLiveInput(ctx context.Context, ws *websocket.Conn, wt Watcher, msgs <-chan browserMessage, o Options,
 	alive func(context.Context), cancel func()) {
 	refused := false
@@ -170,28 +175,83 @@ func relayLiveInput(ctx context.Context, ws *websocket.Conn, wt Watcher, msgs <-
 		}
 	}()
 	input := newLimiter(o.InputRate, o.InputBurst, o.Clock)
+	typing, stop := context.WithCancel(ctx)
+	defer stop()
+	out := newSender(int(o.InputBurst), func(p []byte) error { return wt.Send(typing, p) })
 	for {
 		var m browserMessage
 		select {
 		case m = <-msgs:
+		case err := <-out.sent:
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				refused = true
+				return
+			}
+			out.next()
+			continue
 		case <-ctx.Done():
 			return
 		}
 		if m.typ != websocket.MessageBinary {
+			stop()
 			_ = ws.Close(websocket.StatusUnsupportedData, "unknown message")
 			return
 		}
-		if !input.allow(float64(len(m.msg) + messageCost)) {
+		if !input.allow(float64(len(m.msg)+messageCost)) || wt.Writable() && !out.add(m.msg) {
+			stop()
 			_ = ws.Close(websocket.StatusPolicyViolation, "too much input")
 			return
 		}
-		if !wt.Writable() {
-			continue
-		}
-		alive(ctx)
-		if _, err := wt.Write(m.msg); err != nil {
-			refused = true
-			return
+		if wt.Writable() {
+			alive(ctx)
 		}
 	}
+}
+
+// sender sends what a browser types, one message at a time, while its user
+// goes on reading the browser: each result comes on sent, after which they
+// call next.
+type sender struct {
+	send func(p []byte) error
+	sent chan error
+	// waiting are the messages not sent yet, the first of which is being
+	// sent. They take held of at most most bytes, a message messageCost
+	// besides its own.
+	waiting    [][]byte
+	held, most int
+}
+
+func newSender(most int, send func(p []byte) error) *sender {
+	return &sender{send: send, sent: make(chan error, 1), most: most}
+}
+
+// add has p sent after what waits, or reports that too much does.
+func (s *sender) add(p []byte) bool {
+	if s.held+len(p)+messageCost > s.most {
+		return false
+	}
+	s.held += len(p) + messageCost
+	// What it was read into can be far bigger than it is.
+	s.waiting = append(s.waiting, bytes.Clone(p))
+	if len(s.waiting) == 1 {
+		s.start()
+	}
+	return true
+}
+
+// next lets go of the message that was sent, and sends the one after it.
+func (s *sender) next() {
+	s.held -= len(s.waiting[0]) + messageCost
+	s.waiting[0], s.waiting = nil, s.waiting[1:]
+	if len(s.waiting) > 0 {
+		s.start()
+	}
+}
+
+func (s *sender) start() {
+	p := s.waiting[0]
+	go func() { s.sent <- s.send(p) }()
 }

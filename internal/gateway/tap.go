@@ -258,11 +258,11 @@ type tapped struct {
 	// the connection's hop, before which their side isn't closed
 	// (holdHostSessions).
 	told atomic.Pointer[chan struct{}]
-	// upMu is held by whoever writes to the server (send), and upErr is why
+	// input is the turn of whoever writes to the server (send), and upErr is why
 	// a write failed, after which there are no more. upEOF is set once the
 	// user's input ended, after which a joiner's isn't passed on. The server
 	// is told a little later, after the requests before it (relay).
-	upMu  sync.Mutex
+	input inputTurn
 	upErr error
 	upEOF atomic.Bool
 	// notices are the notices waiting to be written, in order, by one
@@ -468,7 +468,7 @@ func (w userInput) Write(p []byte) (int, error) {
 	if len(in) == 0 {
 		return len(p), nil
 	}
-	if err := t.send(in, func() bool { return false }); err != nil {
+	if err := t.send(context.Background(), in, nil); err != nil {
 		if t.cut() {
 			t.short.Store(true)
 		}
@@ -477,16 +477,53 @@ func (w userInput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// send passes input to the server, the user's or a joiner's, once the watch
-// saw it. One is sent at a time, whole: golang.org/x/crypto/ssh keeps one
+// inputTurn is a lock whose wait can be given up.
+type inputTurn struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (i *inputTurn) lock() chan struct{} {
+	i.once.Do(func() { i.held = make(chan struct{}, 1) })
+	return i.held
+}
+
+// take waits for the turn, and reports whether it has it: a or b, when closed,
+// ends the wait.
+func (i *inputTurn) take(a, b <-chan struct{}) bool {
+	select {
+	case i.lock() <- struct{}{}:
+		return true
+	case <-a:
+	case <-b:
+	}
+	return false
+}
+
+func (i *inputTurn) give() { <-i.lock() }
+
+// send passes input to the server, the user's or that of the joiner w, once the
+// watch saw it. One is sent at a time, whole: golang.org/x/crypto/ssh keeps one
 // packet for all writes to a channel, and what is recorded is in the order
 // in which it is sent. A server that doesn't read holds up the others' input,
-// which it doesn't read either, but nothing else: no more may wait for upMu
+// which it doesn't read either, but nothing else: no more may wait for a turn
 // without a limit. Input isn't sent (io.ErrClosedPipe) once the session is
-// ending or over, the connection is cut off or over says so, also when that
-// comes while it waits for its turn.
-func (t *tapped) send(p []byte, over func() bool) error {
-	refused := func() bool { return t.byTap.Load() || t.over.Load() || t.cut() || over() }
+// ending or over or the connection is cut off, also when that comes while it
+// waits for its turn.
+//
+// A joiner's isn't either once they are gone: ctx ended, as their page or
+// connection did, or they left or lost their access, or the user's input
+// ended. The first two end the wait too. Whether they are gone is decided once,
+// when their turn has come and before anything is recorded: what is recorded
+// is then sent, though they leave meanwhile.
+func (t *tapped) send(ctx context.Context, p []byte, w *Watcher) error {
+	var left <-chan struct{}
+	if w != nil {
+		left = w.gone
+	}
+	refused := func() bool {
+		return t.byTap.Load() || t.over.Load() || t.cut() || w != nil && (ctx.Err() != nil || w.left() || t.upEOF.Load())
+	}
 	if refused() {
 		return io.ErrClosedPipe
 	}
@@ -494,10 +531,12 @@ func (t *tapped) send(p []byte, over func() bool) error {
 	if ct, ok := t.tap.(connTap); ok && ct.slot != nil {
 		ct.slot.Input()
 	}
-	t.upMu.Lock()
+	if !t.input.take(ctx.Done(), left) {
+		return io.ErrClosedPipe
+	}
 	if t.upErr != nil || refused() {
 		err := t.upErr
-		t.upMu.Unlock()
+		t.input.give()
 		if err == nil {
 			err = io.ErrClosedPipe
 		}
@@ -505,18 +544,18 @@ func (t *tapped) send(p []byte, over func() bool) error {
 	}
 	err := t.tap.Input(p)
 	if err != nil {
-		t.upMu.Unlock()
+		t.input.give()
 		t.end(err)
 		return err
 	}
 	if t.over.Load() {
 		// It ended while the input was recorded.
-		t.upMu.Unlock()
+		t.input.give()
 		return io.ErrClosedPipe
 	}
 	_, err = t.up.Write(p)
 	t.upErr = err
-	t.upMu.Unlock()
+	t.input.give()
 	return err
 }
 

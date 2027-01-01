@@ -198,10 +198,15 @@ func TestBlockedInputHoldsUpNoEnd(t *testing.T) {
 				}
 				if c.status != 0 {
 					err := recv(t, "the session's end", b.tm.done)
-					if ee := (*ssh.ExitError)(nil); errors.As(err, &ee) != (c.status > 0) || ee != nil && ee.ExitStatus() != c.status {
+					if c.status < 0 {
+						if missing := (*ssh.ExitMissingError)(nil); !errors.As(err, &missing) {
+							t.Errorf("the session ended with %v, want no status", err)
+						}
+					} else if ee := (*ssh.ExitError)(nil); !errors.As(err, &ee) || ee.ExitStatus() != c.status {
 						t.Errorf("the session ended with %v, want status %d", err, c.status)
 					}
-					b.tap.waitClosed(t)
+					// The first shell's recording may close too.
+					eventually(t, "the blocked session's recording to close", func() bool { return b.tap.hasClosed(b.id) })
 					want = full
 				} else {
 					b.read()
@@ -220,6 +225,151 @@ func TestBlockedInputHoldsUpNoEnd(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A joiner's keys that already wait for their turn when the user's input ends
+// are neither sent nor recorded.
+func TestWaitingKeysAtTheInputsEnd(t *testing.T) {
+	t.Parallel()
+	b := newBlockedLive(t, false)
+	late := b.queue(b.other, "late")
+	_ = b.tm.in.Close()
+	eventually(t, "the input's end", b.tp.upEOF.Load)
+	b.read()
+	if err := recv(t, "what waited", late); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("what waited: %v", err)
+	}
+	if got := recv(t, "what the server got", b.got); got != full {
+		t.Errorf("the server got %d bytes, want %d", len(got), len(full))
+	}
+	if in := b.tap.input(); in != full {
+		t.Errorf("recorded %d bytes, want %d", len(in), len(full))
+	}
+}
+
+// wantOnlyFull has the server read, and fails unless full is all it got and
+// all that was recorded.
+func (b *blockedLive) wantOnlyFull() {
+	b.t.Helper()
+	b.read()
+	_ = b.tm.in.Close()
+	if got := recv(b.t, "what the server got", b.got); got != full {
+		b.t.Errorf("the server got %d bytes, want %d", len(got), len(full))
+	}
+	if in := b.tap.input(); in != full {
+		b.t.Errorf("recorded %d bytes, want %d", len(in), len(full))
+	}
+}
+
+// What a joiner typed and waits for its turn is given up at once when they
+// leave, lose their access or their page or connection ends, though the server
+// still reads nothing: it is neither sent nor recorded.
+func TestAWaitingJoinerWhoIsGone(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		end func(b *blockedLive, hangUp func())
+		// reason is why the joiner left. One whose page or connection ended
+		// is still there: that ends the watch, apart from this.
+		reason string
+		left   bool
+	}{
+		"left":      {func(b *blockedLive, _ func()) { b.other.Close() }, "", true},
+		"no access": {func(b *blockedLive, _ func()) { b.gw.stopWatchers(b.vera.ID, "", leaveReasonAccess) }, leaveReasonAccess, true},
+		"hung up":   {func(_ *blockedLive, hangUp func()) { hangUp() }, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBlockedLive(t, false)
+			ctx, hangUp := context.WithCancel(t.Context())
+			defer hangUp()
+			late := b.queue(writerFunc(func(p []byte) error { return b.other.Send(ctx, p) }), "late")
+			c.end(b, hangUp)
+			if err := recv(t, "what waited to be given up", late); !errors.Is(err, io.ErrClosedPipe) {
+				t.Errorf("what waited: %v", err)
+			}
+			if b.other.left() != c.left || b.other.Reason() != c.reason {
+				t.Errorf("left %v for %q, want %v for %q", b.other.left(), b.other.Reason(), c.left, c.reason)
+			}
+			b.wantOnlyFull()
+		})
+	}
+}
+
+// writerFunc is an io.Writer of what sends.
+type writerFunc func(p []byte) error
+
+func (f writerFunc) Write(p []byte) (int, error) { return len(p), f(p) }
+
+// endedCtx is a context that ended, which nobody was told of yet.
+type endedCtx struct{ context.Context }
+
+func (endedCtx) Err() error { return context.Canceled }
+
+// A joiner whose turn comes as they are gone, before the wait for it noticed,
+// has nothing recorded or sent. One who is gone only once what they typed is
+// being recorded has it sent, as it is in the recording.
+func TestAJoinerIsGoneAsTheirTurnComes(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		gone func(tp *tapped, w *Watcher) context.Context
+		sent string
+	}{
+		"hung up": {func(*tapped, *Watcher) context.Context { return endedCtx{t.Context()} }, ""},
+		"left":    {func(_ *tapped, w *Watcher) context.Context { w.done = true; return t.Context() }, ""},
+		"the user's input ended": {func(tp *tapped, _ *Watcher) context.Context {
+			tp.upEOF.Store(true)
+			return t.Context()
+		}, ""},
+		"hung up while it is recorded": {func(tp *tapped, _ *Watcher) context.Context {
+			ctx, hangUp := context.WithCancel(t.Context())
+			tp.tap = heldTap{during: hangUp}
+			return ctx
+		}, "keys"},
+		"left while it is recorded": {func(tp *tapped, w *Watcher) context.Context {
+			tp.tap = heldTap{during: func() { w.stop("") }}
+			return t.Context()
+		}, "keys"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := &keptChannel{}
+			tp := &tapped{up: up, tap: heldTap{during: func() { t.Error("it is recorded") }}}
+			w := &Watcher{ls: &liveSession{t: tp}, req: JoinRequest{Write: true}, gone: make(chan struct{}), wake: make(chan struct{}, 1)}
+			if err := w.Send(c.gone(tp, w), []byte("keys")); (err == nil) != (c.sent != "") {
+				t.Errorf("Send: %v", err)
+			}
+			if got := up.String(); got != c.sent {
+				t.Errorf("sent %q, want %q", got, c.sent)
+			}
+		})
+	}
+}
+
+// What a joiner through the gateway typed is given up as their connection
+// ends, also while the server reads nothing.
+func TestAWaitingSSHJoinerHangsUp(t *testing.T) {
+	t.Parallel()
+	b := newBlockedLive(t, false)
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	in := &joinInput{in: startInput(pr), withdraw: func() {}}
+	defer in.in.close()
+	in.joined(b.other)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	done := make(chan struct{})
+	typed := b.lastInput()
+	b.clock.Advance(time.Millisecond)
+	go func() { defer close(done); in.relay(ctx) }()
+	if _, err := io.WriteString(pw, "late"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "what is typed to wait", func() bool { return b.lastInput().After(typed) })
+	hangUp()
+	recv(t, "the joiner's input to end", done)
+	if why := ended(t, b.other); why != "" {
+		t.Errorf("the joiner left for %q", why)
+	}
+	b.wantOnlyFull()
 }
 
 // While a joiner's input is blocked, the user can still answer a request to

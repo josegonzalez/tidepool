@@ -707,7 +707,7 @@ func TestWaitingJoinerKeysDropped(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		in.relay()
+		in.relay(t.Context())
 	}()
 	in.in.data <- second
 	write("after\r")

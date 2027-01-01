@@ -714,7 +714,7 @@ func (ls *liveSession) tell(msg string) { ls.t.notice(msg) }
 // join adds a watcher for r once it may join.
 func (ls *liveSession) join(ctx context.Context, r JoinRequest, silent bool) (*Watcher, error) {
 	s := ls.srv
-	w := &Watcher{ls: ls, req: r, silent: silent, wake: make(chan struct{}, 1), started: s.clock.Now()}
+	w := &Watcher{ls: ls, req: r, silent: silent, wake: make(chan struct{}, 1), gone: make(chan struct{}), started: s.clock.Now()}
 	ls.mu.Lock()
 	switch {
 	case ls.ended:
@@ -906,6 +906,8 @@ type Watcher struct {
 	silent  bool
 	started time.Time
 	wake    chan struct{}
+	// gone is closed once the watch ended.
+	gone chan struct{}
 
 	mu     sync.Mutex
 	events []LiveEvent
@@ -951,6 +953,7 @@ func (w *Watcher) stop(why string) {
 		return
 	}
 	w.done, w.why = true, why
+	close(w.gone)
 	if why == leaveReasonBehind {
 		w.events, w.size = nil, 0
 	}
@@ -993,25 +996,23 @@ func (w *Watcher) Reason() string {
 	return w.why
 }
 
-// ErrReadOnly is Write's error for a view-only watcher.
+// ErrReadOnly is Send's error for a view-only watcher.
 var ErrReadOnly = errors.New("gateway: the watcher joined view-only")
 
-// Write sends a read-write joiner's input to the server, seen by the
+// Send sends a read-write joiner's input to the server, seen by the
 // session's watch as the session user's is; io.ErrClosedPipe once the
 // joiner left, the session user's input ended, which ends the server's, the
-// watch ended the session, or the gateway cut their connection off.
-func (w *Watcher) Write(p []byte) (int, error) {
+// watch ended the session, or the gateway cut their connection off. ctx ends
+// once the joiner is gone: input that waits then isn't sent.
+func (w *Watcher) Send(ctx context.Context, p []byte) error {
 	if !w.req.Write {
-		return 0, ErrReadOnly
+		return ErrReadOnly
 	}
-	t := w.ls.t
-	if err := t.send(p, func() bool { return t.upEOF.Load() || w.left() }); err != nil {
-		if errors.Is(err, io.ErrClosedPipe) {
-			w.ls.leave(w, leaveReasonInput)
-		}
-		return 0, err
+	err := w.ls.t.send(ctx, p, w)
+	if errors.Is(err, io.ErrClosedPipe) && ctx.Err() == nil {
+		w.ls.leave(w, leaveReasonInput)
 	}
-	return len(p), nil
+	return err
 }
 
 // left reports whether the watch ended.

@@ -41,6 +41,8 @@ type fakeTap struct {
 	ids   []string
 	// hold, when set, keeps a signal from the user until it is closed.
 	hold chan struct{}
+	// ended are the ids of the sessions that closed.
+	ended []string
 }
 
 func newFakeTap() *fakeTap {
@@ -169,7 +171,22 @@ func (s *fakeSessionTap) Answered(answer string, port uint32) {
 	s.f.record(fmt.Sprintf("answer %s %d", answer, port))
 }
 
-func (s *fakeSessionTap) Close(reason string) { s.f.closed <- reason }
+func (s *fakeSessionTap) Close(reason string) {
+	s.mu.Lock()
+	id := s.id
+	s.mu.Unlock()
+	s.f.mu.Lock()
+	s.f.ended = append(s.f.ended, id)
+	s.f.mu.Unlock()
+	s.f.closed <- reason
+}
+
+// hasClosed reports whether the session with the id closed.
+func (f *fakeTap) hasClosed(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.ended, id)
+}
 
 func (f *fakeTap) waitClosed(t *testing.T) string {
 	t.Helper()

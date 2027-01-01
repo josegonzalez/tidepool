@@ -8,12 +8,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/josegonzalez/tidepool/internal/api/apitest"
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/gateway"
 )
 
@@ -33,6 +35,10 @@ type fakeWatcher struct {
 	// each write's error.
 	wrote    chan struct{}
 	writeErr error
+	// sending, when set, gets each write's context before it is made, which
+	// waits for hold.
+	sending chan context.Context
+	hold    chan struct{}
 }
 
 func newFakeWatcher(write bool) *fakeWatcher {
@@ -52,7 +58,11 @@ func (f *fakeWatcher) Next(ctx context.Context) (gateway.LiveEvent, error) {
 	}
 }
 
-func (f *fakeWatcher) Write(p []byte) (int, error) {
+func (f *fakeWatcher) Send(ctx context.Context, p []byte) error {
+	if f.sending != nil {
+		f.sending <- ctx
+		<-f.hold
+	}
 	f.mu.Lock()
 	f.in.Write(p)
 	err := f.writeErr
@@ -61,10 +71,7 @@ func (f *fakeWatcher) Write(p []byte) (int, error) {
 	case f.wrote <- struct{}{}:
 	default:
 	}
-	if err != nil {
-		return 0, err
-	}
-	return len(p), nil
+	return err
 }
 
 func (f *fakeWatcher) Close()         { f.once.Do(func() { close(f.closed) }) }
@@ -292,5 +299,149 @@ func TestLiveRefusesOtherOrigins(t *testing.T) {
 	resp := apitest.New(t).Send(t, l.srv.Client(), req)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(resp.Body), "cross_origin") {
 		t.Errorf("cross-origin: %d %s", resp.StatusCode, resp.Body)
+	}
+}
+
+// typedLive is relayLiveInput for a joiner whose session takes one message
+// each time take is called, and whose input has room for three keys.
+type typedLive struct {
+	w      *fakeWatcher
+	msgs   chan browserMessage
+	alive  func()
+	leave  func()
+	ended  chan struct{}
+	gaveUp bool
+}
+
+// newTypedLive returns a typedLive, in a synctest bubble.
+func newTypedLive(t *testing.T) *typedLive {
+	t.Helper()
+	l := &typedLive{w: newFakeWatcher(true), msgs: make(chan browserMessage), alive: func() {}, ended: make(chan struct{})}
+	l.w.sending, l.w.hold = make(chan context.Context, 8), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	l.leave = cancel
+	t.Cleanup(cancel)
+	go func() {
+		defer close(l.ended)
+		relayLiveInput(ctx, nil, l.w, l.msgs, Options{InputRate: 1e9, InputBurst: 3 * (1 + messageCost), Clock: clock.New()},
+			func(context.Context) { l.alive() }, func() { l.gaveUp = true; cancel() })
+	}()
+	return l
+}
+
+func (l *typedLive) typed(s string) { l.msgs <- browserMessage{websocket.MessageBinary, []byte(s)} }
+
+// take has the session take the message that it was given.
+func (l *typedLive) take() { l.w.hold <- struct{}{}; synctest.Wait() }
+
+// Input waits in order while the session takes none, and the browser is read
+// all the while.
+func TestLiveInputWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l := newTypedLive(t)
+		for _, s := range []string{"a", "b", "c"} {
+			l.typed(s)
+			time.Sleep(time.Second)
+		}
+		synctest.Wait()
+		if n := len(l.w.sending); n != 1 {
+			t.Errorf("%d messages are given to the session at once", n)
+		}
+		for range 3 {
+			l.take()
+		}
+		if got := l.w.input(); got != "abc" {
+			t.Errorf("the session got %q", got)
+		}
+		l.leave()
+		<-l.ended
+	})
+}
+
+// Nothing more is given to the session once the browser left, also when the
+// session takes what it has at the same moment. The one it has is told.
+func TestLiveLeavingWhileInputWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l := newTypedLive(t)
+		l.typed("a")
+		l.typed("b")
+		synctest.Wait()
+		has := <-l.w.sending
+		release := make(chan struct{})
+		l.alive = func() { <-release }
+		l.typed("c")
+		synctest.Wait()
+		// The relay is held here, so that it learns of both at once.
+		l.w.hold <- struct{}{}
+		l.leave()
+		synctest.Wait()
+		close(release)
+		<-l.ended
+		synctest.Wait()
+		if has.Err() == nil {
+			t.Error("the message that the session has isn't told")
+		}
+		if n := len(l.w.sending); n != 0 || l.w.input() != "a" {
+			t.Errorf("%d more are given to the session, which got %q", n, l.w.input())
+		}
+		if !l.gaveUp {
+			t.Error("the watch isn't ended")
+		}
+	})
+}
+
+// A browser that sends more than may wait, or what it may not, is closed, and
+// what waits is given up before it is told. What the session has counts until
+// it was taken.
+func TestLiveTooMuchWaitingInput(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		typ  websocket.MessageType
+		want websocket.StatusCode
+	}{"one key too many": {websocket.MessageBinary, websocket.StatusPolicyViolation},
+		"a text message": {websocket.MessageText, websocket.StatusUnsupportedData}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newFakeWatcher(true)
+			w.sending, w.hold = make(chan context.Context, 8), make(chan struct{})
+			defer close(w.hold)
+			l := &liveHarness{}
+			took := make(chan struct{}, 8)
+			l.harness = newHarness(t, vera, func(o *Options) {
+				o.InputRate, o.InputBurst = 1e9, 3*(1+messageCost)
+				o.Join = func(context.Context, gateway.JoinRequest) (Watcher, error) { return w, nil }
+				o.KeepAlive = func(*auth.Principal) func(context.Context) {
+					return func(context.Context) { took <- struct{}{} }
+				}
+			})
+			ws := l.dialLive("?mode=write")
+			expectText(t, ws, `{"type":"joined","write":true,"user":"vera","server":"brave-otter"}`)
+			var has context.Context
+			for i := range 4 {
+				if i == 3 {
+					// The session takes the first, and gets the second.
+					<-w.sending
+					w.hold <- struct{}{}
+					has = <-w.sending
+				}
+				write(t, ws, websocket.MessageBinary, "k")
+				select {
+				case <-took:
+				case <-time.After(10 * time.Second):
+					t.Fatal("a key that has room isn't taken")
+				}
+				// The rate gives its room back at once.
+				l.clock.Advance(time.Millisecond)
+			}
+			write(t, ws, c.typ, "k")
+			if st := closedWith(t, ws); st != c.want {
+				t.Errorf("closed with %v, want %v", st, c.want)
+			}
+			if has.Err() == nil {
+				t.Error("what waits isn't given up")
+			}
+		})
 	}
 }
