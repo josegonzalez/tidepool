@@ -997,6 +997,8 @@ func newEnforceEnv(t *testing.T) *enforceEnv {
 		return offeringSSHD(key, func() []string { return e.m.Offers(sshdPort) })(ctx, n, addr)
 	}
 	run(t, a)
+	// Enrolled before the clock moves, which could take the token past its TTL.
+	eventually(t, "the tunnel", func() bool { return e.hub.Len() > 0 })
 	return e
 }
 

@@ -1136,8 +1136,8 @@ func TestRestartKeepsClosed(t *testing.T) {
 		e.setPlan(http.StatusOK, string(b))
 		a := e.newHostAgent(t, e.s.stateDir, "web1", e.a.boot.steps.sys)
 		a.dialSSHD = e.a.dialSSHD
-		n := e.reloads()
-		run(t, a)
+		// It is enrolled, and the new token isn't for it.
+		a.enroll.FixedToken = true
 		checks := func() (n int) {
 			for _, c := range e.m.Ran() {
 				if strings.HasPrefix(c, "sshd -T") {
@@ -1146,17 +1146,31 @@ func TestRestartKeepsClosed(t *testing.T) {
 			}
 			return n
 		}
-		for range 4 {
-			was := checks()
-			e.advanceUntil(t, "a plan", planEvery, func() bool { return checks() > was })
+		n, was := e.reloads(), checks()
+		// over waits for a plan and its end, so that the clock moves on, and
+		// sshd's settings change, only between plans.
+		over := func(what string) {
+			t.Helper()
+			eventually(t, what, func() bool { return checks() > was && a.hostSettings.TryLock() })
+			defer a.hostSettings.Unlock()
+			was = checks()
+		}
+		run(t, a)
+		over("the first plan")
+		for range 3 {
+			e.clock.Advance(planEvery)
+			over("another plan")
 		}
 		if e.reloads() != n || len(e.m.Offers(sshdPort)) != 1 {
 			t.Errorf("stuck %v: %d reloads, sshd offers %q", stuck, e.reloads()-n, e.m.Offers(sshdPort))
 		}
 		e.cut(SSHDConfig, letsIn)
-		e.advanceUntil(t, "a reload", planEvery, func() bool { return e.reloads() > n && e.s.loaded() && !e.s.unseen() && !e.s.unanswered() })
-		if e.reloads() != n+1 {
-			t.Errorf("stuck %v, once it is gone: %d reloads", stuck, e.reloads()-n)
+		for _, what := range []string{"the plan that reloads", "the plan after it"} {
+			e.clock.Advance(planEvery)
+			over(what)
+			if got := e.reloads() - n; got != 1 || !e.s.loaded() || e.s.unseen() || e.s.unanswered() {
+				t.Errorf("stuck %v, %s: %d reloads, read %v, not seen %v, unanswered %v", stuck, what, got, e.s.loaded(), e.s.unseen(), e.s.unanswered())
+			}
 		}
 	}
 }
