@@ -143,6 +143,9 @@ var (
 		Message: "session ended: your client sent a signal, a break or a change of the terminal's size that can't be recorded, and your access needs them recorded"}
 	refuseStart = &gateway.Refusal{Code: "session_failed",
 		Message: "the gateway couldn't start the session; try again in a moment"}
+	// errEnded refuses what comes after a session's Close, which nothing
+	// would record.
+	errEnded = errors.New("recording: the session has ended")
 )
 
 // ErrNotFound means there is no such session or recording.

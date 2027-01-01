@@ -211,9 +211,17 @@ type tapped struct {
 	ended    sync.Once
 	// relayed is closed once both channels ended and nothing uses them any
 	// more, and letGo when end stops waiting for that. over is set once the
-	// watch was told the session ended, after which it sees nothing.
+	// session ended, after which its watch sees nothing. It is set under
+	// endMu, which goLive holds, so that no session goes live after.
 	relayed, letGo chan struct{}
 	over           atomic.Bool
+	endMu          sync.Mutex
+	// exit is how the command ended, which waits for the output before it;
+	// the watch sees it when the session ends before that. Whoever takes it,
+	// under endMu, has the watch see it. seeing is held while the relay does,
+	// so that it is recorded before the session's end is.
+	exit   *ssh.Request
+	seeing sync.Mutex
 	// userGone is set once the user's channel is closed, before that
 	// reaches the server; targetFirst when the server's side ended while
 	// the user's was open (targetEnded); byTap when the watch ended the
@@ -435,8 +443,14 @@ func (w tapWriter) Write(p []byte) (int, error) {
 		ls.output(p)
 	}
 	n, err := w.dst.Write(p)
-	if err != nil && w.t.cut() {
+	switch {
+	case err == nil:
+	case w.t.cut():
 		w.t.short.Store(true)
+	case !w.t.byTap.Load():
+		// The user closed their channel. What the server still sends is seen
+		// until the session is over.
+		return len(p), nil
 	}
 	return n, err
 }
@@ -469,10 +483,10 @@ func (w userInput) Write(p []byte) (int, error) {
 // in which it is sent. A server that doesn't read holds up the others' input,
 // which it doesn't read either, but nothing else: no more may wait for upMu
 // without a limit. Input isn't sent (io.ErrClosedPipe) once the session is
-// ending, the connection is cut off or over says so, also when that comes
-// while it waits for its turn.
+// ending or over, the connection is cut off or over says so, also when that
+// comes while it waits for its turn.
 func (t *tapped) send(p []byte, over func() bool) error {
-	refused := func() bool { return t.byTap.Load() || t.cut() || over() }
+	refused := func() bool { return t.byTap.Load() || t.over.Load() || t.cut() || over() }
 	if refused() {
 		return io.ErrClosedPipe
 	}
@@ -494,6 +508,11 @@ func (t *tapped) send(p []byte, over func() bool) error {
 		t.upMu.Unlock()
 		t.end(err)
 		return err
+	}
+	if t.over.Load() {
+		// It ended while the input was recorded.
+		t.upMu.Unlock()
+		return io.ErrClosedPipe
 	}
 	_, err = t.up.Write(p)
 	t.upErr = err
@@ -576,6 +595,34 @@ func early(req *ssh.Request) bool {
 	return false
 }
 
+// takeExit returns how the command ended, once, for the watch to see: nil when
+// that was taken, the watch ended the session, so that it isn't how the session
+// did, or some of the output was dropped. endMu is held.
+func (t *tapped) takeExit() *ssh.Request {
+	req := t.exit
+	t.exit = nil
+	if t.byTap.Load() || t.cut() && t.short.Load() {
+		return nil
+	}
+	return req
+}
+
+// sawExit has the watch see how the command ended, unless the session's end
+// does. It reports whether the user may be told.
+func (t *tapped) sawExit() bool {
+	t.endMu.Lock()
+	req := t.takeExit()
+	if req == nil {
+		t.endMu.Unlock()
+		return false
+	}
+	// Nobody else holds it: close waits for it only once it is over.
+	t.seeing.Lock()
+	defer t.seeing.Unlock()
+	t.endMu.Unlock()
+	return t.request(false)(req)
+}
+
 // connOpen reports whether nobody closed the user's connection yet.
 func (t *tapped) connOpen() bool {
 	ct, ok := t.tap.(connTap)
@@ -608,16 +655,36 @@ func (t *tapped) targetEnded(sent bool) {
 	}
 }
 
-// close tells the watch the session ended, naming the side that closed
-// first: the server's, when it ended while the rest was open; the
-// connection's, when it was closed, since closing it ends both sides of
-// the channel in either order; otherwise the user's.
+// close ends the session. First, under endMu, all about its end is decided:
+// that it is over, why, and how its command ended. Then it stops counting. Only
+// then comes what can wait for a slow watch: its watchers leave, and how the
+// command ended is recorded. The recording's close is last. Nothing that
+// happens meanwhile changes how the session ended.
 func (t *tapped) close() {
+	t.endMu.Lock()
+	t.over.Store(true)
+	reason, exit := t.endReason(), t.takeExit()
+	t.endMu.Unlock()
+	if ct, ok := t.tap.(connTap); ok {
+		ct.release()
+	}
 	if t.unbind != nil {
 		t.unbind()
 	}
-	// Watchers leave before the session's end is recorded.
 	t.endLive()
+	// The relay may have taken it before the end, and the watch still look at it.
+	t.seeing.Lock()
+	defer t.seeing.Unlock()
+	if exit != nil {
+		_ = t.tap.Request(false, exit.Type, exit.Payload)
+	}
+	t.tap.Close(reason)
+}
+
+// endReason is the side that closed first: the server's, when it ended while
+// the rest was open; the connection's, when it was closed, since closing it
+// ends both sides of the channel in either order; otherwise the user's.
+func (t *tapped) endReason() string {
 	reason := EndTarget
 	if t.userGone.Load() && !t.byTap.Load() && !t.targetFirst.Load() {
 		reason = EndClient
@@ -632,6 +699,5 @@ func (t *tapped) close() {
 			reason = EndClient
 		}
 	}
-	t.over.Store(true)
-	t.tap.Close(reason)
+	return reason
 }

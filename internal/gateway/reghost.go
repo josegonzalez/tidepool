@@ -376,12 +376,14 @@ func (c *conn) hostOf() (hostConn, bool) {
 }
 
 // recordedAs notes the recording policy a session of the connection
-// started under, until its slot closes (unrecorded), and reports whether
-// the host or the user's access changed since gen.
+// started under, until its slot closes (sessionEnded), which it may have by
+// now, and reports whether the host or the user's access changed since gen.
 func (c *conn) recordedAs(slot *SessionSlot, policy string, gen uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.reg.policies[slot] = policy
+	if !slot.isClosed() {
+		c.reg.policies[slot] = policy
+	}
 	return c.regGen != gen
 }
 

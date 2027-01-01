@@ -182,3 +182,62 @@ func TestTapPolicy(t *testing.T) {
 	}
 	tp.Close(gateway.EndTarget)
 }
+
+// A command that ended before its session did says how the session ended, also
+// when the user closed it first.
+func TestAnExitAfterTheUsersClose(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	tp := e.directTap("dev")
+	if err := tp.Request(true, "shell", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tp.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{7})); err != nil {
+		t.Fatal(err)
+	}
+	tp.Close(gateway.EndClient)
+	s := e.session(e.waitEnded(1)[0])
+	if s.EndReason != EndExit || s.ExitStatus == nil || *s.ExitStatus != 7 {
+		t.Errorf("ended for %q with status %v, want %q with 7", s.EndReason, s.ExitStatus, EndExit)
+	}
+}
+
+// What comes after a session's end, which the gateway can reach without the
+// server, is refused and changes nothing.
+func TestNothingIsRecordedAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	tp := e.directTap("dev")
+	if err := tp.Request(true, "shell", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tp.Output([]byte("out")); err != nil {
+		t.Fatal(err)
+	}
+	tp.Close(gateway.EndClient)
+	before := e.session(e.waitEnded(1)[0])
+	for name, err := range map[string]error{
+		"output":      tp.Output([]byte("late")),
+		"stderr":      tp.Stderr([]byte("late")),
+		"input":       tp.Input([]byte("late")),
+		"exit status": tp.Request(false, "exit-status", ssh.Marshal(struct{ Status uint32 }{7})),
+		"start":       tp.Request(true, "exec", ssh.Marshal(execReq{Command: "ls"})),
+	} {
+		if !errors.Is(err, errEnded) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if tp.exit != nil || tp.bytesOut != 3 || tp.bytesIn != 0 {
+		t.Errorf("exit %v, %d out, %d in", tp.exit, tp.bytesOut, tp.bytesIn)
+	}
+	// A job's stderr is counted apart.
+	jt := e.directTap("job")
+	jt.info.Job = "job"
+	jt.Close(gateway.EndClient)
+	if err := jt.Stderr([]byte("late")); !errors.Is(err, errEnded) || jt.bytesOut != 0 {
+		t.Errorf("a job's stderr: %v, %d out", err, jt.bytesOut)
+	}
+	if after := e.session(before.ID); after.ExitStatus != nil || after.BytesOut != before.BytesOut {
+		t.Errorf("session %+v", after)
+	}
+}

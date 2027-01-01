@@ -315,9 +315,16 @@ func (t *tapped) goLive(cols, rows int) {
 		watchers: map[*Watcher]struct{}{}, cooldown: map[string]cooldown{}, asked: map[string][]time.Time{},
 		info: LiveInfo{ID: id, UserID: ct.ss.user.ID, Username: ct.ss.user.Username, OwnerID: owner, Target: ct.ss.target,
 			Via: ct.ss.c.via, StartedAt: now}}
-	t.live.Store(ls)
-	s.lives.add(ls)
-	ls.changed()
+	t.endMu.Lock()
+	over := t.over.Load()
+	if !over {
+		t.live.Store(ls)
+		s.lives.add(ls)
+	}
+	t.endMu.Unlock()
+	if !over {
+		ls.changed()
+	}
 }
 
 // termSize bounds a terminal's columns or rows to 1-maxTermSize.
