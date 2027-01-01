@@ -591,6 +591,10 @@ func (u *UI) createTemplate(w http.ResponseWriter, r *http.Request) {
 // fields, as it is from before the editor did.
 var errUnnamed = errors.New("ui: the page didn't name the fields that publishing removes")
 
+// errIncomplete is a form with some of the editor's fields: neither a page that
+// publishes nor one that can only rename sends it.
+var errIncomplete = errors.New("ui: the form lacks some of the template's fields")
+
 func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	if !readTemplateForm(w, r) {
 		return
@@ -623,8 +627,12 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	// The fields of a page that can only rename are disabled, so it sends
 	// none, whatever the template allows by now.
-	full := r.PostForm.Has("f.provider")
-	if full && t.Source == templates.SourceDatabase {
+	fields := false
+	for key := range r.PostForm {
+		fields = fields || strings.HasPrefix(key, "f.")
+	}
+	complete := r.PostForm.Has("f.provider")
+	if complete && t.Source == templates.SourceDatabase {
 		// The home files and secret refs are edited on their own page,
 		// and kept.
 		spec = spec.WithHomeFiles(t.Settings.HomeFiles).WithSecretRefs(t.Settings.SecretRefs)
@@ -632,9 +640,14 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		change.BaseVersion = &baseVersion
 	}
 	var out templates.Published
-	if older && full && !t.ReadOnly() && name == t.Name && baseVersion == t.Version && len(t.Spec.UnknownKeys()) > 0 {
+	switch {
+	case fields && !complete:
+		err = errIncomplete
+	case fields && older && len(t.Spec.UnknownKeys()) > 0:
+		// Whatever the template's name, version or visibility: those may be
+		// others by the time of the write, which checks them.
 		err = errUnnamed
-	} else {
+	default:
 		out, err = u.templates.Update(r.Context(), auth.FromContext(r.Context()).User.ID, t.ID, change)
 	}
 	if err != nil {
@@ -646,15 +659,27 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		vs, _ := u.templates.Versions(r.Context(), t.ID)
 		e := u.editorFor(t, vs)
-		if full {
-			// What was typed stays in fields that can be copied from.
-			e.ReadOnly = t.Source == templates.SourceConfig
-		} else {
-			spec, shown = t.Spec, published(t)
+		if fields && t.Source == templates.SourceDatabase {
+			// What was typed stays in fields that can be copied from, and can be
+			// sent again, so the page says what that removes.
+			e.ReadOnly, e.Unknown = false, t.Spec.UnknownKeys()
+		}
+		if !complete {
+			// The fields that weren't sent are as they were.
+			spec = t.Spec
+			stored := published(t)
+			for key, v := range stored.values {
+				if !r.PostForm.Has("f." + key) {
+					shown.values[key], shown.set[key] = v, stored.set[key]
+				}
+			}
 		}
 		e.ApplyPolicy = change.ApplyPolicy
 		e.LimitedStores = u.limitedStores(r.Context(), t.Settings)
-		e.BaseVersion, e.BaseName = baseVersion, baseName
+		e.BaseVersion = baseVersion
+		if baseName != "" {
+			e.BaseName = baseName
+		}
 		if name != "" {
 			e.Name = name
 		}
@@ -706,6 +731,8 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 			e.Conflict = true
 			e.Error = "Nothing was published: the configuration file declares a template with this name since you opened this page. Your changes are kept below."
 		}
+	case errors.Is(err, errIncomplete):
+		e.Error = "Nothing was published: some of the fields weren't sent, and show what is stored. Your changes are kept below."
 	case errors.Is(err, errUnnamed):
 		status = http.StatusConflict
 		e.Error = "Nothing was published: your page was opened before an upgrade and didn't say that publishing removes the fields named below. Publish again to remove them. Your changes are kept below."

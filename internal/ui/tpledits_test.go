@@ -242,3 +242,96 @@ func TestTemplateRenamedWhileSaving(t *testing.T) {
 	expectPage(t, s.send(http.MethodPost, page, f), http.StatusConflict, renamedSince, "<title>Template golang", "<h1>Template: golang</h1>", "Publish golang v2", "Delete golang",
 		`name="name" value="web" data-published="web"`, `name="f.image" value="typed"`)
 }
+
+// unknownField gives the template's current version a field that this version
+// of Tidepool doesn't know.
+func (s *editorSite) unknownField() {
+	s.t.Helper()
+	if _, err := s.st.DB().Exec(`UPDATE template_versions SET spec = ?`, withRelay); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+const (
+	withRelay   = `{"image":"old","provider":"docker","relay":1}`
+	removeRelay = "<p>Removed: relay</p>"
+)
+
+// TestTemplateRemovalIsNamed: no page that can publish removes an unknown field
+// without naming it, whatever the template was when the page was sent.
+func TestTemplateRemovalIsNamed(t *testing.T) {
+	t.Parallel()
+	older := func(tpl templates.Template) url.Values {
+		f := pageForm(tpl, "web", 1)
+		f.Del("base_name")
+		f.Set("f.image", "typed")
+		return f
+	}
+	visible := func(s *editorSite) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.cfg = testConfig()
+	}
+	// publishes checks that the page that was answered publishes.
+	publishes := func(t *testing.T, s *editorSite, tpl templates.Template, page string) {
+		t.Helper()
+		f := older(tpl)
+		f.Set("base_name", "web")
+		expectRedirect(t, s.send(http.MethodPost, page, f), page+"?published=2")
+		s.stored(tpl.ID, "web", 2, `{"image":"typed","provider":"docker"}`)
+	}
+	t.Run("hidden", func(t *testing.T) {
+		t.Parallel()
+		s := newEditorSite(t)
+		tpl, page := s.newTemplate("web", `{"image":"old","provider":"docker"}`)
+		s.unknownField()
+		s.declare("web")
+		f := older(tpl)
+		f.Set("base_name", "web")
+		expectPage(t, s.send(http.MethodPost, page, f), http.StatusConflict, "the configuration file declares a template with this name", `value="typed"`, `data-unknown="relay"`, removeRelay)
+		expectPage(t, s.send(http.MethodPost, page, older(tpl)), http.StatusConflict, "Publish again to remove them.", `value="typed"`, removeRelay, `name="base_name" value="web"`)
+		visible(s)
+		publishes(t, s, tpl, page)
+	})
+	t.Run("hidden at the read alone", func(t *testing.T) {
+		t.Parallel()
+		s := newEditorSite(t)
+		tpl, page := s.newTemplate("web", `{"image":"old","provider":"docker"}`)
+		s.unknownField()
+		s.declare("web")
+		// The save reads the template, then the defaults, and then it writes.
+		reads := 0
+		s.reading = func() {
+			if reads++; reads == 2 {
+				visible(s)
+			}
+		}
+		expectPage(t, s.send(http.MethodPost, page, older(tpl)), http.StatusConflict, "Publish again to remove them.", `value="typed"`, removeRelay)
+		s.stored(tpl.ID, "web", 1, withRelay)
+		publishes(t, s, tpl, page)
+	})
+	t.Run("without a name", func(t *testing.T) {
+		t.Parallel()
+		s := newEditorSite(t)
+		tpl, page := s.newTemplate("web", `{"image":"old","provider":"docker"}`)
+		s.unknownField()
+		f := older(tpl)
+		f.Del("name")
+		expectPage(t, s.send(http.MethodPost, page, f), http.StatusConflict, "Publish again to remove them.", removeRelay, `name="base_name" value="web"`, `name="name" value="web"`)
+		s.stored(tpl.ID, "web", 1, withRelay)
+		publishes(t, s, tpl, page)
+	})
+}
+
+// TestTemplateIncompleteForm: a form with some of the fields is neither a
+// publish nor a rename, and the fields it lacks show what is stored.
+func TestTemplateIncompleteForm(t *testing.T) {
+	t.Parallel()
+	const spec = `{"image":"old","provider":"docker","size":"big"}`
+	s := newEditorSite(t)
+	tpl, page := s.newTemplate("web", spec)
+	f := url.Values{"name": {"golang"}, "base_name": {"web"}, "base_version": {"1"}, "f.image": {"typed"}}
+	expectPage(t, s.send(http.MethodPost, page, f), http.StatusBadRequest, "Nothing was published: some of the fields", `name="name" value="golang" data-published="web"`,
+		`name="f.image" value="typed"`, `name="f.provider" value="docker"`, `tf tf-set" data-key="size"`, `name="f.size" value="big"`, `name="f.sudo" value="true" checked`)
+	s.stored(tpl.ID, "web", 1, spec)
+}
