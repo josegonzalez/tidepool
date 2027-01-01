@@ -12,6 +12,7 @@ import (
 	flag "github.com/spf13/pflag"
 
 	"github.com/josegonzalez/tidepool/internal/api/gen"
+	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/visible"
 )
 
@@ -182,6 +183,14 @@ func notShown(n gen.BreakGlassSessionCounts) string {
 	return strings.Join(out, ", ")
 }
 
+// orZero is what p points to, the zero value for none.
+func orZero[T any](p *T) T {
+	if p == nil {
+		return *new(T)
+	}
+	return *p
+}
+
 // reviewText is a review for people at now, with its forwards when all is set. What its user wrote is in
 // quotes, so that it can't pass for lines of Tidepool's.
 func reviewText(r gen.BreakGlassReview, now time.Time, all bool) string {
@@ -218,6 +227,15 @@ func reviewText(r gen.BreakGlassReview, now time.Time, all bool) string {
 		until := "still open"
 		if s.EndedAt != nil {
 			until = "to " + utc(*s.EndedAt)
+		}
+		if f := s.RemoteForward; f != nil {
+			says := recording.ForwardSays(orZero(s.Command), string(f.Answer), orZero(f.Port))
+			if s.EndedAt == nil {
+				until += ", " + says
+			} else {
+				// Its end is the request's, not the forward's.
+				until = "- " + says
+			}
 		}
 		out += fmt.Sprintf("\nSession:   %s on %s as %s (%s), %s %s", s.Id, names[s.HostId], s.Login, s.Kind, utc(s.StartedAt), until)
 		if s.Transfer != nil && s.RecordingId == nil {

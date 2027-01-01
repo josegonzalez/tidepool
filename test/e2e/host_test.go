@@ -663,15 +663,61 @@ func (h *host) glass(t *testing.T, s *suite, id string) {
 	if out, stderr, err := s.ssh.run(target, "id -un"); err != nil || strings.TrimSpace(out) != "ada" {
 		t.Fatalf("ssh %s after breaking the glass: %q, %v\n%s", target, out, err, stderr)
 	}
+	port := h.remoteForwards(t, s, target)
 	s.api.do(t, http.MethodDelete, "/api/access-grants/"+use.Id, nil, http.StatusNoContent, nil)
 	if _, _, err := s.ssh.run(target, "true"); err == nil {
 		t.Error("logged in after the break-glass grant was ended")
 	}
 	var review gen.BreakGlassReview
 	s.api.do(t, http.MethodPost, "/api/admin/breakglass-reviews/"+use.Id, map[string]any{"outcome": "justified"}, http.StatusOK, &review)
-	if review.OwnReview == nil || !*review.OwnReview || review.Sessions == nil || len(*review.Sessions) != 1 || (*review.Sessions)[0].RecordingId == nil {
-		t.Errorf("the review = %+v", review)
+	if review.OwnReview == nil || !*review.OwnReview || review.Sessions == nil || len(*review.Sessions) != 8 || (*review.Sessions)[0].RecordingId == nil {
+		t.Fatalf("the review = %+v", review)
 	}
+	// What the host's sshd answered, in the order asked for.
+	var got []string
+	for _, x := range (*review.Sessions)[2:7] {
+		if x.Command == nil || x.RemoteForward == nil {
+			t.Fatalf("a remote forward's row = %+v", x)
+		}
+		on := 0
+		if x.RemoteForward.Port != nil {
+			on = *x.RemoteForward.Port
+		}
+		got = append(got, fmt.Sprintf("%s: %s %d", *x.Command, x.RemoteForward.Answer, on))
+	}
+	if want := []string{
+		"tcpip-forward localhost:0: granted " + port,
+		"tcpip-forward localhost:18090: granted 18090",
+		"tcpip-forward localhost:18090: refused 0",
+		"streamlocal-forward@openssh.com /tmp/forward.sock: granted 0",
+		"streamlocal-forward@openssh.com /nowhere/forward.sock: refused 0",
+	}; !slices.Equal(got, want) {
+		t.Errorf("remote forwards %q, want %q", got, want)
+	}
+}
+
+// remoteForwards asks the host's sshd for remote forwards: any port, a port,
+// the same port again, which is taken by then, a socket, and one where there
+// is no folder. It returns the port that the client was told for any. The
+// session waits for the socket of one more, which sshd opens after it
+// answered the others.
+func (h *host) remoteForwards(t *testing.T, s *suite, target string) (port string) {
+	t.Helper()
+	c := s.ssh
+	c.more = []string{"-o", "LogLevel=INFO"}
+	for i, on := range []string{"0", "18090", "18090", "/tmp/forward.sock", "/nowhere/forward.sock", "/tmp/last.sock"} {
+		// ssh leaves out a forward that it has already.
+		c.more = append(c.more, "-R", fmt.Sprintf("%s:localhost:%d", on, i+1))
+	}
+	out, stderr, err := c.run(target, `for _ in $(seq 100); do [ ! -S /tmp/last.sock ] || exit 0; sleep 0.1; done; exit 1`)
+	if err != nil {
+		t.Fatalf("remote forwards: %q, %v\n%s", out, err, stderr)
+	}
+	_, rest, ok := strings.Cut(stderr, "Allocated port ")
+	if port, _, _ = strings.Cut(rest, " "); !ok || port == "" {
+		t.Fatalf("ssh didn't say which port it got:\n%s", stderr)
+	}
+	return port
 }
 
 // own connects through the gateway to the user's own account on the host,

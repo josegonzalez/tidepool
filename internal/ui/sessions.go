@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/gateway"
 	"github.com/josegonzalez/tidepool/internal/pki"
 	"github.com/josegonzalez/tidepool/internal/recording"
 	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
@@ -85,7 +86,8 @@ type sessionView struct {
 	CommandCut string
 	Started    dateText
 	// Ended is empty while the session runs.
-	Ended    dateText
+	Ended dateText
+	// Duration is what became of it for a request for a remote forward.
 	Duration string
 	Live     bool
 	// WatchHref and JoinHref are a live session's live page, view-only
@@ -179,6 +181,18 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		}
 	}
 	v.Duration = recording.Short(end.Sub(s.StartedAt))
+	says := recording.ForwardSays(s.Command, s.ForwardAnswer, s.ForwardPort)
+	switch {
+	case says == "":
+	case v.Live:
+		v.Duration += ", " + says
+	default:
+		// Its end is the request's, which the forward can outlive.
+		v.Duration, v.Ended = says, dateText{}
+		if s.EndReason == gateway.EndTarget {
+			v.End = ""
+		}
+	}
 	v.Transfer, v.FilesIncomplete, v.FilesOmitted = s.Transfer, s.FilesIncomplete, s.FilesOmitted
 	switch r := s.Recording; {
 	case r == nil && s.Transfer == recording.TransferRsync:
@@ -187,6 +201,8 @@ func viewSession(s recording.Session, now time.Time) sessionView {
 		v.Waiting = "This session was a file transfer, kept as metadata only: its files are listed, never their contents."
 	case r == nil && s.UnlistedTransfer():
 		v.Waiting = "This session was a file transfer, kept as metadata only, from before transfers listed their files."
+	case r == nil && says != "":
+		v.Waiting = "This session was a request for a remote forward, kept as metadata only. Each forwarded channel that the gateway relays has a session of its own."
 	case r == nil && s.Kind == recording.KindForward:
 		v.Waiting = "This session was a forwarded channel, kept as metadata only: forwarded channels are never recorded."
 	case r == nil && s.Kind == recording.KindAgent:

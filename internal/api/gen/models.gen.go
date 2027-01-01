@@ -1867,6 +1867,33 @@ func (e RehydrateStatusState) Valid() bool {
 	}
 }
 
+// Defines values for RemoteForwardAnswer.
+const (
+	RemoteForwardGranted    RemoteForwardAnswer = "granted"
+	RemoteForwardNoAnswer   RemoteForwardAnswer = "no_answer"
+	RemoteForwardNotWanted  RemoteForwardAnswer = "not_wanted"
+	RemoteForwardRefused    RemoteForwardAnswer = "refused"
+	RemoteForwardUnrecorded RemoteForwardAnswer = "unrecorded"
+)
+
+// Valid indicates whether the value is a known member of the RemoteForwardAnswer enum.
+func (e RemoteForwardAnswer) Valid() bool {
+	switch e {
+	case RemoteForwardGranted:
+		return true
+	case RemoteForwardNoAnswer:
+		return true
+	case RemoteForwardNotWanted:
+		return true
+	case RemoteForwardRefused:
+		return true
+	case RemoteForwardUnrecorded:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	RoleAdmin     Role = "admin"
@@ -4941,8 +4968,11 @@ type BreakGlassSession struct {
 	Login   string `json:"login"`
 
 	// RecordingId Absent for a session without a recording, such as a file transfer.
-	RecordingId *string   `json:"recording_id,omitempty"`
-	StartedAt   time.Time `json:"started_at"`
+	RecordingId *string `json:"recording_id,omitempty"`
+
+	// RemoteForward What became of a user's request for a remote forward (`ssh -R`), which has a session of kind `forward` of its own under break-glass (PRD §7.35.7). That session is the request's, not the forward's. Its `ended_at` is when the gateway was done with the request, normally after it tried to pass the answer on, or when Tidepool closed it after a restart (`server_restart`). Its usual `end_reason`, `target_closed`, doesn't say that the host answered or that a listener closed. A forward that was granted goes on until it is canceled or the connection ends. Absent for any other session.
+	RemoteForward *RemoteForward `json:"remote_forward,omitempty"`
+	StartedAt     time.Time      `json:"started_at"`
 
 	// Transfer The protocol of a file transfer, `scp`, `sftp` or `rsync`, of which nothing else is recorded. Absent for any other session.
 	Transfer *string `json:"transfer,omitempty"`
@@ -7308,6 +7338,18 @@ type RehydrateStatus struct {
 // RehydrateStatusState defines model for RehydrateStatus.State.
 type RehydrateStatusState string
 
+// RemoteForward What became of a user's request for a remote forward (`ssh -R`), which has a session of kind `forward` of its own under break-glass (PRD §7.35.7). That session is the request's, not the forward's. Its `ended_at` is when the gateway was done with the request, normally after it tried to pass the answer on, or when Tidepool closed it after a restart (`server_restart`). Its usual `end_reason`, `target_closed`, doesn't say that the host answered or that a listener closed. A forward that was granted goes on until it is canceled or the connection ends. Absent for any other session.
+type RemoteForward struct {
+	// Answer What the host answered; `no_answer` when the gateway received no answer from the host before the connection ended, `not_wanted` when the client asked for no answer, so that the host may be listening, and `unrecorded` while the gateway waits for an answer, when it couldn't be kept and for requests from before Tidepool kept it.
+	Answer RemoteForwardAnswer `json:"answer"`
+
+	// Port The port that the host granted, also when the user asked for any (`-R 0:...`). Absent for a socket, when it isn't known and for any other answer.
+	Port *int `json:"port,omitempty"`
+}
+
+// RemoteForwardAnswer What the host answered; `no_answer` when the gateway received no answer from the host before the connection ended, `not_wanted` when the client asked for no answer, so that the host may be listening, and `unrecorded` while the gateway waits for an answer, when it couldn't be kept and for requests from before Tidepool kept it.
+type RemoteForwardAnswer string
+
 // Role `developer` or `admin` (PRD §7.26.4).
 type Role string
 
@@ -7768,7 +7810,7 @@ type Session struct {
 	// CommandBytes The command line's full length in bytes, only when it was cut and `command` holds its start.
 	CommandBytes *int64 `json:"command_bytes,omitempty"`
 
-	// EndReason Why it ended.
+	// EndReason Why it ended. For a session with `remote_forward`, `target_closed` only says that the request was handled.
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
 
 	// EndedAt When it ended; absent while it runs.
@@ -7776,7 +7818,7 @@ type Session struct {
 	ExitStatus *int       `json:"exit_status,omitempty"`
 	Id         string     `json:"id"`
 
-	// Kind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
+	// Kind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command. Under break-glass forward is also a request for a remote forward, which has `remote_forward`.
 	Kind SessionKind `json:"kind"`
 
 	// Login The account the session logged in to.
@@ -7797,6 +7839,9 @@ type Session struct {
 	// keeps it past them.
 	Recording *Recording `json:"recording,omitempty"`
 
+	// RemoteForward What became of a user's request for a remote forward (`ssh -R`), which has a session of kind `forward` of its own under break-glass (PRD §7.35.7). That session is the request's, not the forward's. Its `ended_at` is when the gateway was done with the request, normally after it tried to pass the answer on, or when Tidepool closed it after a restart (`server_restart`). Its usual `end_reason`, `target_closed`, doesn't say that the host answered or that a listener closed. A forward that was granted goes on until it is canceled or the connection ends. Absent for any other session.
+	RemoteForward *RemoteForward `json:"remote_forward,omitempty"`
+
 	// Search Where a search's words and phrases appear in a session's recorded text (PRD §7.30.1).
 	Search    *SessionSearch `json:"search,omitempty"`
 	StartedAt time.Time      `json:"started_at"`
@@ -7814,10 +7859,10 @@ type Session struct {
 	UserId string `json:"user_id"`
 }
 
-// SessionEndReason Why it ended.
+// SessionEndReason Why it ended. For a session with `remote_forward`, `target_closed` only says that the request was handled.
 type SessionEndReason string
 
-// SessionKind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
+// SessionKind What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command. Under break-glass forward is also a request for a remote forward, which has `remote_forward`.
 type SessionKind string
 
 // SessionPath defines model for Session.Path.

@@ -111,6 +111,18 @@ func TestBreakGlass(t *testing.T) {
 	if n := r.SessionsNotShown; r.SessionsNextCursor != nil || n == nil || *n != (gen.BreakGlassSessionCounts{}) {
 		t.Errorf("not shown = %+v", n)
 	}
+	if _, err := h.st.DB().Exec(`INSERT INTO sessions (id, seq, target_kind, target_id, user_id, login, kind, path, command, started_at, ended_at, forward_answer, forward_port)
+		VALUES ('fwd', 3, 'host', ?, 'bob', 'root', 'forward', 'gateway', 'tcpip-forward :0', ?, ?, 'granted', 40123)`, u.Hosts[0].Id, start, start); err != nil {
+		t.Fatal(err)
+	}
+	var fwd gen.BreakGlassReview
+	h.expect("ada", http.MethodGet, one, "", http.StatusOK).JSON(t, &fwd)
+	if x := (*fwd.Sessions)[2].RemoteForward; x == nil || x.Answer != gen.RemoteForwardGranted || *x.Port != 40123 || (*fwd.Sessions)[0].RemoteForward != nil || *fwd.OpenSessions != 1 {
+		t.Errorf("a remote forward = %+v", x)
+	}
+	if _, err := h.st.DB().Exec(`DELETE FROM sessions WHERE id = 'fwd'`); err != nil {
+		t.Fatal(err)
+	}
 	// Forwards made first don't hide the shell.
 	if _, err := h.st.DB().Exec(`UPDATE sessions SET seq = seq + 1000`); err != nil {
 		t.Fatal(err)

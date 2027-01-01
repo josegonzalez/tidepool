@@ -97,6 +97,8 @@ type envConfig struct {
 	// random replaces admit's random numbers; 1, which never drops a
 	// connection, when nil.
 	random func() float64
+	// reply replaces how the gateway answers a request that it passed on.
+	reply func(req *ssh.Request, ok bool, payload []byte) error
 	// maxListed is ConnectOptions.MaxListed.
 	maxListed int
 	tap       Tap
@@ -210,6 +212,9 @@ func newEnv(t *testing.T, mods ...func(*envConfig)) *env {
 	e.gw.random = func() float64 { return 1 }
 	if ec.random != nil {
 		e.gw.random = ec.random
+	}
+	if ec.reply != nil {
+		e.gw.reply = ec.reply
 	}
 	e.auth.OnUserDisabled(e.gw.UserDisabled)
 	e.auth.OnKeyDeleted(e.gw.KeyDeleted)
@@ -529,6 +534,9 @@ type testSSHD struct {
 	// denyDirect makes it refuse port forwards whatever the
 	// certificate permits, and denyAgent agent forwarding.
 	denyDirect bool
+	// answer, when set, is how it answers a request for a remote forward or
+	// for its end that wants an answer, and may take its time.
+	answer func(*ssh.Request) (ok bool, reply []byte)
 	// directEnded, when set, is told when a port forward ended.
 	directEnded chan struct{}
 	denyAgent   bool
@@ -871,6 +879,12 @@ func (d *testSSHD) globalRequests(sc *ssh.ServerConn, reqs <-chan *ssh.Request) 
 			d.mu.Lock()
 			d.remote, d.remoteAddr, d.remotePort = sc, m.Addr, m.Port
 			d.mu.Unlock()
+		}
+		d.mu.Lock()
+		answer := d.answer
+		d.mu.Unlock()
+		if answer != nil && req.WantReply {
+			ok, reply = answer(req)
 		}
 		if req.WantReply {
 			_ = req.Reply(ok, reply)

@@ -10,6 +10,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/audit"
 	"github.com/josegonzalez/tidepool/internal/auth"
 	"github.com/josegonzalez/tidepool/internal/hosts"
+	"github.com/josegonzalez/tidepool/internal/recording/recordingapi"
 	"github.com/josegonzalez/tidepool/internal/server"
 )
 
@@ -65,6 +66,7 @@ func sessionsJSON(list []hosts.ReviewSession) []gen.BreakGlassSession {
 		if s.CommandBytes > 0 {
 			sessions[i].CommandBytes = &s.CommandBytes
 		}
+		sessions[i].RemoteForward = recordingapi.RemoteForwardJSON(s.ForwardAnswer, s.ForwardPort)
 		if s.EnvVars > 0 {
 			sessions[i].EnvVars = &s.EnvVars
 		}

@@ -48,6 +48,90 @@ func TestForwardsAreMetadataOnly(t *testing.T) {
 	}
 }
 
+// TestRemoteForwardRows: the row of a request for a remote forward says what
+// became of it, and never more than is known.
+func TestRemoteForwardRows(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("u-dev")
+	e.server(u, "dev", PolicyOutputInput)
+	const tcp, socket = "tcpip-forward localhost:0", "streamlocal-forward@openssh.com /run/x"
+	open := func(command, answer string) (gateway.SessionTap, string) {
+		t.Helper()
+		ft := e.svc.Open(e.ctx, gateway.TapInfo{User: u, Forward: KindForward, Command: command, Answer: answer,
+			Target: gateway.Target{Agent: pki.Identity{Kind: pki.KindVM, ID: serverID("dev")}, Name: "dev", Login: u.Username}})
+		if err := ft.Request(true, "tcpip-forward", nil); err != nil {
+			t.Fatal(err)
+		}
+		return ft, ft.(*forwardTap).id
+	}
+	for _, x := range []struct {
+		name, command, asked, answer string
+		port                         uint32
+		want, says                   string
+	}{
+		{"a port", tcp, gateway.AnswerUnrecorded, gateway.AnswerGranted, 40123, gateway.AnswerGranted,
+			"granted by the host on port 40123, until canceled or the connection ends"},
+		{"no port", tcp, gateway.AnswerUnrecorded, gateway.AnswerGranted, 0, gateway.AnswerGranted,
+			"granted by the host on a port that isn't known, until canceled or the connection ends"},
+		{"a socket", socket, gateway.AnswerUnrecorded, gateway.AnswerGranted, 0, gateway.AnswerGranted,
+			"granted by the host, until canceled or the connection ends"},
+		{"refused", tcp, gateway.AnswerUnrecorded, gateway.AnswerRefused, 0, gateway.AnswerRefused, "refused by the host"},
+		{"silent", tcp, gateway.AnswerUnrecorded, gateway.AnswerNone, 0, gateway.AnswerNone, "the gateway received no answer from the host"},
+		{"not wanted", tcp, gateway.AnswerNotWanted, "", 0, gateway.AnswerNotWanted, "the client asked for no answer, so the host may be listening"},
+		{"never told", tcp, gateway.AnswerUnrecorded, "", 0, gateway.AnswerUnrecorded, "no answer was recorded"},
+		{"a channel", "forwarded-tcpip localhost:1", "", "", 0, "", ""},
+	} {
+		ft, id := open(x.command, x.asked)
+		if x.answer != "" {
+			ft.(gateway.ForwardTap).Answered(x.answer, x.port)
+		}
+		// Nothing is written before the end.
+		if s := e.session(id); !s.Live() || s.ForwardAnswer != x.asked || s.ForwardPort != 0 {
+			t.Errorf("%s: open: %+v", x.name, s)
+		}
+		ft.Close(gateway.EndTarget)
+		s := e.session(id)
+		if s.Live() || s.ForwardAnswer != x.want || s.ForwardPort != int(x.port) || s.EndReason != gateway.EndTarget {
+			t.Errorf("%s: ended: %+v", x.name, s)
+		}
+		if got := ForwardSays(s.Command, s.ForwardAnswer, s.ForwardPort); got != x.says {
+			t.Errorf("%s: says %q, want %q", x.name, got, x.says)
+		}
+	}
+
+	// An end that can't be written claims nothing, also after a restart, and
+	// keeps what was known when the client asked.
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec(`ALTER TABLE ` + from + ` RENAME TO ` + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost := map[string]string{}
+	for _, asked := range []string{gateway.AnswerUnrecorded, gateway.AnswerNotWanted} {
+		ft, id := open(tcp, asked)
+		lost[id] = asked
+		if asked == gateway.AnswerUnrecorded {
+			ft.(gateway.ForwardTap).Answered(gateway.AnswerGranted, 1)
+		}
+		rename("sessions", "sessions_gone")
+		ft.Close(gateway.EndTarget)
+		rename("sessions_gone", "sessions")
+		if s := e.session(id); !s.Live() || s.ForwardAnswer != asked || s.ForwardPort != 0 {
+			t.Errorf("%s, after a failed write: %+v", asked, s)
+		}
+	}
+	if n, err := e.svc.Recover(e.ctx); err != nil || n != 2 {
+		t.Fatalf("Recover = %d, %v", n, err)
+	}
+	for id, asked := range lost {
+		if s := e.session(id); s.EndReason != EndServerRestart || s.ForwardAnswer != asked || s.ForwardPort != 0 {
+			t.Errorf("%s, after a restart: %+v", asked, s)
+		}
+	}
+}
+
 func TestForwardRowFailures(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

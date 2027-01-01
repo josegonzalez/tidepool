@@ -17,7 +17,7 @@ const sessionQuery = `SELECT s.id, s.seq, s.target_kind, s.target_id, s.target_n
 	COALESCE(u.username, ''), COALESCE(s.login, ''), s.kind, s.path, COALESCE(s.command, ''), COALESCE(s.command_bytes, 0), s.pty, s.started_at, s.ended_at,
 	COALESCE(s.end_reason, ''), s.exit_status, COALESCE(s.client_addr, ''), s.bytes_in, s.bytes_out,
 	r.id, r.policy, r.state, r.local_path, r.size_bytes, r.sha256, COALESCE(r.incomplete, 0),
-	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted,
+	COALESCE(s.transfer, ''), s.files_incomplete, s.files_omitted, COALESCE(s.forward_answer, ''), COALESCE(s.forward_port, 0),
 	r.archive_ref, r.archived_at, r.rehydrated_at, r.deleted_at, COALESCE(r.legal_hold, 0), r.archive_after,
 	r.local_retention, r.archive_retention, r.archive_error, COALESCE(r.legal_hold_reason, ''), COALESCE(r.legal_hold_by, ''),
 	COALESCE(hu.username, ''), r.legal_hold_at, r.deleting_at
@@ -42,7 +42,7 @@ func scanSession(sc scanner) (Session, error) {
 	var after, local, arch sql.NullInt64
 	err := sc.Scan(&s.ID, &s.Seq, &s.TargetKind, &s.TargetID, &s.TargetName, &s.OwnerID, &s.UserID, &s.Username, &s.Login,
 		&s.Kind, &s.Path, &s.Command, &s.CommandBytes, &s.PTY, &s.StartedAt, &ended, &s.EndReason, &exit, &s.ClientAddr, &s.BytesIn, &s.BytesOut,
-		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted,
+		&rid, &policy, &state, &path, &size, &sum, &incomplete, &s.Transfer, &s.FilesIncomplete, &s.FilesOmitted, &s.ForwardAnswer, &s.ForwardPort,
 		&ref, &archivedAt, &rehydratedAt, &deletedAt, &hold, &after, &local, &arch, &archErr,
 		&holdReason, &holdBy, &holdByName, &heldAt, &deletingAt)
 	if errors.Is(err, sql.ErrNoRows) {

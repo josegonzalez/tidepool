@@ -289,6 +289,8 @@ type Server struct {
 
 	// random returns a number in [0, 1) for admit's random drops.
 	random func() float64
+	// reply answers a user's request that was passed to the server.
+	reply func(req *ssh.Request, ok bool, payload []byte) error
 
 	mu           sync.Mutex
 	closed       bool
@@ -330,7 +332,7 @@ func New(o Options) (*Server, error) {
 	if _, ok := o.HostKey.(ssh.AlgorithmSigner); !ok {
 		return nil, errors.New("gateway: HostKey must be an ssh.AlgorithmSigner")
 	}
-	s := &Server{o: o, lim: o.Limits.withDefaults(), clock: o.Clock, log: o.Logger, limiter: o.Limiter, random: rand.Float64,
+	s := &Server{o: o, lim: o.Limits.withDefaults(), clock: o.Clock, log: o.Logger, limiter: o.Limiter, random: rand.Float64, reply: (*ssh.Request).Reply,
 		conns: map[*conn]struct{}{}, perAddr: map[string]int{}, perNet: map[string]int{}, perBlock: map[string]int{}, byUser: map[string]map[*conn]struct{}{},
 		userChannels: map[string]int{}, userSessions: map[string]int{}, refusals: map[string]refusalWindow{}}
 	if s.clock == nil {
