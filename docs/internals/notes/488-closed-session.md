@@ -6,7 +6,9 @@
 
 ## What was done
 
-The gateway reads the requests of a session's channel while one of them waits for its answer, so it sees the close. Up to 512 KiB of them wait, and then no more are read until one is answered. 5 seconds after the close the session ends without the server. From then on nothing is sent or recorded, in either direction, and the recorder refuses what still comes. A request or input that was already on its way to the server when the session ended still arrives.
+The gateway reads the requests of a session's channel while one of them waits for its answer, so it sees the close. Up to 512 KiB of them wait, and then no more are read until one is answered. 5 seconds after the close the session ends without the server. From then on nothing is sent or recorded, in either direction, and the recorder refuses what still comes. A request or input that was already on its way to the server when the session ended still arrives. What was still being recorded then isn't sent.
+
+A command that ends within the 5 seconds has its exit status or signal recorded, and the end reason is `exit` or `signal`, as for any command that ended. Otherwise it is `client_closed`.
 
 The gateway reports to the idle timer that the session closed. The agent still counts it while the user's connection is open, since sshd does, so the command goes on keeping the server awake until the connection closes.
 

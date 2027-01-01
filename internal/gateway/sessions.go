@@ -393,6 +393,12 @@ func (l *SessionSlot) Reason() string {
 	return l.reason
 }
 
+func (l *SessionSlot) isClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
 // Close stops the slot's timers and stops counting the session. It may
 // be called more than once.
 func (l *SessionSlot) Close() {
@@ -511,9 +517,6 @@ func (t *tapped) agentAllowed(req *ssh.Request) bool {
 	}
 	ct, ok := t.tap.(connTap)
 	if ok && ct.ss.c.perms().agent {
-		// It counts as asked for until the server refuses it: the
-		// server may open its channel before its answer is read.
-		ct.ss.agent.Add(1)
 		return true
 	}
 	if req.WantReply {

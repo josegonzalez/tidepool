@@ -38,11 +38,18 @@ func (r *requests) read(in <-chan *ssh.Request) {
 	over, open := r.over, true
 	var waiting []*ssh.Request
 	held := 0
+	// before is how many of those in in came before over was closed, and -1
+	// once the nil one followed them.
+	before := -1
 	add := func(req *ssh.Request) {
 		waiting = append(waiting, req)
 		held += cost(req)
 	}
 	for open || len(waiting) > 0 {
+		if before == 0 {
+			before = -1
+			add(nil)
+		}
 		from := in
 		if !open || held >= maxWaiting {
 			from = nil
@@ -60,15 +67,14 @@ func (r *requests) read(in <-chan *ssh.Request) {
 				continue
 			}
 			add(req)
+			if before > 0 {
+				before--
+			}
 		case next <- first:
 			held -= cost(first)
 			waiting[0], waiting = nil, waiting[1:]
 		case <-over:
-			over = nil
-			for range len(in) {
-				add(<-in)
-			}
-			add(nil)
+			over, before = nil, len(in)
 		}
 	}
 }

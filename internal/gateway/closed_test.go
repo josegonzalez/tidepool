@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
+	"github.com/josegonzalez/tidepool/internal/pki"
 )
 
 // slowServer is a server's channel whose output the test writes, that notes
@@ -59,12 +60,19 @@ type closedSession struct {
 
 func newClosedSession(t *testing.T, tap *fakeTap) *closedSession {
 	t.Helper()
-	s := &closedSession{t: t, tap: tap, clk: clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)),
+	s := newClosedSessionOn(t, tap.Open(t.Context(), TapInfo{}), true)
+	s.tap = tap
+	return s
+}
+
+func newClosedSessionOn(t *testing.T, tap SessionTap, started bool) *closedSession {
+	t.Helper()
+	s := &closedSession{t: t, clk: clock.NewFake(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)),
 		fromServer: make(chan *ssh.Request), fromUser: make(chan *ssh.Request), done: make(chan struct{})}
 	s.up, s.out = newSlowServer(t)
 	go func() {
 		defer close(s.done)
-		bridge(s.up, s.fromServer, endedChannel{left: true}, s.fromUser, tap.Open(t.Context(), TapInfo{}), s.clk, true, nil)
+		bridge(s.up, s.fromServer, endedChannel{left: true}, s.fromUser, tap, s.clk, started, nil)
 	}()
 	return s
 }
@@ -309,4 +317,157 @@ func TestRequestsWait(t *testing.T) {
 			t.Errorf("there is more: %v", req)
 		}
 	})
+}
+
+// The end of the input doesn't have more requests read than may wait, and is
+// passed on after those that came before it.
+func TestRequestsWaitAtTheInputsEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const first = 16
+		in := make(chan *ssh.Request, first)
+		send := func(typ string) {
+			for len(in) < cap(in) {
+				in <- &ssh.Request{Type: typ, Payload: make([]byte, 128<<10)}
+			}
+		}
+		send("before")
+		r := readRequests(in)
+		synctest.Wait()
+		left := len(in)
+		close(r.over)
+		synctest.Wait()
+		if got := left - len(in); got != 0 {
+			t.Errorf("%d more are read at the end of the input", got)
+		}
+		send("after")
+		close(in)
+		n, atEnd := 0, -1
+		for req := range r.next {
+			switch {
+			case req == nil:
+				atEnd = n
+			case (req.Type == "before") != (n < first):
+				t.Errorf("request %d came %s the end", n, req.Type)
+				n++
+			default:
+				n++
+			}
+		}
+		if want := first + first - left; atEnd != first || n != want {
+			t.Errorf("the end came after %d of %d requests, want after %d of %d", atEnd, n, first, want)
+		}
+	})
+}
+
+// How the command ended is seen though its output stays open past the
+// session's end, as a child of the command's can hold it, and only once.
+func TestAnExitBeforeTheEndIsSeen(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []string{"exit-status", "exit-signal"} {
+		t.Run(typ, func(t *testing.T) {
+			t.Parallel()
+			s := newClosedSession(t, newFakeTap())
+			close(s.fromUser)
+			s.due(limitEndWait)
+			s.try("how the command ended to be read", func() { s.fromServer <- &ssh.Request{Type: typ} })
+			// It waits for the output, and isn't taken for the session's end.
+			s.print("still open")
+			eventually(t, "the output to be seen", func() bool { return slices.Contains(s.tap.seen(), "out still open") })
+			s.clk.Advance(limitEndWait)
+			recv(t, "the session's end", s.tap.closed)
+			_ = s.out.Close()
+			close(s.fromServer)
+			recv(t, "the channel's end", s.done)
+			if got, want := s.tap.seen(), []string{"out still open", "server " + typ}; !slices.Equal(got, want) {
+				t.Errorf("seen %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// How the command ended is seen once when the session ends with it.
+func TestAnExitIsSeenOnce(t *testing.T) {
+	t.Parallel()
+	s := newClosedSession(t, newFakeTap())
+	s.print("out")
+	_ = s.out.Close()
+	s.try("the exit status to be read", func() { s.fromServer <- &ssh.Request{Type: "exit-status"} })
+	close(s.fromServer)
+	recv(t, "the session's end", s.tap.closed)
+	close(s.fromUser)
+	recv(t, "the channel's end", s.done)
+	if got, want := s.tap.seen(), []string{"out out", "server exit-status"}; !slices.Equal(got, want) {
+		t.Errorf("seen %q, want %q", got, want)
+	}
+}
+
+// heldTap is a watch during whose look at the user's input or request during
+// runs, as one that is slow to record it.
+type heldTap struct {
+	noTap
+	during func()
+}
+
+func (h heldTap) Input([]byte) error                 { h.during(); return nil }
+func (h heldTap) Request(bool, string, []byte) error { h.during(); return nil }
+func (h heldTap) Policy() string                     { return "off" }
+
+// Input that is still recorded when the session ends isn't sent.
+func TestInputHeldPastTheEndIsNotSent(t *testing.T) {
+	t.Parallel()
+	up := &keptChannel{}
+	tp := &tapped{up: up}
+	tp.tap = heldTap{during: tp.close}
+	if err := tp.send([]byte("late"), func() bool { return false }); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("input: %v", err)
+	}
+	if got := up.String(); got != "" {
+		t.Errorf("the server got %q", got)
+	}
+}
+
+// heldPastTheEnd is a session on a registered host's connection whose only
+// request the watch still looked at when the session ended.
+func heldPastTheEnd(t *testing.T, typ string) *session {
+	t.Helper()
+	ss := &session{srv: &Server{}, c: &conn{fwd: forwardPerms{agent: true}}}
+	ss.target.Agent.Kind = pki.KindHost
+	ss.c.setRegistered(hostConn{})
+	held, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s := newClosedSessionOn(t, connTap{ss: ss, slot: &SessionSlot{started: true, uncounted: true}, used: func() { close(ended) },
+		SessionTap: heldTap{during: func() { close(held); <-release }}}, false)
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
+	s.try("the request to be read", func() { s.fromUser <- &ssh.Request{Type: typ} })
+	recv(t, "the watch to get the request", held)
+	close(s.fromUser)
+	s.due(limitEndWait)
+	s.clk.Advance(limitEndWait)
+	recv(t, "the session's end", ended)
+	let()
+	_ = s.out.Close()
+	close(s.fromServer)
+	recv(t, "the channel's end", s.done)
+	// The user's requests end apart from the channel: the close follows them.
+	eventually(t, "the last close", func() bool { return s.up.closed.Load() > 1 })
+	return ss
+}
+
+// An agent request that isn't sent any more doesn't count as asked for.
+func TestAnAgentRequestHeldPastTheEndDoesNotCount(t *testing.T) {
+	t.Parallel()
+	if n := heldPastTheEnd(t, reqAgent).agent.Load(); n != 0 {
+		t.Errorf("%d agent requests count, want none", n)
+	}
+}
+
+// A session that ended while its start was recorded isn't one of its
+// connection's, whose policies a change of the host's is held against.
+func TestAStartHeldPastTheEndHasNoPolicy(t *testing.T) {
+	t.Parallel()
+	h, _ := heldPastTheEnd(t, "shell").c.hostOf()
+	if policy, open := h.leastRecorded(); open {
+		t.Errorf("the session counts as open, recorded as %q", policy)
+	}
 }

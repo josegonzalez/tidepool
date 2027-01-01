@@ -580,13 +580,19 @@ func (t *tapped) relay(upReqs <-chan *ssh.Request, downReqs *requests) {
 	// ahead of that answer, must keep moving for it to arrive.
 	open := false
 	fromServer := t.request(false)
-	t.forward(requestsOf(upReqs, func() {}), down, toUser, func() {
+	t.forward(requestsOf(upReqs, func() {}), down, toUser, func(req *ssh.Request) {
+		t.endMu.Lock()
+		t.exit = req
+		t.endMu.Unlock()
 		data.Wait()
 		open = t.connOpen()
 	}, func(req *ssh.Request) bool {
-		// How the command ended once the watch ended the session isn't
-		// how the session did.
-		return (!isExit(req.Type) || !t.byTap.Load()) && fromServer(req)
+		if !isExit(req.Type) {
+			return fromServer(req)
+		}
+		t.endMu.Lock()
+		defer t.endMu.Unlock()
+		return t.exited(req)
 	}, func(req *ssh.Request, sent bool) {
 		if isExit(req.Type) {
 			if open {
@@ -668,7 +674,7 @@ func isExit(typ string) bool { return typ == "exit-status" || typ == "exit-signa
 // set, learns whether dst granted it (one that wants no answer is taken
 // as granted once sent). Once the session is over, none is seen or sent: it can
 // end while one waits for the output, its turn or the watch.
-func (t *tapped) forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
+func (t *tapped) forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bool, before func(*ssh.Request), see func(*ssh.Request) bool,
 	answered func(*ssh.Request, bool), holdAnswers bool) {
 	for req := range reqs {
 		if !allowed[req.Type] {
@@ -678,7 +684,7 @@ func (t *tapped) forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed m
 			continue
 		}
 		if before != nil && isExit(req.Type) {
-			before()
+			before(req)
 		}
 		if !t.over.Load() && !see(req) {
 			continue
@@ -695,6 +701,11 @@ func (t *tapped) forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed m
 				t.turn.Unlock()
 			}
 			continue
+		}
+		if ct, ok := t.tap.(connTap); ok && req.Type == reqAgent {
+			// It counts as asked for from here until the server refuses it:
+			// the server may open its channel before its answer is read.
+			ct.ss.agent.Add(1)
 		}
 		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
 		if req.WantReply {

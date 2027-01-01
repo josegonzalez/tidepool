@@ -212,10 +212,13 @@ type tapped struct {
 	// relayed is closed once both channels ended and nothing uses them any
 	// more, and letGo when end stops waiting for that. over is set once the
 	// session ended, after which its watch sees nothing. It is set under
-	// liveMu, which goLive holds, so that no session goes live after.
+	// endMu, which goLive holds, so that no session goes live after. exit
+	// is how the command ended, which waits for the output before it; the
+	// watch sees it when the session ends before that. endMu guards it.
 	relayed, letGo chan struct{}
 	over           atomic.Bool
-	liveMu         sync.Mutex
+	endMu          sync.Mutex
+	exit           *ssh.Request
 	// userGone is set once the user's channel is closed, before that
 	// reaches the server; targetFirst when the server's side ended while
 	// the user's was open (targetEnded); byTap when the watch ended the
@@ -503,6 +506,11 @@ func (t *tapped) send(p []byte, over func() bool) error {
 		t.end(err)
 		return err
 	}
+	if t.over.Load() {
+		// It ended while the input was recorded.
+		t.upMu.Unlock()
+		return io.ErrClosedPipe
+	}
 	_, err = t.up.Write(p)
 	t.upErr = err
 	t.upMu.Unlock()
@@ -584,6 +592,17 @@ func early(req *ssh.Request) bool {
 	return false
 }
 
+// exited has the watch see req, how the command ended, unless it saw that, the
+// session is over or the watch ended it: then it isn't how the session did. It
+// reports whether the user may be told. endMu is held.
+func (t *tapped) exited(req *ssh.Request) bool {
+	if t.over.Load() || t.byTap.Load() {
+		return false
+	}
+	t.exit = nil
+	return t.request(false)(req)
+}
+
 // connOpen reports whether nobody closed the user's connection yet.
 func (t *tapped) connOpen() bool {
 	ct, ok := t.tap.(connTap)
@@ -624,9 +643,12 @@ func (t *tapped) close() {
 	if t.unbind != nil {
 		t.unbind()
 	}
-	t.liveMu.Lock()
+	t.endMu.Lock()
+	if t.exit != nil {
+		t.exited(t.exit)
+	}
 	t.over.Store(true)
-	t.liveMu.Unlock()
+	t.endMu.Unlock()
 	// Watchers leave before the session's end is recorded.
 	t.endLive()
 	reason := EndTarget
