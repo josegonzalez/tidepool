@@ -49,9 +49,7 @@
     <ul>{{range .}}<li class="mono">{{shown .}}</li>{{end}}</ul>
   </section>
   {{- end}}
-  {{- if .Unknown}}
-  <p class="notice notice-warn">It sets fields that this version of Tidepool doesn't know: {{range $i, $k := .Unknown}}{{if $i}}, {{end}}<code data-unknown="{{$k}}">{{$k}}</code>{{end}}. Publishing removes them.</p>
-  {{- end}}
+  {{- template "editor-unknown" .Unknown}}
   <input type="hidden" name="inherit" value="" x-ref="inherit">
   <input type="hidden" name="fields" value="" x-ref="fields">
   {{- if not .New}}

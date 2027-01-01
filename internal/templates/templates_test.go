@@ -537,3 +537,66 @@ func TestDefaults(t *testing.T) {
 		t.Error("ConfigID")
 	}
 }
+
+// TestRenamedSince: a change says which name it was made from, and two made
+// from the same name at once can't both rename.
+func TestRenamedSince(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	old := spec(t, `{"provider":"docker"}`)
+	tpl, err := e.svc.Create(ctx, "u1", "web", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"golang", "rust"}
+	web := "web"
+	type result struct {
+		name string
+		err  error
+	}
+	results := make(chan result, len(names))
+	for _, n := range names {
+		go func() {
+			_, err := e.svc.Update(ctx, "u1", tpl.ID, Change{Name: &n, BaseName: &web})
+			results <- result{n, err}
+		}()
+	}
+	var won []string
+	for range names {
+		select {
+		case r := <-results:
+			if r.err == nil {
+				won = append(won, r.name)
+			} else if !errors.Is(r.err, ErrRenamed) {
+				t.Errorf("renaming to %s = %v, want ErrRenamed", r.name, r.err)
+			}
+		case <-ctx.Done():
+			t.Fatal("two renames at once didn't end")
+		}
+	}
+	if len(won) != 1 {
+		t.Fatalf("of two renames at once %v were done, want one", won)
+	}
+	now, two, next := won[0], 2, spec(t, `{"provider":"podman"}`)
+	one := 1
+	for _, c := range []struct {
+		what   string
+		change Change
+		want   error
+	}{
+		{"the same new name", Change{Name: &now, BaseName: &web}, ErrRenamed},
+		{"only a version", Change{Spec: &next, BaseVersion: &one, BaseName: &web}, ErrRenamed},
+		{"both from the current name", Change{Name: &web, Spec: &next, BaseVersion: &one, BaseName: &now}, nil},
+		{"an old version and name", Change{Spec: &old, BaseVersion: &one, BaseName: &now}, ErrVersionConflict},
+		{"no name, as the API", Change{Spec: &old, BaseVersion: &two}, nil},
+	} {
+		if _, err := e.svc.Update(ctx, "u1", tpl.ID, c.change); !errors.Is(err, c.want) {
+			t.Errorf("%s = %v, want %v", c.what, err, c.want)
+		}
+	}
+	if got, err := e.svc.Get(ctx, tpl.ID); err != nil || got.Name != "web" || got.Version != 3 || got.Spec != old {
+		t.Errorf("left %s v%d %s, %v; want web v3 %s", got.Name, got.Version, got.Spec, err, old)
+	}
+}

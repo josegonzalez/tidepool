@@ -57,3 +57,23 @@ func TestUnknownHostProfileKeys(t *testing.T) {
 		t.Errorf("unknown keys = %v, want %v", got, want)
 	}
 }
+
+// TestUnknownTemplateKeys: fields in a list's entries are named with the entry,
+// and the names in provider_options are the provider's, so none is unknown.
+func TestUnknownTemplateKeys(t *testing.T) {
+	t.Parallel()
+	for spec, want := range map[TemplateSpec][]string{
+		`{"home_files":[{"path":"a"},{"path":"b","owner":"x"},"c"],"pool":{"mode":"off","burst":{"most":2}},"relay":{},"secret_refs":[{"name":"a","ttl":"1h"}]}`: {
+			"home_files[1].owner", "pool.burst", "relay", "secret_refs[0].ttl"},
+		`{"provider":"docker","provider_options":{"x":"y"},"regions":["a"]}`: nil,
+		// A known field with a value of another kind isn't unknown, nor is what
+		// a list of texts holds.
+		`{"home_files":5,"pool":5,"previews":{"rate_limit":[]},"secret_refs":{"a":1}}`: nil,
+		`{"pool":{"schedule":["daily 08:00-18:00 3",{"from":"08:00"}]}}`:               nil,
+		"": nil,
+	} {
+		if got := spec.UnknownKeys(); !slices.Equal(got, want) {
+			t.Errorf("unknown keys of %s = %v, want %v", spec, got, want)
+		}
+	}
+}

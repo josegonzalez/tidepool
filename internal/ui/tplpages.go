@@ -258,11 +258,16 @@ type templateEditor struct {
 	New  bool
 	ID   string
 	Name string
-	// PublishedName is the name as stored, which the page compares the
-	// name field with.
-	PublishedName string
-	Source        string
-	Version       int
+	// PublishedName is the name as stored, and BaseName the one the form was
+	// made from, which a save checks is still the template's.
+	PublishedName, BaseName string
+	// Unknown are the keys the current version sets that this version of
+	// Tidepool doesn't know, which publishing removes.
+	Unknown []string
+	Source  string
+	Version int
+	// ApplyPolicy is the publish dialog's choice, after a failed save.
+	ApplyPolicy bool
 	// BaseVersion is the version the form was made from, which a publish
 	// checks is still current.
 	BaseVersion int
@@ -420,9 +425,12 @@ func published(t templates.Template) fieldState {
 
 // editorFor is the editor showing t at its current version.
 func (u *UI) editorFor(t templates.Template, vs []templates.Version) *templateEditor {
-	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
+	e := &templateEditor{ID: t.ID, Name: t.Name, PublishedName: t.Name, BaseName: t.Name, Source: t.Source, Version: t.Version, BaseVersion: t.Version,
 		ReadOnly: t.ReadOnly(), Hidden: t.HiddenByConfig, Problems: t.Problems, HomeFiles: len(t.Settings.HomeFiles),
 		SecretRefs: len(t.Settings.SecretRefs)}
+	if !t.ReadOnly() {
+		e.Unknown = t.Spec.UnknownKeys()
+	}
 	e.Rows = u.withFloor(editorRowsFor(published(t), published(t), u.templates.Base().FlatValues(), t.Problems))
 	for _, v := range vs {
 		by := v.PublishedByName
@@ -579,6 +587,14 @@ func (u *UI) createTemplate(w http.ResponseWriter, r *http.Request) {
 	seeOther(w, templatesPage+"/"+url.PathEscape(t.ID)+"?created=1")
 }
 
+// errUnnamed is a publish from a page that couldn't say that it removes
+// fields, as it is from before the editor did.
+var errUnnamed = errors.New("ui: the page didn't name the fields that publishing removes")
+
+// errIncomplete is a form with some of the editor's fields: neither a page that
+// publishes nor one that can only rename sends it.
+var errIncomplete = errors.New("ui: the form lacks some of the template's fields")
+
 func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	if !readTemplateForm(w, r) {
 		return
@@ -590,29 +606,87 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	base := u.templates.Base().FlatValues()
 	spec, shown := submitted(r, base, keySet(t.Spec.Keys()))
+	// Saving over another name than the form was made from is refused. A page
+	// from before it sent that name can't ask for a rename: its name is then
+	// the one it was made from.
+	name, baseName := r.PostForm.Get("name"), r.PostForm.Get("base_name")
+	older := baseName == ""
+	if older {
+		baseName = name
+	}
 	change := templates.Change{ApplyPolicy: r.PostForm.Get("apply_policy") == "true"}
-	if name := r.PostForm.Get("name"); name != "" && name != t.Name {
+	if baseName != "" {
+		change.BaseName = &baseName
+	}
+	if name != "" && name != baseName {
 		change.Name = &name
 	}
 	baseVersion := t.Version
 	if n, err := strconv.Atoi(r.PostForm.Get("base_version")); err == nil {
 		baseVersion = n
 	}
-	if !t.ReadOnly() {
+	// The fields of a page that can only rename are disabled, so it sends
+	// none, whatever the template allows by now.
+	fields := false
+	for key := range r.PostForm {
+		fields = fields || strings.HasPrefix(key, "f.")
+	}
+	complete := r.PostForm.Has("f.provider")
+	if complete && t.Source == templates.SourceDatabase {
 		// The home files and secret refs are edited on their own page,
 		// and kept.
 		spec = spec.WithHomeFiles(t.Settings.HomeFiles).WithSecretRefs(t.Settings.SecretRefs)
 		change.Spec = &spec
 		change.BaseVersion = &baseVersion
 	}
-	out, err := u.templates.Update(r.Context(), auth.FromContext(r.Context()).User.ID, t.ID, change)
+	var out templates.Published
+	switch {
+	case fields && !complete:
+		err = errIncomplete
+	case fields && older && len(t.Spec.UnknownKeys()) > 0:
+		// Whatever the template's name, version or visibility: those may be
+		// others by the time of the write, which checks them.
+		err = errUnnamed
+	default:
+		out, err = u.templates.Update(r.Context(), auth.FromContext(r.Context()).User.ID, t.ID, change)
+	}
 	if err != nil {
+		// Read again, as another save may have been why.
+		var gerr error
+		if t, gerr = u.templates.Get(r.Context(), t.ID); gerr != nil {
+			u.failTemplates(w, r, gerr)
+			return
+		}
 		vs, _ := u.templates.Versions(r.Context(), t.ID)
 		e := u.editorFor(t, vs)
+		if fields && t.Source == templates.SourceDatabase {
+			// What was typed stays in fields that can be copied from, and can be
+			// sent again, so the page says what that removes.
+			e.ReadOnly, e.Unknown = false, t.Spec.UnknownKeys()
+		}
+		if !complete {
+			// The fields that weren't sent are as they were. Unchecked boxes
+			// aren't sent either, but the page's script lists them. It also lists
+			// the disabled ones of a page that can only rename.
+			spec = t.Spec
+			stored, listed := published(t), keySet(strings.Fields(r.PostForm.Get("fields")))
+			for _, row := range editorRows {
+				for _, f := range row.Fields {
+					unchecked := fields && listed[f.Key] && (f.Input == inputCheck || f.Input == inputChecks)
+					if !r.PostForm.Has("f."+f.Key) && !unchecked {
+						shown.values[f.Key], shown.set[f.Key] = stored.values[f.Key], stored.set[f.Key]
+					}
+				}
+			}
+		}
+		e.ApplyPolicy = change.ApplyPolicy
 		e.LimitedStores = u.limitedStores(r.Context(), t.Settings)
 		e.BaseVersion = baseVersion
-		if change.Name != nil {
-			e.Name = *change.Name
+		if baseName != "" {
+			e.BaseName = baseName
+		}
+		if name != "" {
+			e.Name = name
 		}
 		u.failEditor(w, r, e, shown, published(t), base, spec, err)
 		return
@@ -658,6 +732,18 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 		status, e.Error = http.StatusConflict, "Another template has that name. Choose another."
 	case errors.Is(err, templates.ErrConfigManaged):
 		status, e.Error = http.StatusConflict, "This template is managed in the configuration file; change it there."
+		if e.Source == templates.SourceDatabase {
+			e.Conflict = true
+			e.Error = "Nothing was published: the configuration file declares a template with this name since you opened this page. Your changes are kept below."
+		}
+	case errors.Is(err, errIncomplete):
+		e.Error = "Nothing was published: some of the fields weren't sent, and show what is stored. Your changes are kept below."
+	case errors.Is(err, errUnnamed):
+		status = http.StatusConflict
+		e.Error = "Nothing was published: your page was opened before an upgrade and didn't say that publishing removes the fields named below. Publish again to remove them. Your changes are kept below."
+	case errors.Is(err, templates.ErrRenamed):
+		status, e.Conflict = http.StatusConflict, true
+		e.Error = "Nothing was published: someone renamed the template since you opened this page. Your changes are kept below."
 	case errors.Is(err, templates.ErrVersionConflict):
 		status, e.Conflict = http.StatusConflict, true
 		e.Error = "Someone published a new version since you opened this page, so yours wasn't published. Your changes are kept below."
@@ -676,7 +762,7 @@ func (u *UI) failEditor(w http.ResponseWriter, r *http.Request, e *templateEdito
 	e.Rows = u.withFloor(editorRowsFor(shown, published, base, problems))
 	title := "New template"
 	if !e.New {
-		title = "Template " + e.Name
+		title = "Template " + e.PublishedName
 	}
 	e.adminFrame = u.editorFrame()
 	u.renderStatus(w, r, status, "template", pageData{Title: title, Nav: nav("Admin"), Page: e})

@@ -21,7 +21,7 @@
     {{- if .New}}
     <h1>New template</h1>
     {{- else}}
-    <h1>Template: {{.Name}}</h1>
+    <h1>Template: {{.PublishedName}}</h1>
     <span class="chip">v{{.Version}} published</span>
     {{- end}}
     <span class="muted tpl-changes" x-show="hasChanges" x-text="changesLabel" x-cloak></span>
@@ -57,16 +57,18 @@
   {{- with .LimitedStores}}
   <p class="notice notice-warn" role="status" data-secret-id-uses>This template refreshes its servers' secrets on an interval, and Tidepool logs in to {{range $i, $s := .}}{{if $i}}, {{end}}{{$s}}{{end}} with a stored secret id. Each refresh of each server uses one of its uses, so a secret id with a <code>secret_id_num_uses</code> limit may run out.</p>
   {{- end}}
+  {{- template "editor-unknown" .Unknown}}
   <input type="hidden" name="inherit" value="" x-ref="inherit">
   <input type="hidden" name="fields" value="" x-ref="fields">
   {{- if not .New}}
+  <input type="hidden" name="base_name" value="{{.BaseName}}">
   <input type="hidden" name="base_version" value="{{.BaseVersion}}">
   {{- end}}
   <section class="card tpl-rows" aria-label="Fields">
     <div class="tpl-row">
       <span class="caption tpl-row-label">Name</span>
       <div class="tpl-fields">
-        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.PublishedName}}" maxlength="64" required x-ref="name"{{if .NameError}} aria-invalid="true" aria-describedby="editor-error"{{end}}{{if eq .Source "config"}} disabled{{end}}></label>
+        <label class="tf-name">Name <input type="text" name="name" value="{{.Name}}" data-published="{{.BaseName}}" maxlength="64" required x-ref="name"{{if .NameError}} aria-invalid="true" aria-describedby="editor-error"{{end}}{{if eq .Source "config"}} disabled{{end}}></label>
       </div>
     </div>
     <fieldset class="tpl-fieldset"{{if .ReadOnly}} disabled{{end}}>
@@ -110,9 +112,12 @@
   </section>
   {{- if not .New}}
   <dialog class="card tpl-dialog" x-ref="publish" aria-labelledby="publish-heading">
-    <h2 id="publish-heading">Publish {{.Name}} v{{.NextVersion}}</h2>
-    <p x-text="changedSummary">Changed: nothing</p>
-    <label class="tf-check"><input type="checkbox" name="apply_policy" value="true">Apply policy changes to running servers</label>
+    <h2 id="publish-heading">Publish {{.PublishedName}} v{{.NextVersion}}</h2>
+    <p x-text="changedSummary"{{if .Unknown}} x-show="hasChanges"{{end}}>Changed: nothing</p>
+    {{- with .Unknown}}
+    <p>Removed: {{range $i, $k := .}}{{if $i}}, {{end}}{{named $k}}{{end}}</p>
+    {{- end}}
+    <label class="tf-check"><input type="checkbox" name="apply_policy" value="true"{{if .ApplyPolicy}} checked{{end}}>Apply policy changes to running servers</label>
     <p class="muted small">Lifecycle, pause, extend, sessions, recording, previews, agent and connect changes can apply to running servers; the others wait until a server is recreated.</p>
     <div class="tpl-dialog-actions">
       <button class="btn" type="button" @click="closePublish">Cancel</button>
@@ -143,8 +148,8 @@
 <details class="card tpl-delete">
   <summary>Delete this template</summary>
   <form method="post" action="{{.Action}}/delete">
-    <p>Delete {{.Name}} and its {{len .Versions}} version(s)? Permission sets that name it no longer allow anything for it.</p>
-    <button class="btn btn-danger" type="submit">Delete {{.Name}}</button>
+    <p>Delete {{.PublishedName}} and its {{len .Versions}} version(s)? Permission sets that name it no longer allow anything for it.</p>
+    <button class="btn btn-danger" type="submit">Delete {{.PublishedName}}</button>
   </form>
 </details>
 {{- end}}
