@@ -311,10 +311,15 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		return
 	}
 	asks := req.Type == reqTCPIPForward || req.Type == reqStreamForward
+	var tap SessionTap
 	if asks && ss.c.onGlass() {
-		// Its channels have rows of their own, once somebody connects.
-		tap := ss.noteForward(ctx, t, req.Type, req.Payload)
-		if tap == nil {
+		// Its channels have rows of their own, once they are relayed. This one
+		// ends with the handling of the request, and has its answer.
+		answer := AnswerUnrecorded
+		if !req.WantReply {
+			answer = AnswerNotWanted
+		}
+		if tap = ss.noteForward(ctx, t, req.Type, req.Payload, answer); tap == nil {
 			refuseGlobal(req)
 			return
 		}
@@ -327,6 +332,9 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 	}
 	ok, payload, err := client.SendRequest(req.Type, req.WantReply, req.Payload)
 	granted := err == nil && (ok || !req.WantReply)
+	if ft, is := tap.(ForwardTap); is && req.WantReply {
+		ft.Answered(forwardAnswer(req.Type, req.Payload, ok, payload, err))
+	}
 	// The idle timer counts only a forward the server said it granted,
 	// before the user hears so.
 	switch {
@@ -341,8 +349,41 @@ func (ss *session) globalRequest(ctx context.Context, client *ssh.Client, t Targ
 		ss.held.remove(ss.srv, t)
 	}
 	if req.WantReply {
-		_ = req.Reply(ok && err == nil, payload)
+		_ = ss.srv.reply(req, ok && err == nil, payload)
 	}
+}
+
+// maxPort is the highest port there is; the protocol has room for more.
+const maxPort = 1<<16 - 1
+
+// forwardAnswer is what the server answered to a request for a remote
+// forward, and the port that it granted, 0 for a socket and when neither the
+// request nor the reply has one that can be.
+func forwardAnswer(typ string, asked []byte, ok bool, reply []byte, err error) (string, uint32) {
+	switch {
+	case err != nil:
+		return AnswerNone, 0
+	case !ok:
+		return AnswerRefused, 0
+	case typ != reqTCPIPForward:
+		return AnswerGranted, 0
+	}
+	var want struct {
+		Addr string
+		Port uint32
+	}
+	_ = ssh.Unmarshal(asked, &want)
+	if want.Port == 0 {
+		// It asked for any, and only then the reply names one.
+		var got struct{ Port uint32 }
+		if ssh.Unmarshal(reply, &got) == nil {
+			want.Port = got.Port
+		}
+	}
+	if want.Port > maxPort {
+		return AnswerGranted, 0
+	}
+	return AnswerGranted, want.Port
 }
 
 // heldForwards counts a connection's remote forwards the server granted,
@@ -541,8 +582,8 @@ const maxNoted = 1 << 10
 // the addresses of one that it refuses to its log, where a later session
 // could run them. It is for break-glass. A nil tap is a refusal, for one
 // that the watch can't record, or whose addresses the gateway can't read
-// or are too long to be any.
-func (ss *session) noteForward(ctx context.Context, t Target, typ string, payload []byte) SessionTap {
+// or are too long to be any. answer is TapInfo's.
+func (ss *session) noteForward(ctx context.Context, t Target, typ string, payload []byte, answer string) SessionTap {
 	command, from := forwardCommand(typ, payload), forwardOrigin(typ, payload)
 	// sshd may read what the gateway can't, as it ignores what follows.
 	unread := forwardAddr(typ, payload) == "?" || from == "?"
@@ -553,7 +594,7 @@ func (ss *session) noteForward(ctx context.Context, t Target, typ string, payloa
 		ss.refuseForward(ctx, t, typ)
 		return nil
 	}
-	tap := ss.forwardTap(ctx, t, ForwardPort, command)
+	tap := ss.forwardTap(ctx, t, ForwardPort, command, answer)
 	if err := tap.Request(true, typ, nil); err != nil {
 		tap.Close(EndGateway)
 		return nil
@@ -612,7 +653,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	defer used()
 	var tap SessionTap
 	if fromUser && ss.c.onGlass() {
-		if tap = ss.noteForward(ctx, t, nc.ChannelType(), nc.ExtraData()); tap == nil {
+		if tap = ss.noteForward(ctx, t, nc.ChannelType(), nc.ExtraData(), ""); tap == nil {
 			_ = nc.Reject(ssh.Prohibited, forwardUnrecorded)
 			return
 		}
@@ -646,7 +687,7 @@ func (ss *session) proxyForward(ctx context.Context, t Target, nc ssh.NewChannel
 	}
 	seen := tap != nil
 	if !seen {
-		tap = ss.forwardTap(ctx, t, kind, command)
+		tap = ss.forwardTap(ctx, t, kind, command, "")
 	}
 	f := &forwarded{user: user, server: server, tap: tap, cut: &ss.c.cut, closed: make(chan struct{})}
 	if !seen {
@@ -691,12 +732,13 @@ func (ss *session) forwardSlot(t Target) *SessionSlot {
 	return slot
 }
 
-// forwardTap is the Tap's watch of a forwarded channel.
-func (ss *session) forwardTap(ctx context.Context, t Target, kind, command string) SessionTap {
+// forwardTap is the Tap's watch of a forwarded channel, or of a request for a
+// remote forward when answer is set.
+func (ss *session) forwardTap(ctx context.Context, t Target, kind, command, answer string) SessionTap {
 	if ss.srv.o.Tap == nil {
 		return noTap{}
 	}
-	st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Forward: kind, Command: command})
+	st := ss.srv.o.Tap.Open(ctx, TapInfo{User: ss.user, Target: t, ClientIP: ss.c.ip, Forward: kind, Command: command, Answer: answer})
 	if st == nil {
 		return noTap{}
 	}

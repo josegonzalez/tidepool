@@ -297,6 +297,7 @@ func SessionJSON(s recording.Session) gen.Session {
 	if !s.EndedAt.IsZero() {
 		out.EndedAt = &s.EndedAt
 	}
+	out.RemoteForward = RemoteForwardJSON(s.ForwardAnswer, s.ForwardPort)
 	if s.EndReason != "" {
 		r := gen.SessionEndReason(s.EndReason)
 		out.EndReason = &r
@@ -320,6 +321,19 @@ func SessionJSON(s recording.Session) gen.Session {
 		if s.ListsFiles() && !s.Live() {
 			out.Transfer.Incomplete, out.Transfer.FilesOmitted = &s.FilesIncomplete, &s.FilesOmitted
 		}
+	}
+	return out
+}
+
+// RemoteForwardJSON is what became of a request for a remote forward, nil
+// for any other session.
+func RemoteForwardJSON(answer string, port int) *gen.RemoteForward {
+	if answer == "" {
+		return nil
+	}
+	out := &gen.RemoteForward{Answer: gen.RemoteForwardAnswer(answer)}
+	if port > 0 {
+		out.Port = &port
 	}
 	return out
 }

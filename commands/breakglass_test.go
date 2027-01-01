@@ -406,3 +406,27 @@ func TestCompleteReviewAnswer(t *testing.T) {
 		t.Errorf("exit %d: %s", code, out)
 	}
 }
+
+// TestReviewTextOfRemoteForwards: a request for a remote forward says what
+// became of it, and not that it was over when the host answered.
+func TestReviewTextOfRemoteForwards(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	command, socket, port := "tcpip-forward localhost:0", "streamlocal-forward@openssh.com", 40123
+	of := func(id string, ended *time.Time, command *string, answer gen.RemoteForwardAnswer, port *int) gen.BreakGlassSession {
+		return gen.BreakGlassSession{Id: id, HostId: "h1", Login: "ivy", Kind: "forward", StartedAt: at, EndedAt: ended, Command: command,
+			RemoteForward: &gen.RemoteForward{Answer: answer, Port: port}}
+	}
+	out := reviewText(gen.BreakGlassReview{Hosts: []gen.BreakGlassHost{{Id: "h1", Name: "db-1"}}, EndedAt: &at, Sessions: &[]gen.BreakGlassSession{
+		of("f1", &at, &command, gen.RemoteForwardGranted, &port), of("f2", &at, &socket, gen.RemoteForwardRefused, nil), of("f3", nil, &command, gen.RemoteForwardUnrecorded, nil),
+	}}, at, true)
+	for _, want := range []string{
+		`f1 on db-1 as ivy (forward), 2026-12-25T12:00:00Z - granted by the host on port 40123, until canceled or the connection ends, not recorded: "tcpip-forward localhost:0"`,
+		`f2 on db-1 as ivy (forward), 2026-12-25T12:00:00Z - refused by the host, not recorded: "streamlocal-forward@openssh.com"`,
+		`f3 on db-1 as ivy (forward), 2026-12-25T12:00:00Z still open, no answer was recorded, not recorded: "tcpip-forward localhost:0"`,
+	} {
+		if !strings.Contains(out+"\n", want+"\n") {
+			t.Errorf("reviewText lacks %q:\n%s", want, out)
+		}
+	}
+}

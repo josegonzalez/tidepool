@@ -2,7 +2,9 @@
  * server's page and the session player, whose terminal sits on the
  * theme's panel colour in IBM Plex Mono; static/player/player.js gives the player
  * the terminal tokens' colours. */
-.sessions-table .session-command { font-size: var(--text-xs); }
+/* A box of its own: wrapped as part of the line, its padding covers the
+   line above. */
+.sessions-table .session-command { display: inline-block; font-size: var(--text-xs); }
 .session-live {
   display: inline-flex;
   align-items: center;

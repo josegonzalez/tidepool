@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/josegonzalez/tidepool/internal/auth"
+	"github.com/josegonzalez/tidepool/internal/clock"
 	"github.com/josegonzalez/tidepool/internal/hosts"
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -159,6 +162,11 @@ func (s *fakeSessionTap) Output(p []byte) error {
 func (s *fakeSessionTap) Input(p []byte) error {
 	s.f.record("in " + string(p))
 	return s.f.failIn
+}
+
+// Answered notes what became of a request for a remote forward.
+func (s *fakeSessionTap) Answered(answer string, port uint32) {
+	s.f.record(fmt.Sprintf("answer %s %d", answer, port))
 }
 
 func (s *fakeSessionTap) Close(reason string) { s.f.closed <- reason }
@@ -513,6 +521,188 @@ func TestRefusedForwardUnderBreakGlass(t *testing.T) {
 		if n := strings.Count(strings.Join(requests, " "), reqStreamForward); n != 1 {
 			t.Errorf("sshd got %d socket forwards, want the short one alone", n)
 		}
+	}
+}
+
+// patience is how long a test waits for what should come at once.
+const patience = 10 * time.Second
+
+// next is what comes from c, which fails the test when nothing does.
+func next[T any](t *testing.T, what string, c <-chan T) (v T) {
+	t.Helper()
+	limit := clock.New().NewTimer(patience)
+	defer limit.Stop()
+	select {
+	case v = <-c:
+	case <-limit.C():
+		t.Fatalf("%s: nothing came", what)
+	}
+	return v
+}
+
+// TestRemoteForwardAnswers: under break-glass the watch of a request for a
+// remote forward learns what the host answered, before the user does, and
+// ends with the request. The gateway doesn't ask the host for an answer that
+// the client doesn't want, and cancels concern no watch.
+func TestRemoteForwardAnswers(t *testing.T) {
+	t.Parallel()
+	tap := newFakeTap()
+	h := newHostEnv(t, func(c *envConfig) {
+		c.tap = tap
+		c.reply = func(req *ssh.Request, ok bool, payload []byte) error {
+			tap.record("reply")
+			return req.Reply(ok, payload)
+		}
+	})
+	h.publish(`{"breakglass": true}`)
+	h.allow(permissions.Permissions{PortForwarding: true, BreakGlass: true,
+		RequestAccess: []permissions.HostLogin{{Labels: permissions.Labels{"env": "prod"}, Logins: []string{"root"}}}})
+	if _, err := h.svc.BreakGlass(h.ctx, hosts.Caller{UserID: h.ivy.ID}, hosts.NewRequest{Host: "db-1", Login: "root",
+		Duration: time.Hour, Reason: "the disk is full"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := h.mustDial("root+db-1", h.key)
+	type listen struct {
+		Addr string
+		Port uint32
+	}
+	type path struct{ Path string }
+	type port struct{ Port uint32 }
+	type says struct {
+		ok    bool
+		reply []byte
+		err   error
+	}
+	// A request that wants an answer reaches the host through asked, which
+	// then takes its answer from answers. over ends what the host waits for.
+	answers, asked, over := make(chan says), make(chan struct{}), make(chan struct{})
+	defer close(over)
+	h.sshd.mu.Lock()
+	h.sshd.answer = func(*ssh.Request) (bool, []byte) {
+		select {
+		case asked <- struct{}{}:
+		case <-over:
+			return false, nil
+		}
+		select {
+		case a := <-answers:
+			return a.ok, a.reply
+		case <-over:
+			return false, nil
+		}
+	}
+	h.sshd.mu.Unlock()
+	// ask sends a request, and returns once the host has it and waits to
+	// answer. What the user hears comes from the channel.
+	ask := func(name, typ string, payload any) <-chan says {
+		t.Helper()
+		heard := make(chan says, 1)
+		go func() {
+			ok, reply, err := c.SendRequest(typ, true, ssh.Marshal(payload))
+			heard <- says{ok, reply, err}
+		}()
+		next(t, name+": the host's request", asked)
+		return heard
+	}
+	answer := func(name string, a says) {
+		t.Helper()
+		limit := clock.New().NewTimer(patience)
+		defer limit.Stop()
+		select {
+		case answers <- a:
+		case <-limit.C():
+			t.Fatalf("%s: the host doesn't take its answer", name)
+		}
+	}
+	asks := func() (answers []string) {
+		tap.mu.Lock()
+		defer tap.mu.Unlock()
+		for _, i := range tap.info {
+			answers = append(answers, i.Answer)
+		}
+		return answers
+	}
+	for _, x := range []struct {
+		name, typ string
+		payload   any
+		host      says
+		want      string
+	}{
+		{"a fixed port", reqTCPIPForward, listen{"localhost", 8080}, says{ok: true}, "answer granted 8080"},
+		{"the same port again", reqTCPIPForward, listen{"localhost", 8080}, says{ok: true}, "answer granted 8080"},
+		{"a fixed port, and another in the reply", reqTCPIPForward, listen{"", 8080}, says{ok: true, reply: ssh.Marshal(port{9})}, "answer granted 8080"},
+		{"any port", reqTCPIPForward, listen{"localhost", 0}, says{ok: true, reply: ssh.Marshal(port{40123})}, "answer granted 40123"},
+		{"the highest port", reqTCPIPForward, listen{"localhost", 0}, says{ok: true, reply: ssh.Marshal(port{65535})}, "answer granted 65535"},
+		{"any port, none named", reqTCPIPForward, listen{"localhost", 0}, says{ok: true}, "answer granted 0"},
+		{"half a port named", reqTCPIPForward, listen{"localhost", 0}, says{ok: true, reply: []byte{0, 0}}, "answer granted 0"},
+		{"an impossible port named", reqTCPIPForward, listen{"localhost", 0}, says{ok: true, reply: ssh.Marshal(port{65536})}, "answer granted 0"},
+		{"an impossible port asked for", reqTCPIPForward, listen{"localhost", 70000}, says{ok: true}, "answer granted 0"},
+		{"refused", reqTCPIPForward, listen{"localhost", 22}, says{}, "answer refused 0"},
+		{"a socket", reqStreamForward, path{"/run/x"}, says{ok: true}, "answer granted 0"},
+		{"a socket without a path", reqStreamForward, path{""}, says{}, "answer refused 0"},
+	} {
+		before := len(tap.seen())
+		heard := ask(x.name, x.typ, x.payload)
+		// However long the host takes, nothing is claimed before.
+		if got := tap.seen()[before:]; !slices.Equal(got, []string{"user " + x.typ}) || len(tap.closed) != 0 {
+			t.Errorf("%s: before the answer: %q, %d closed", x.name, got, len(tap.closed))
+		}
+		answer(x.name, x.host)
+		if got := next(t, x.name+": what the user hears", heard); got.err != nil || got.ok != x.host.ok || !bytes.Equal(got.reply, x.host.reply) {
+			t.Errorf("%s: the user heard %+v, want %+v", x.name, got, x.host)
+		}
+		if got, want := tap.seen()[before:], []string{"user " + x.typ, x.want, "reply"}; !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", x.name, got, want)
+		}
+		if r := next(t, x.name+": the end of its watch", tap.closed); r != EndTarget {
+			t.Errorf("%s: closed %q", x.name, r)
+		}
+		if a := asks(); a[len(a)-1] != AnswerUnrecorded {
+			t.Errorf("%s: asked as %q", x.name, a[len(a)-1])
+		}
+	}
+
+	// Cancels, those that the host refuses or that name something else too.
+	watches, before := len(asks()), len(tap.seen())
+	for _, x := range []struct {
+		listen
+		ok bool
+	}{{listen{"localhost", 8080}, true}, {listen{"127.0.0.1", 8080}, true}, {listen{"other", 1}, false}} {
+		name := fmt.Sprintf("the cancel of %v", x.listen)
+		heard := ask(name, reqTCPIPCancel, x.listen)
+		answer(name, says{ok: x.ok})
+		if got := next(t, name, heard); got.ok != x.ok || got.err != nil {
+			t.Errorf("%s: the user heard %+v", name, got)
+		}
+	}
+	if got := tap.seen()[before:]; len(asks()) != watches || !slices.Equal(got, []string{"reply", "reply", "reply"}) || len(tap.closed) != 0 {
+		t.Errorf("a cancel changed a watch: %q", got)
+	}
+
+	// No answer wanted: the host isn't asked for one.
+	before = len(tap.seen())
+	if _, _, err := c.SendRequest(reqTCPIPForward, false, ssh.Marshal(listen{"localhost", 0})); err != nil {
+		t.Fatal(err)
+	}
+	if r := next(t, "the end of the watch without an answer", tap.closed); r != EndTarget {
+		t.Errorf("no answer wanted: closed %q", r)
+	}
+	if a, got := asks(), tap.seen()[before:]; a[len(a)-1] != AnswerNotWanted || !slices.Equal(got, []string{"user " + reqTCPIPForward}) {
+		t.Errorf("no answer wanted: asked as %q, %q", a[len(a)-1], got)
+	}
+
+	// A host that never answers, until the connection ends.
+	before = len(tap.seen())
+	heard := ask("a silent host", reqTCPIPForward, listen{"localhost", 0})
+	_ = c.Close()
+	if r := next(t, "the end of the watch of a silent host", tap.closed); r != EndTarget {
+		t.Errorf("a silent host: closed %q", r)
+	}
+	if got := next(t, "what the user hears of a silent host", heard); got.ok || got.err == nil {
+		t.Errorf("a silent host: the user heard %+v", got)
+	}
+	if got, want := tap.seen()[before:], []string{"user " + reqTCPIPForward, "answer no_answer 0", "reply"}; !slices.Equal(got, want) {
+		t.Errorf("a silent host: %q, want %q", got, want)
 	}
 }
 

@@ -10451,7 +10451,7 @@ components:
           description: The account the session logged in to.
         kind:
           type: string
-          description: What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command.
+          description: What it was; forward and agent are forwarded channels, kept as metadata with their direction and address as the command. Under break-glass forward is also a request for a remote forward, which has `remote_forward`.
           enum: [ssh, exec, sftp, mosh, web, direct_ssh, direct_mosh, job, forward, agent]
           x-enum-varnames: [Ssh, Exec, Sftp, Mosh, Web, DirectSsh, DirectMosh, Job, SessionKindForward, SessionKindAgent]
         path:
@@ -10476,7 +10476,7 @@ components:
           description: When it ended; absent while it runs.
         end_reason:
           type: string
-          description: Why it ended.
+          description: Why it ended. For a session with `remote_forward`, `target_closed` only says that the request was handled.
           enum: [exit, signal, client_closed, target_closed, gateway_closed, recording_failed, server_restart, max_duration, idle_disconnect, access_revoked, disk_full]
         exit_status:
           type: integer
@@ -10494,8 +10494,26 @@ components:
           $ref: "#/components/schemas/Recording"
         transfer:
           $ref: "#/components/schemas/Transfer"
+        remote_forward:
+          $ref: "#/components/schemas/RemoteForward"
         search:
           $ref: "#/components/schemas/SessionSearch"
+    RemoteForward:
+      type: object
+      additionalProperties: false
+      required: [answer]
+      description: What became of a user's request for a remote forward (`ssh -R`), which has a session of kind `forward` of its own under break-glass (PRD §7.35.7). That session is the request's, not the forward's. Its `ended_at` is when the gateway was done with the request, normally after it tried to pass the answer on, or when Tidepool closed it after a restart (`server_restart`). Its usual `end_reason`, `target_closed`, doesn't say that the host answered or that a listener closed. A forward that was granted goes on until it is canceled or the connection ends. Absent for any other session.
+      properties:
+        answer:
+          type: string
+          enum: [granted, refused, no_answer, not_wanted, unrecorded]
+          x-enum-varnames: [RemoteForwardGranted, RemoteForwardRefused, RemoteForwardNoAnswer, RemoteForwardNotWanted, RemoteForwardUnrecorded]
+          description: What the host answered; `no_answer` when the gateway received no answer from the host before the connection ended, `not_wanted` when the client asked for no answer, so that the host may be listening, and `unrecorded` while the gateway waits for an answer, when it couldn't be kept and for requests from before Tidepool kept it.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The port that the host granted, also when the user asked for any (`-R 0:...`). Absent for a socket, when it isn't known and for any other answer.
     SessionSearch:
       type: object
       required: [indexed, truncated, matches]
@@ -17061,6 +17079,8 @@ components:
         env_vars:
           type: integer
           description: How many environment variables came with a file transfer, whose names and values aren't kept unless the session was recorded after all. Absent for none and for any other session.
+        remote_forward:
+          $ref: "#/components/schemas/RemoteForward"
         bytes_in:
           type: integer
           format: int64

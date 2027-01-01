@@ -774,6 +774,12 @@ func reviewSessionRows(list []hosts.ReviewSession, names map[string]string, now 
 		if !s.EndedAt.IsZero() {
 			v.Took = recording.Short(s.EndedAt.Sub(s.StartedAt))
 		}
+		if says := recording.ForwardSays(s.Command, s.ForwardAnswer, s.ForwardPort); says != "" && s.EndedAt.IsZero() {
+			v.Took += ", " + says
+		} else if says != "" {
+			// Its end is the request's, which the forward can outlive.
+			v.Took = says
+		}
 		if s.Transfer != "" && !v.Recorded {
 			v.Kind = "file transfer (" + s.Transfer + ")"
 		}

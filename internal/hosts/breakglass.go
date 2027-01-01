@@ -99,10 +99,13 @@ type ReviewHost struct{ ID, Name string }
 // file transfer, "" for any other session, and BytesIn and BytesOut what
 // the user and the host sent, 0 while it runs. EnvVars is how many
 // environment variables came with a transfer, which aren't recorded.
+// ForwardAnswer and ForwardPort are recording.Session's.
 type ReviewSession struct {
 	ID, HostID, Login, Kind, Command, RecordingID, Transfer string
 	CommandBytes, BytesIn, BytesOut                         int64
 	EnvVars                                                 int
+	ForwardAnswer                                           string
+	ForwardPort                                             int
 	StartedAt, EndedAt                                      time.Time
 }
 
@@ -634,7 +637,7 @@ func sessionsOf(ctx context.Context, q querier, now time.Time, r *Review, kind s
 	from, args := r.during(now)
 	found, err := q.QueryContext(ctx, `SELECT s.id, s.target_id, COALESCE(s.login, ''), s.kind, COALESCE(s.command, ''),
 		COALESCE((SELECT e.id FROM recordings e WHERE e.session_id = s.id), ''), COALESCE(s.transfer, ''), COALESCE(s.command_bytes, 0),
-		COALESCE(s.env_vars, 0), s.bytes_in, s.bytes_out, s.started_at, s.ended_at, s.seq`+
+		COALESCE(s.env_vars, 0), COALESCE(s.forward_answer, ''), COALESCE(s.forward_port, 0), s.bytes_in, s.bytes_out, s.started_at, s.ended_at, s.seq`+
 		from+` AND s.seq > ? AND `+kind+` ORDER BY s.seq LIMIT ?`, append(args, after, limit)...)
 	if err != nil {
 		return nil, nil, err
@@ -644,7 +647,7 @@ func sessionsOf(ctx context.Context, q querier, now time.Time, r *Review, kind s
 		var x ReviewSession
 		var ended sql.NullTime
 		var seq int64
-		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.EnvVars, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended, &seq); err != nil {
+		if err := found.Scan(&x.ID, &x.HostID, &x.Login, &x.Kind, &x.Command, &x.RecordingID, &x.Transfer, &x.CommandBytes, &x.EnvVars, &x.ForwardAnswer, &x.ForwardPort, &x.BytesIn, &x.BytesOut, &x.StartedAt, &ended, &seq); err != nil {
 			return nil, nil, err
 		}
 		x.EndedAt = ended.Time

@@ -44,6 +44,11 @@ type TapInfo struct {
 	// payload, seen once before it is relayed; an error closes it.
 	Forward string
 	Command string
+	// Answer is set for a user's request for a remote forward (-R), which
+	// has a watch under break-glass alone: AnswerNotWanted, or
+	// AnswerUnrecorded until its SessionTap, when that is a ForwardTap,
+	// learns more. The watch ends with the request, not with the forward.
+	Answer string
 	// Key is the fingerprint of the key a direct session (§7.12) logged
 	// in with, as its wrapper read it: best effort, since the user can
 	// change it. Empty for the gateway's sessions.
@@ -80,6 +85,29 @@ type SessionTap interface {
 // output: Stderr is called for it in place of Output.
 type StderrTap interface {
 	Stderr(p []byte) error
+}
+
+// What became of a request for a remote forward.
+const (
+	AnswerGranted = "granted"
+	AnswerRefused = "refused"
+	// AnswerNone is a request that the gateway received no answer to before
+	// the connection ended. The server may have sent one.
+	AnswerNone = "no_answer"
+	// AnswerNotWanted is a client that asked for no answer, so nobody knows
+	// it. That is known from the start.
+	AnswerNotWanted = "not_wanted"
+	// AnswerUnrecorded is how a request that wants an answer starts, and all
+	// that is known when the answer couldn't be kept.
+	AnswerUnrecorded = "unrecorded"
+)
+
+// ForwardTap is a SessionTap that is told, before its Close, what became of
+// a request for a remote forward (TapInfo.Answer). port is the one that the
+// server listens on, 0 for a socket and when it isn't known. It must not
+// wait for anything: the user hears the answer after it.
+type ForwardTap interface {
+	Answered(answer string, port uint32)
 }
 
 // The sessions of a job, for TapInfo.Job.

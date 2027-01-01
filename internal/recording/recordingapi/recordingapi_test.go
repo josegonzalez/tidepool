@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -313,6 +314,31 @@ func TestGetAndDownload(t *testing.T) {
 	for _, target := range []string{"/api/sessions", "/api/sessions/s1", "/api/recordings/r-s1.cast"} {
 		if resp := h.do(ada, target); resp.StatusCode != http.StatusInternalServerError {
 			t.Errorf("%s with a broken store = %d", target, resp.StatusCode)
+		}
+	}
+}
+
+// TestRemoteForward: a request for a remote forward says what the host
+// answered, and no other session has that.
+func TestRemoteForward(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.session("s1", bob, "vm-b", "local")
+	now := h.clk.Now()
+	for i, x := range []struct {
+		id, command string
+		answer      any
+		port        any
+	}{{"fwd", "tcpip-forward localhost:0", "granted", 40123}, {"no", "tcpip-forward localhost:22", "refused", nil}, {"channel", "forwarded-tcpip localhost:40123", nil, nil}} {
+		h.exec(`INSERT INTO sessions (id, seq, target_kind, target_id, target_name, user_id, login, kind, path, command, started_at, ended_at, end_reason, forward_answer, forward_port)
+			VALUES (?, ?, 'vm', 'vm-b', 'b', ?, 'login', 'forward', 'gateway', ?, ?, ?, 'target_closed', ?, ?)`, x.id, 100+i, bob, x.command, now, now, x.answer, x.port)
+	}
+	port := 40123
+	for id, want := range map[string]*gen.RemoteForward{"fwd": {Answer: gen.RemoteForwardGranted, Port: &port}, "no": {Answer: gen.RemoteForwardRefused}, "channel": nil, "s1": nil} {
+		var s gen.Session
+		h.do(bob, "/api/sessions/"+id).JSON(t, &s)
+		if !reflect.DeepEqual(s.RemoteForward, want) || (s.Kind == gen.SessionKindForward) != (id != "s1") {
+			t.Errorf("%s: a %s with %+v, want %+v", id, s.Kind, s.RemoteForward, want)
 		}
 	}
 }

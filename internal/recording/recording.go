@@ -313,6 +313,11 @@ type Session struct {
 	// CommandBytes is the command line's full length when Command holds
 	// only its start, 0 when it is whole.
 	CommandBytes int64
+	// ForwardAnswer is what became of a request for a remote forward
+	// (gateway.AnswerGranted and the others), "" for any other session, and
+	// ForwardPort the port that the host granted, 0 when it isn't known.
+	ForwardAnswer string
+	ForwardPort   int
 	// EnvVars is how many environment variables the client of a file
 	// transfer set whose input is recorded otherwise (TargetInfo.AllInput):
 	// only their number is kept. It is 0 for any other session.

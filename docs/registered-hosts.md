@@ -209,6 +209,8 @@ On the web, the reviews are on the Access page under "Break-glass reviews", and 
 
 Reasons and commands are shown as they were typed. A character that can't be seen, or that changes the direction of text, shows as an escape such as `\u202e`, on the web and in what the commands print, and a typed `\u202e` as `\u005cu202e`. Letters that look like others aren't marked.
 
+A request for a remote forward (`ssh -R`) has a row of its own, which says whether the host granted it, and on which port. The forward can go on until it is canceled or the connection ends. The row doesn't follow it, so the review doesn't count it among the sessions that still run. Each forwarded channel that the gateway relays has a session of its own.
+
 > **Note:** A use that wasn't justified has no consequences by itself. Take `break_glass` out of the user's permission sets if they shouldn't do it again, which also ends their break-glass grants that run.
 
 ## Health
