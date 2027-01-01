@@ -450,6 +450,8 @@ func TestHostWarningReported(t *testing.T) {
 	m.SSHD(sshdPort)
 	e.setHostPlan(testCAKey)
 	run(t, e.newHostAgent(t, t.TempDir(), "web1", HostSystem{Root: m.Root, Command: m.Run, Kill: m.Kill}))
+	// Enrolled before the clock moves, which could take the token past its TTL.
+	eventually(t, "the tunnel", func() bool { return e.hub.Len() > 0 })
 	last := func(n int) gen.AgentHostTrustMessage {
 		t.Helper()
 		e.advanceUntil(t, "the report", time.Second, func() bool { return len(e.sent(tunnel.MessageHostTrust)) >= n })

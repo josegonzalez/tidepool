@@ -557,7 +557,11 @@ func (e *env) audited(t *testing.T) string {
 }
 
 // advanceUntil moves the fake clock on by step at each look until cond
-// holds, for an agent waiting out its backoff.
+// holds, for an agent waiting out its backoff. It moves the clock on while the
+// agent is busy too, by any number of steps on a slow machine: past a join
+// token's 15 minutes, or the 12 hours after which the agent renews its
+// certificate and opens its tunnel again. A test that this breaks moves the
+// clock itself.
 func (e *env) advanceUntil(t *testing.T, what string, step time.Duration, cond func() bool) {
 	t.Helper()
 	eventually(t, what, func() bool {
