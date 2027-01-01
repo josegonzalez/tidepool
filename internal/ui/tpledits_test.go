@@ -333,5 +333,9 @@ func TestTemplateIncompleteForm(t *testing.T) {
 	f := url.Values{"name": {"golang"}, "base_name": {"web"}, "base_version": {"1"}, "f.image": {"typed"}}
 	expectPage(t, s.send(http.MethodPost, page, f), http.StatusBadRequest, "Nothing was published: some of the fields", `name="name" value="golang" data-published="web"`,
 		`name="f.image" value="typed"`, `name="f.provider" value="docker"`, `tf tf-set" data-key="size"`, `name="f.size" value="big"`, `name="f.sudo" value="true" checked`)
+	// A box that the page's script lists and that wasn't sent is unchecked.
+	f.Set("fields", "image size sudo activity_signals")
+	expectPage(t, s.send(http.MethodPost, page, f), http.StatusBadRequest, `tf tf-set" data-key="sudo"`, `name="f.sudo" value="true">`,
+		`name="f.activity_signals" value="input">`, `name="f.sharing" value="true" checked`, `name="f.size" value="big"`)
 	s.stored(tpl.ID, "web", 1, spec)
 }

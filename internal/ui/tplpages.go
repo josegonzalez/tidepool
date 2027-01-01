@@ -665,12 +665,16 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 			e.ReadOnly, e.Unknown = false, t.Spec.UnknownKeys()
 		}
 		if !complete {
-			// The fields that weren't sent are as they were.
+			// The fields that weren't sent are as they were. Unchecked boxes
+			// aren't sent either, but the page's script lists them.
 			spec = t.Spec
-			stored := published(t)
-			for key, v := range stored.values {
-				if !r.PostForm.Has("f." + key) {
-					shown.values[key], shown.set[key] = v, stored.set[key]
+			stored, listed := published(t), keySet(strings.Fields(r.PostForm.Get("fields")))
+			for _, row := range editorRows {
+				for _, f := range row.Fields {
+					unchecked := listed[f.Key] && (f.Input == inputCheck || f.Input == inputChecks)
+					if !r.PostForm.Has("f."+f.Key) && !unchecked {
+						shown.values[f.Key], shown.set[f.Key] = stored.values[f.Key], stored.set[f.Key]
+					}
 				}
 			}
 		}
