@@ -414,6 +414,77 @@ func TestOwnSSHDUntold(t *testing.T) {
 	}
 }
 
+// TestOwnSSHDUntoldGone: a second sshd whose options can't be told came and
+// went, so those of the first count again, also once that is stopped.
+func TestOwnSSHDUntoldGone(t *testing.T) {
+	t.Parallel()
+	f := newOwn(t, "-o", "Banner=/a")
+	first := f.pid
+	// What the agent starts.
+	f.host.pid = f.SSHD(8022)
+	f.child(f.host.pid)
+	f.greet(t)
+	second := f.SSHD(sshdPort, "-o", "ForceCommand=internal-sftp -R")
+	if _, err := f.own.dial(t.Context()); err == nil || !strings.Contains(err.Error(), "can't tell which options") {
+		t.Errorf("with the second: %v", err)
+	}
+	f.Exit(second)
+	f.Listen(f.host.pid, 8022) // The kernel's table no longer has its socket.
+	f.greet(t)
+	f.Exit(first)
+	f.greet(t)
+	if got := f.host.started[2]; !slices.Equal(got[1:], []string{"-i", "-o", "Banner=/a"}) {
+		t.Errorf("started %q", got)
+	}
+}
+
+// TestOwnSSHDEnding: an sshd that is ending has no command line for a
+// moment, which doesn't count as one without options.
+func TestOwnSSHDEnding(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		opts  []string
+		first bool   // whether the agent saw it before it was ending
+		want  string // why the gateway's sshd isn't started
+	}{
+		"known":           {[]string{"-o", "DenyUsers=root"}, true, ""},
+		"can't be told":   {[]string{"-o", "ForceCommand=internal-sftp -R", "-o", "DenyUsers=root"}, true, "can't tell which options"},
+		"not seen before": {[]string{"-o", "DenyUsers=root"}, false, "sees no sshd"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newOwn(t, tc.opts...)
+			listener := f.pid
+			f.host.pid = f.SSHD(8022)
+			f.child(f.host.pid)
+			dial := func(when string) {
+				t.Helper()
+				if tc.want == "" {
+					f.greet(t)
+				} else if _, err := f.own.dial(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s: %v", when, err)
+				}
+			}
+			if tc.first {
+				dial("running")
+			}
+			f.Listen(listener, sshdPort) // It read its settings again.
+			f.Write(procPath(listener, "cmdline"), "")
+			dial("ending")
+			f.Exit(listener)
+			dial("gone")
+			for _, got := range f.host.started {
+				if !slices.Equal(got[1:], append([]string{"-i"}, tc.opts...)) {
+					t.Errorf("started %q", got)
+				}
+			}
+			if want := min(len(tc.want), 1); f.warnings() != want {
+				t.Errorf("logged %s", f.logs)
+			}
+		})
+	}
+}
+
 func TestOwnSSHDPrivate(t *testing.T) {
 	t.Parallel()
 	args := []string{"-D", "-f", "/etc/other", "-o", `Banner=a "%h$b\\`}

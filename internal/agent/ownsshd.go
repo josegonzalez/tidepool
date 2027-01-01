@@ -378,8 +378,28 @@ func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 		o.untold = nil
 		return nil
 	}
-	ls := o.steps.gatewaySSHD()
-	if len(ls) == 0 {
+	var from *sshdListener
+	var opts []string
+	stderr := false
+	for _, l := range o.steps.gatewaySSHD() {
+		b, err := readProc(o.steps.sys, strconv.Itoa(l.pid), "cmdline")
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 {
+			// It is ending, which takes its command line before its sockets.
+			continue
+		}
+		got, ok := ownOptions(string(b))
+		if !ok || from != nil && !slices.Equal(got, opts) {
+			o.untold = fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
+			return o.untold
+		}
+		from, opts = cmp.Or(from, &l), got
+		e, _ := sshdOptions(string(b), "e")
+		stderr = len(e) > 0 && !slices.Contains(opts, "-E")
+	}
+	if from == nil {
 		if o.untold != nil {
 			return o.untold
 		}
@@ -388,23 +408,7 @@ func (o *ownSSHD) readOptions(ctx context.Context, systemctl string) error {
 		}
 		return fmt.Errorf("the agent sees no sshd that listens on port %d, whose options it could use", sshdPort)
 	}
-	var opts []string
-	stderr := false
-	for i, l := range ls {
-		b, err := readProc(o.steps.sys, strconv.Itoa(l.pid), "cmdline")
-		if err != nil {
-			return err
-		}
-		got, ok := ownOptions(string(b))
-		if !ok || i > 0 && !slices.Equal(got, opts) {
-			o.untold = fmt.Errorf("the agent can't tell which options the sshd on port %d (pid %d) was started with", sshdPort, l.pid)
-			return o.untold
-		}
-		opts = got
-		e, _ := sshdOptions(string(b), "e")
-		stderr = len(e) > 0 && !slices.Contains(opts, "-E")
-	}
-	o.from, o.opts, o.stderr, o.untold = &ls[0], opts, stderr, nil
+	o.from, o.opts, o.stderr, o.untold = from, opts, stderr, nil
 	return nil
 }
 
