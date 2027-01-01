@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
@@ -27,6 +28,36 @@ func NewJobEnv(t *testing.T) *JobEnv {
 	t.Helper()
 	e, vera, _ := webEnv(t)
 	return &JobEnv{e: e, User: vera}
+}
+
+// Write sends p as Send does, for the tests that type as an io.Writer.
+func (w *Watcher) Write(p []byte) (int, error) {
+	if err := w.Send(context.Background(), p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// BlockedInput is a live session whose server reads nothing and whose input is
+// blocked, for the tests of who joins it on the page.
+type BlockedInput struct{ b *blockedLive }
+
+// NewBlockedInput returns a BlockedInput.
+func NewBlockedInput(t *testing.T) *BlockedInput {
+	t.Helper()
+	return &BlockedInput{newBlockedLive(t, false)}
+}
+
+// Gateway is the gateway, User the session's user and Session its id.
+func (i *BlockedInput) Gateway() *Server { return i.b.gw }
+func (i *BlockedInput) User() auth.User  { return i.b.vera }
+func (i *BlockedInput) Session() string  { return i.b.id }
+
+// WantOnlyFull has the server read, and fails unless it got and recorded
+// nothing but what blocked the input.
+func (i *BlockedInput) WantOnlyFull() {
+	i.b.t.Helper()
+	i.b.wantOnlyFull()
 }
 
 // Gateway is the gateway.

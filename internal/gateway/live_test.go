@@ -749,7 +749,7 @@ func TestFilterPassesKeysOn(t *testing.T) {
 
 func TestWatcherQueueIsBounded(t *testing.T) {
 	t.Parallel()
-	w := &Watcher{wake: make(chan struct{}, 1)}
+	w := &Watcher{wake: make(chan struct{}, 1), gone: make(chan struct{})}
 	if !w.push(LiveEvent{Data: make([]byte, watcherQueue)}) {
 		t.Fatal("a full queue's worth was refused")
 	}
@@ -766,7 +766,7 @@ func TestWatcherQueueIsBounded(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	w2 := &Watcher{wake: make(chan struct{}, 1)}
+	w2 := &Watcher{wake: make(chan struct{}, 1), gone: make(chan struct{})}
 	if _, err := w2.Next(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("Next = %v", err)
 	}

@@ -80,7 +80,7 @@ func (ss *session) join(ctx context.Context, id string, write bool) {
 	asking, withdraw := context.WithCancel(ctx)
 	defer withdraw()
 	in := &joinInput{in: f.in, withdraw: withdraw}
-	go in.relay()
+	go in.relay(ctx)
 	w, err := s.Join(asking, JoinRequest{User: ss.user, SessionID: id, Write: write, ClientIP: ss.c.ip, KeyID: ss.keyID,
 		Status: func(msg string) { _, _ = io.WriteString(f.ch, "tidepool: "+msg+"\r\n") }})
 	if err != nil {
@@ -211,8 +211,9 @@ func (j *joinInput) leave() {
 	}
 }
 
-// relay reads the input until the joiner leaves or their input ends.
-func (j *joinInput) relay() {
+// relay reads the input until the joiner leaves or their input ends. ctx ends
+// with their connection.
+func (j *joinInput) relay(ctx context.Context) {
 	defer j.leave()
 	buf := make([]byte, 4096)
 	esc := false
@@ -243,7 +244,7 @@ func (j *joinInput) relay() {
 		}
 		j.mu.Unlock()
 		if len(out) > 0 && w != nil && w.Writable() {
-			if _, werr := w.Write(out); werr != nil {
+			if w.Send(ctx, out) != nil {
 				return
 			}
 		}

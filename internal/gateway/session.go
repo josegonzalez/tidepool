@@ -536,9 +536,9 @@ func (t *tapped) relay(upReqs <-chan *ssh.Request, downReqs *requests) {
 		holdEnd(sent, inputWait, clk)
 		// The end can't race a joiner's input: it comes after what is being
 		// written, and nothing is written after it.
-		t.upMu.Lock()
+		t.input.take(nil, nil)
 		ending := t.byTap.Load()
-		t.upMu.Unlock()
+		t.input.give()
 		if !ending {
 			_ = up.CloseWrite()
 		}

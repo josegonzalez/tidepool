@@ -558,7 +558,7 @@ func TestInputHeldPastTheEndIsNotSent(t *testing.T) {
 	up := &keptChannel{}
 	tp := &tapped{up: up}
 	tp.tap = heldTap{during: tp.close}
-	if err := tp.send([]byte("late"), func() bool { return false }); !errors.Is(err, io.ErrClosedPipe) {
+	if err := tp.send(t.Context(), []byte("late"), nil); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("input: %v", err)
 	}
 	if got := up.String(); got != "" {
