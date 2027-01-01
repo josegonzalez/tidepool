@@ -394,27 +394,57 @@ func TestJoinNeedsThePermission(t *testing.T) {
 			return perms, nil
 		}
 	})
-	join := func(write bool) error {
-		ctx, cancel := context.WithTimeout(l.ctx, 100*time.Millisecond)
+	join := func(ctx context.Context, write bool) error {
+		// Only a test that fails takes this long.
+		ctx, cancel := context.WithTimeout(ctx, waitLimit)
 		defer cancel()
 		_, err := l.gw.Join(ctx, JoinRequest{User: otto, SessionID: l.id, Write: write})
 		return err
 	}
 	r := &Refusal{}
-	if err := join(false); !errors.As(err, &r) || r.Code != CodeJoinNotAllowed || !strings.Contains(r.Message, "join_read") {
+	if err := join(l.ctx, false); !errors.As(err, &r) || r.Code != CodeJoinNotAllowed || !strings.Contains(r.Message, "join_read") {
 		t.Errorf("without the permission: %v", err)
 	}
 	mu.Lock()
 	perms = permissions.Permissions{Server: []string{permissions.ServerJoinRead}}
 	mu.Unlock()
-	if err := join(true); !errors.As(err, &r) || !strings.Contains(r.Message, "join_write") {
+	if err := join(l.ctx, true); !errors.As(err, &r) || !strings.Contains(r.Message, "join_write") {
 		t.Errorf("read-write with join_read: %v", err)
 	}
-	// With it, otto asks vera, who doesn't answer before otto gives up.
-	if err := join(false); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("with join_read: %v", err)
+	// With it, otto asks vera, who doesn't answer before otto gives up or
+	// his time is up.
+	for i, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		ctx := endedContext{l.ctx, make(chan struct{}), want}
+		asked := make(chan error, 1)
+		go func() { asked <- join(ctx, false) }()
+		l.waitAsks(1)
+		close(ctx.done)
+		if err := recv(t, "otto giving up", asked); !errors.Is(err, want) {
+			t.Errorf("with join_read: %v, want %v", err, want)
+		}
+		eventually(t, "vera being told", func() bool {
+			return strings.Count(l.owner.out.String()+l.owner.err.String(), "otto's request to join this session was withdrawn") == i+1
+		})
+		l.clock.Advance(JoinCooldown)
 	}
-	l.owner.expect("tidepool: otto's request to join this session was withdrawn")
+}
+
+// endedContext is a context that ends with err when done is closed.
+type endedContext struct {
+	context.Context
+	done chan struct{}
+	err  error
+}
+
+func (c endedContext) Done() <-chan struct{} { return c.done }
+
+func (c endedContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
 }
 
 func TestJoinPermissionsError(t *testing.T) {

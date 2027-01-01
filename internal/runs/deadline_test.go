@@ -56,8 +56,10 @@ func TestDeadlineHoldsWithoutASession(t *testing.T) {
 			c = e.next()
 			e.Clock.Advance(10 * time.Minute)
 		}
+		// Once the session is dropped the runner waits, and only timedOut
+		// moves the clock.
+		e.Clock.Advance(j.deadline().Add(-time.Second).Sub(e.Clock.Now()))
 		c.drop()
-		e.Clock.Advance(j.deadline().Sub(e.Clock.Now()))
 		e.timedOut(j, j.deadline())
 	})
 	t.Run("sessions fail", func(t *testing.T) {

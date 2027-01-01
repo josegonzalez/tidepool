@@ -6,7 +6,7 @@
 
 ## What was done
 
-Where the agent takes apart what `getent`, `id`, `sudo -V`, `systemctl`, `docker` and `atq` print, only standard output counts, as for `sshd -T` since #473. A warning beside an answer is dropped, and not logged, since many of these commands run again and again. When one of the account checks fails, its error has standard output and then standard error. Other callers show as much of a failure as before, which for some is nothing.
+Where the agent takes apart what `getent`, `id`, `sudo -V`, `systemctl`, `docker` and `atq` print, only standard output counts, as for `sshd -T` since #473. For `docker` that holds where the agent follows a devcontainer, not yet for the `docker inspect` it runs as the owner when it sets one up (#509). A warning beside an answer is dropped, and not logged, since many of these commands run again and again. When one of the account checks fails, its error has standard output and then standard error. Other callers show as much of a failure as before, which for some is nothing.
 
 `id -Gn` and `sudo -V` that succeed without an answer count as failed: without the groups or the kind of sudo, an account could keep rights that Tidepool didn't give it. A line of `atq` is a job only when it starts with a number.
 
