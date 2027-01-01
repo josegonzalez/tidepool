@@ -300,25 +300,42 @@ type writerFunc func(p []byte) error
 
 func (f writerFunc) Write(p []byte) (int, error) { return len(p), f(p) }
 
-// endedCtx is a context that ended, which nobody was told of yet.
-type endedCtx struct{ context.Context }
+// atTurn is a joiner's context during whose look, once they have the turn,
+// during runs: they weren't gone yet when they began to wait for it.
+type atTurn struct {
+	context.Context
+	tp     *tapped
+	during func()
+}
 
-func (endedCtx) Err() error { return context.Canceled }
+func (c atTurn) Err() error {
+	if len(c.tp.input.lock()) != 0 {
+		c.during()
+	}
+	return c.Context.Err()
+}
 
-// A joiner whose turn comes as they are gone, before the wait for it noticed,
-// has nothing recorded or sent. One who is gone only once what they typed is
-// being recorded has it sent, as it is in the recording.
+// A joiner who is gone while they get the turn has nothing recorded or sent,
+// and gives the turn back. One who is gone only once what they typed is being
+// recorded has it sent, as it is in the recording.
 func TestAJoinerIsGoneAsTheirTurnComes(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		gone func(tp *tapped, w *Watcher) context.Context
 		sent string
 	}{
-		"hung up": {func(*tapped, *Watcher) context.Context { return endedCtx{t.Context()} }, ""},
-		"left":    {func(_ *tapped, w *Watcher) context.Context { w.done = true; return t.Context() }, ""},
+		"hung up": {func(tp *tapped, _ *Watcher) context.Context {
+			ctx, hangUp := context.WithCancel(t.Context())
+			return atTurn{ctx, tp, hangUp}
+		}, ""},
+		"left": {func(tp *tapped, w *Watcher) context.Context {
+			return atTurn{t.Context(), tp, func() { w.stop("") }}
+		}, ""},
+		"no access": {func(tp *tapped, w *Watcher) context.Context {
+			return atTurn{t.Context(), tp, func() { w.stop(leaveReasonAccess) }}
+		}, ""},
 		"the user's input ended": {func(tp *tapped, _ *Watcher) context.Context {
-			tp.upEOF.Store(true)
-			return t.Context()
+			return atTurn{t.Context(), tp, func() { tp.upEOF.Store(true) }}
 		}, ""},
 		"hung up while it is recorded": {func(tp *tapped, _ *Watcher) context.Context {
 			ctx, hangUp := context.WithCancel(t.Context())
@@ -339,6 +356,9 @@ func TestAJoinerIsGoneAsTheirTurnComes(t *testing.T) {
 			}
 			if got := up.String(); got != c.sent {
 				t.Errorf("sent %q, want %q", got, c.sent)
+			}
+			if len(tp.input.lock()) != 0 {
+				t.Error("the turn isn't given back")
 			}
 		})
 	}

@@ -302,37 +302,96 @@ func TestLiveRefusesOtherOrigins(t *testing.T) {
 	}
 }
 
+// await waits for ch, and hand for v to be taken from ch.
+func await[T any](t *testing.T, what string, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	panic("unreachable")
+}
+
+func hand[T any](t *testing.T, what string, ch chan<- T, v T) {
+	t.Helper()
+	select {
+	case ch <- v:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// heldWatcher is a fakeWatcher that takes a message each time hold gets one.
+func heldWatcher(t *testing.T) *fakeWatcher {
+	w := newFakeWatcher(true)
+	w.sending, w.hold = make(chan context.Context, 8), make(chan struct{})
+	t.Cleanup(func() { close(w.hold) })
+	return w
+}
+
 // typedLive is relayLiveInput for a joiner whose session takes one message
 // each time take is called, and whose input has room for three keys.
 type typedLive struct {
+	t      *testing.T
 	w      *fakeWatcher
+	clock  *clock.Fake
 	msgs   chan browserMessage
 	alive  func()
 	leave  func()
 	ended  chan struct{}
 	gaveUp bool
+	// closed is why the browser was closed.
+	closed []string
 }
 
 // newTypedLive returns a typedLive, in a synctest bubble.
 func newTypedLive(t *testing.T) *typedLive {
 	t.Helper()
-	l := &typedLive{w: newFakeWatcher(true), msgs: make(chan browserMessage), alive: func() {}, ended: make(chan struct{})}
-	l.w.sending, l.w.hold = make(chan context.Context, 8), make(chan struct{})
+	l := &typedLive{t: t, w: heldWatcher(t), clock: clock.NewFake(start), msgs: make(chan browserMessage, 1), alive: func() {},
+		ended: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	l.leave = cancel
 	t.Cleanup(cancel)
 	go func() {
 		defer close(l.ended)
-		relayLiveInput(ctx, nil, l.w, l.msgs, Options{InputRate: 1e9, InputBurst: 3 * (1 + messageCost), Clock: clock.New()},
+		relayLiveInput(ctx, l, l.w, l.msgs, Options{InputRate: 1e9, InputBurst: 3 * (1 + messageCost), Clock: l.clock},
 			func(context.Context) { l.alive() }, func() { l.gaveUp = true; cancel() })
 	}()
 	return l
 }
 
-func (l *typedLive) typed(s string) { l.msgs <- browserMessage{websocket.MessageBinary, []byte(s)} }
+func (l *typedLive) Close(_ websocket.StatusCode, reason string) error {
+	l.closed = append(l.closed, reason)
+	return nil
+}
+
+func (l *typedLive) typed(s string) {
+	l.t.Helper()
+	// The rate gives the room of what was typed before back at once.
+	l.clock.Advance(time.Millisecond)
+	hand(l.t, "the browser to be read", l.msgs, browserMessage{websocket.MessageBinary, []byte(s)})
+	synctest.Wait()
+}
 
 // take has the session take the message that it was given.
-func (l *typedLive) take() { l.w.hold <- struct{}{}; synctest.Wait() }
+func (l *typedLive) take() {
+	l.t.Helper()
+	hand(l.t, "the session to be given a message", l.w.hold, struct{}{})
+	synctest.Wait()
+}
+
+// holdRelay has the relay stop once it took the next message, until the
+// function it returns is called, so that it learns at once of what happens
+// meanwhile.
+func (l *typedLive) holdRelay() (release func()) {
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	l.t.Cleanup(release)
+	l.alive = func() { <-held }
+	return release
+}
 
 // Input waits in order while the session takes none, and the browser is read
 // all the while.
@@ -342,9 +401,7 @@ func TestLiveInputWaits(t *testing.T) {
 		l := newTypedLive(t)
 		for _, s := range []string{"a", "b", "c"} {
 			l.typed(s)
-			time.Sleep(time.Second)
 		}
-		synctest.Wait()
 		if n := len(l.w.sending); n != 1 {
 			t.Errorf("%d messages are given to the session at once", n)
 		}
@@ -355,7 +412,7 @@ func TestLiveInputWaits(t *testing.T) {
 			t.Errorf("the session got %q", got)
 		}
 		l.leave()
-		<-l.ended
+		await(t, "the relay to end", l.ended)
 	})
 }
 
@@ -367,18 +424,13 @@ func TestLiveLeavingWhileInputWaits(t *testing.T) {
 		l := newTypedLive(t)
 		l.typed("a")
 		l.typed("b")
-		synctest.Wait()
-		has := <-l.w.sending
-		release := make(chan struct{})
-		l.alive = func() { <-release }
+		has := await(t, "the session to be given a message", l.w.sending)
+		release := l.holdRelay()
 		l.typed("c")
-		synctest.Wait()
-		// The relay is held here, so that it learns of both at once.
-		l.w.hold <- struct{}{}
+		l.take()
 		l.leave()
-		synctest.Wait()
-		close(release)
-		<-l.ended
+		release()
+		await(t, "the relay to end", l.ended)
 		synctest.Wait()
 		if has.Err() == nil {
 			t.Error("the message that the session has isn't told")
@@ -390,6 +442,74 @@ func TestLiveLeavingWhileInputWaits(t *testing.T) {
 			t.Error("the watch isn't ended")
 		}
 	})
+}
+
+// A send that completed before the next message is taken comes first: it makes
+// room for that message, and when it failed, the session says why it ends,
+// not the browser's message.
+func TestLiveACompletedSendComesFirst(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{"it makes room": {nil, "abcd"}, "it failed": {io.ErrClosedPipe, "a"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The relay picks one of the two at random.
+			for range 32 {
+				synctest.Test(t, func(t *testing.T) {
+					l := newTypedLive(t)
+					l.w.writeErr = c.err
+					l.typed("a")
+					l.typed("b")
+					release := l.holdRelay()
+					l.typed("c")
+					l.take()
+					l.typed("d")
+					release()
+					synctest.Wait()
+					if len(l.closed) != 0 {
+						t.Fatalf("the browser is closed for %q", l.closed)
+					}
+					if c.err == nil {
+						for range 3 {
+							l.take()
+						}
+						l.leave()
+					}
+					await(t, "the relay to end", l.ended)
+					if got := l.w.input(); got != c.want {
+						t.Errorf("the session got %q, want %q", got, c.want)
+					}
+					if l.gaveUp != (c.err == nil) {
+						t.Errorf("the watch is ended: %v", l.gaveUp)
+					}
+				})
+			}
+		})
+	}
+}
+
+// A browser that left isn't closed for what it sent last.
+func TestLiveLeavingComesFirst(t *testing.T) {
+	t.Parallel()
+	// The relay picks one of the two at random.
+	for range 32 {
+		synctest.Test(t, func(t *testing.T) {
+			l := newTypedLive(t)
+			l.typed("a")
+			l.typed("b")
+			release := l.holdRelay()
+			l.typed("c")
+			l.typed("one too many")
+			l.leave()
+			release()
+			await(t, "the relay to end", l.ended)
+			if len(l.closed) != 0 {
+				t.Fatalf("the browser is closed for %q", l.closed)
+			}
+		})
+	}
 }
 
 // A browser that sends more than may wait, or what it may not, is closed, and
@@ -404,9 +524,7 @@ func TestLiveTooMuchWaitingInput(t *testing.T) {
 		"a text message": {websocket.MessageText, websocket.StatusUnsupportedData}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := newFakeWatcher(true)
-			w.sending, w.hold = make(chan context.Context, 8), make(chan struct{})
-			defer close(w.hold)
+			w := heldWatcher(t)
 			l := &liveHarness{}
 			took := make(chan struct{}, 8)
 			l.harness = newHarness(t, vera, func(o *Options) {
@@ -422,16 +540,12 @@ func TestLiveTooMuchWaitingInput(t *testing.T) {
 			for i := range 4 {
 				if i == 3 {
 					// The session takes the first, and gets the second.
-					<-w.sending
-					w.hold <- struct{}{}
-					has = <-w.sending
+					await(t, "the session to be given the first", w.sending)
+					hand(t, "the session to take the first", w.hold, struct{}{})
+					has = await(t, "the session to be given the second", w.sending)
 				}
 				write(t, ws, websocket.MessageBinary, "k")
-				select {
-				case <-took:
-				case <-time.After(10 * time.Second):
-					t.Fatal("a key that has room isn't taken")
-				}
+				await(t, "a key that has room to be taken", took)
 				// The rate gives its room back at once.
 				l.clock.Advance(time.Millisecond)
 			}

@@ -166,7 +166,13 @@ func serveLive(w http.ResponseWriter, r *http.Request, o Options) {
 // The browser is read while its input waits for the session, so that its
 // leaving is seen. Nothing is handed on once it left or broke a limit, and
 // what waits for its turn then is given up.
-func relayLiveInput(ctx context.Context, ws *websocket.Conn, wt Watcher, msgs <-chan browserMessage, o Options,
+//
+// Of what has happened by the time a message is taken, the browser's leaving
+// comes first, then the send that completed, which makes room or stops the
+// relay, and only then whether the message may be sent.
+func relayLiveInput(ctx context.Context, ws interface {
+	Close(code websocket.StatusCode, reason string) error
+}, wt Watcher, msgs <-chan browserMessage, o Options,
 	alive func(context.Context), cancel func()) {
 	refused := false
 	defer func() {
@@ -178,21 +184,41 @@ func relayLiveInput(ctx context.Context, ws *websocket.Conn, wt Watcher, msgs <-
 	typing, stop := context.WithCancel(ctx)
 	defer stop()
 	out := newSender(int(o.InputBurst), func(p []byte) error { return wt.Send(typing, p) })
+	// sent handles the result of a send, and reports whether to go on.
+	sent := func(err error) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			refused = true
+			return false
+		}
+		out.next()
+		return true
+	}
 	for {
 		var m browserMessage
 		select {
 		case m = <-msgs:
 		case err := <-out.sent:
-			if ctx.Err() != nil {
+			if !sent(err) {
 				return
 			}
-			if err != nil {
-				refused = true
-				return
-			}
-			out.next()
 			continue
 		case <-ctx.Done():
+			return
+		}
+		for more := true; more; {
+			select {
+			case err := <-out.sent:
+				if !sent(err) {
+					return
+				}
+			default:
+				more = false
+			}
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		if m.typ != websocket.MessageBinary {

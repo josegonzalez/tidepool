@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ type pageWatcher struct {
 	sends       chan struct{}
 	sent        chan error
 	leaves, let chan struct{}
+	// release closes let.
+	release func()
 }
 
 func (w pageWatcher) Send(ctx context.Context, p []byte) error {
@@ -39,9 +42,10 @@ func (w pageWatcher) Close() {
 
 // joinedPage is the live page of a joiner of b, whose input has room for three
 // keys. typed gets one for each message that was taken.
-func joinedPage(t *testing.T, b *gateway.BlockedInput) (c *websocket.Conn, w pageWatcher, typed <-chan struct{}) {
+func joinedPage(ctx context.Context, t *testing.T, b *gateway.BlockedInput) (c *websocket.Conn, w pageWatcher, typed <-chan struct{}) {
 	t.Helper()
 	w = pageWatcher{sends: make(chan struct{}, 8), sent: make(chan error, 8), leaves: make(chan struct{}), let: make(chan struct{})}
+	w.release = sync.OnceFunc(func() { close(w.let) })
 	took := make(chan struct{}, 8)
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
@@ -59,12 +63,13 @@ func joinedPage(t *testing.T, b *gateway.BlockedInput) (c *websocket.Conn, w pag
 		},
 		Join: func(ctx context.Context, jr gateway.JoinRequest) (terminal.Watcher, error) {
 			joined, err := b.Gateway().Join(ctx, jr)
-			return pageWatcher{joined, w.sends, w.sent, w.leaves, w.let}, err
+			return pageWatcher{joined, w.sends, w.sent, w.leaves, w.let, w.release}, err
 		},
 	})(r)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
-	c, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/sessions/"+b.Session()+"/live?mode=write",
+	t.Cleanup(w.release)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/sessions/"+b.Session()+"/live?mode=write",
 		&websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Origin": {srv.URL}, "Sec-Fetch-Site": {"same-origin"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -95,9 +100,11 @@ func TestThePageIsGoneWhileItsKeysWait(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b := gateway.NewBlockedInput(t)
-			c, w, typed := joinedPage(t, b)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			c, w, typed := joinedPage(ctx, t, b)
 			key := func() {
-				if err := c.Write(t.Context(), websocket.MessageBinary, []byte("k")); err != nil {
+				if err := c.Write(ctx, websocket.MessageBinary, []byte("k")); err != nil {
 					t.Error(err)
 				}
 			}
@@ -109,7 +116,7 @@ func TestThePageIsGoneWhileItsKeysWait(t *testing.T) {
 			if tooMuch {
 				key()
 				for {
-					_, _, err := c.Read(t.Context())
+					_, _, err := c.Read(ctx)
 					if err != nil {
 						if st := websocket.CloseStatus(err); st != websocket.StatusPolicyViolation {
 							t.Errorf("closed with %v: %v", st, err)
@@ -125,7 +132,7 @@ func TestThePageIsGoneWhileItsKeysWait(t *testing.T) {
 				t.Error("the first key was sent")
 			}
 			b.WantOnlyFull()
-			close(w.let)
+			w.release()
 			if n := len(w.sends); n != 0 {
 				t.Errorf("%d more keys were handed on", n)
 			}
