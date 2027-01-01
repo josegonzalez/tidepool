@@ -211,9 +211,11 @@ type tapped struct {
 	ended    sync.Once
 	// relayed is closed once both channels ended and nothing uses them any
 	// more, and letGo when end stops waiting for that. over is set once the
-	// watch was told the session ended, after which it sees nothing.
+	// session ended, after which its watch sees nothing. It is set under
+	// liveMu, which goLive holds, so that no session goes live after.
 	relayed, letGo chan struct{}
 	over           atomic.Bool
+	liveMu         sync.Mutex
 	// userGone is set once the user's channel is closed, before that
 	// reaches the server; targetFirst when the server's side ended while
 	// the user's was open (targetEnded); byTap when the watch ended the
@@ -435,8 +437,14 @@ func (w tapWriter) Write(p []byte) (int, error) {
 		ls.output(p)
 	}
 	n, err := w.dst.Write(p)
-	if err != nil && w.t.cut() {
+	switch {
+	case err == nil:
+	case w.t.cut():
 		w.t.short.Store(true)
+	case !w.t.byTap.Load():
+		// The user closed their channel. What the server still sends is seen
+		// until the session is over.
+		return len(p), nil
 	}
 	return n, err
 }
@@ -469,10 +477,10 @@ func (w userInput) Write(p []byte) (int, error) {
 // in which it is sent. A server that doesn't read holds up the others' input,
 // which it doesn't read either, but nothing else: no more may wait for upMu
 // without a limit. Input isn't sent (io.ErrClosedPipe) once the session is
-// ending, the connection is cut off or over says so, also when that comes
-// while it waits for its turn.
+// ending or over, the connection is cut off or over says so, also when that
+// comes while it waits for its turn.
 func (t *tapped) send(p []byte, over func() bool) error {
-	refused := func() bool { return t.byTap.Load() || t.cut() || over() }
+	refused := func() bool { return t.byTap.Load() || t.over.Load() || t.cut() || over() }
 	if refused() {
 		return io.ErrClosedPipe
 	}
@@ -616,6 +624,9 @@ func (t *tapped) close() {
 	if t.unbind != nil {
 		t.unbind()
 	}
+	t.liveMu.Lock()
+	t.over.Store(true)
+	t.liveMu.Unlock()
 	// Watchers leave before the session's end is recorded.
 	t.endLive()
 	reason := EndTarget
@@ -632,6 +643,5 @@ func (t *tapped) close() {
 			reason = EndClient
 		}
 	}
-	t.over.Store(true)
 	t.tap.Close(reason)
 }

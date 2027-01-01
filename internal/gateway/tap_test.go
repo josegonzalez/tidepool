@@ -799,10 +799,10 @@ func TestRequestsQueuedBeforeTheEnd(t *testing.T) {
 		reqs <- &ssh.Request{Type: "signal"}
 	}
 	close(reqs)
-	over := make(chan struct{})
-	close(over)
+	from := readRequests(reqs)
+	close(from.over)
 	handled, atEnd := 0, -1
-	for range requestsOf(reqs, over, func() {
+	for range requestsOf(from.next, func() {
 		if atEnd < 0 {
 			atEnd = handled
 		}

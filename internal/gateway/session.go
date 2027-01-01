@@ -441,10 +441,11 @@ func proxySession(client *ssh.Client, nc ssh.NewChannel, tap SessionTap, clk clo
 // the user's (down), with tap seeing all of it; started is set when the
 // session's shell, command or subsystem already started, and live when
 // that was a shell or a command with a terminal, which goes live. The
-// watch is told that the session ended once both channels did, or when an
-// end stops waiting for them (tapped.end). bridge returns only once they
-// did, at the latest as their connections close: until then the channel
-// counts against the user's. The user is given notes first.
+// watch is told that the session ended once both channels did, when an end
+// stops waiting for them (tapped.end), or limitEndWait after the user's closed:
+// a server may not answer that for as long as the command runs. bridge returns
+// only once they did, at the latest as their connections close: until then the
+// channel counts against the user's. The user is given notes first.
 func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downReqs <-chan *ssh.Request, tap SessionTap, clk clock.Clock,
 	started bool, live *liveStart, notes ...string) {
 	t := &tapped{tap: tap, down: newUserChannel(down), up: up, clk: clk, started: started, relayed: make(chan struct{}), letGo: make(chan struct{})}
@@ -456,20 +457,28 @@ func bridge(up ssh.Channel, upReqs <-chan *ssh.Request, down ssh.Channel, downRe
 		t.pty, t.cols, t.rows = true, live.cols, live.rows
 		t.goLive(live.cols, live.rows)
 	}
+	fromUser := readRequests(downReqs)
 	go func() {
 		defer close(t.relayed)
-		t.relay(upReqs, downReqs)
+		t.relay(upReqs, fromUser)
 	}()
 	select {
 	case <-t.relayed:
 	case <-t.letGo:
+	case <-fromUser.gone:
+		if !holdEither(t.relayed, t.letGo, limitEndWait, clk) {
+			t.userGone.Store(true)
+			// The server is told even while a request waits for its answer. Not
+			// waited for: a tunnel that takes nothing holds it up.
+			go func() { _ = up.Close() }()
+		}
 	}
 	t.close()
 	<-t.relayed
 }
 
 // relay relays the session until both of its channels ended.
-func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
+func (t *tapped) relay(upReqs <-chan *ssh.Request, downReqs *requests) {
 	up, down, tap, clk := t.up, t.down, t.tap, t.clk
 	var data sync.WaitGroup
 	data.Go(func() { _, _ = io.Copy(tapWriter{t, down, tap.Output}, up) })
@@ -490,7 +499,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	exit := sync.OnceFunc(func() { close(exited) })
 	// inputOver is closed once the user's input ended, and inputEnded once
 	// that was passed on.
-	inputOver, inputEnded := make(chan struct{}), make(chan struct{})
+	inputOver, inputEnded := downReqs.over, make(chan struct{})
 	go func() {
 		data.Wait()
 		holdEither(exited, inputOver, exitWait, clk)
@@ -539,7 +548,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	// exit status that followed it, and before the channel closes.
 	fromUser := t.request(true)
 	go func() {
-		forward(requestsOf(downReqs, inputOver, passed), up, toServer, nil, func(req *ssh.Request) bool {
+		t.forward(requestsOf(downReqs.next, passed), up, toServer, nil, func(req *ssh.Request) bool {
 			if t.byTap.Load() {
 				// The session is ending: nothing more starts in it.
 				if req.WantReply {
@@ -553,7 +562,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 			if granted && startRequests[req.Type] {
 				begin()
 			}
-		}, &t.turn, true)
+		}, true)
 		t.userGone.Store(true)
 		select {
 		case <-begun:
@@ -571,7 +580,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 	// ahead of that answer, must keep moving for it to arrive.
 	open := false
 	fromServer := t.request(false)
-	forward(requestsOf(upReqs, nil, func() {}), down, toUser, func() {
+	t.forward(requestsOf(upReqs, func() {}), down, toUser, func() {
 		data.Wait()
 		open = t.connOpen()
 	}, func(req *ssh.Request) bool {
@@ -585,7 +594,7 @@ func (t *tapped) relay(upReqs, downReqs <-chan *ssh.Request) {
 			}
 			exit()
 		}
-	}, &t.turn, false)
+	}, false)
 	// The server's side closed: no status follows.
 	undecided := false
 	if t.connOpen() && !t.targetFirst.Load() && !t.userGone.Load() {
@@ -633,45 +642,23 @@ func holdEnd(done <-chan struct{}, limit time.Duration, clk clock.Clock) {
 	holdEither(done, nil, limit, clk)
 }
 
-// holdEither waits until a or b is closed, for limit at most.
-func holdEither(a, b <-chan struct{}, limit time.Duration, clk clock.Clock) {
+// holdEither waits until a or b is closed, for limit at most, and reports
+// whether one was.
+func holdEither(a, b <-chan struct{}, limit time.Duration, clk clock.Clock) bool {
 	timer := clk.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-a:
 	case <-b:
 	case <-timer.C():
+		return false
 	}
+	return true
 }
 
 // isExit reports whether a request from the server says how the session's
 // command ended.
 func isExit(typ string) bool { return typ == "exit-status" || typ == "exit-signal" }
-
-// requestsOf is the requests of reqs until it is closed. It calls sent when
-// it ends, and once those waiting when it sees over closed were dealt with:
-// all that came before that, and perhaps some that came just after.
-func requestsOf(reqs <-chan *ssh.Request, over <-chan struct{}, sent func()) iter.Seq[*ssh.Request] {
-	return func(yield func(*ssh.Request) bool) {
-		defer sent()
-		for {
-			select {
-			case req, ok := <-reqs:
-				if !ok || !yield(req) {
-					return
-				}
-			case <-over:
-				over = nil
-				for range len(reqs) {
-					if !yield(<-reqs) {
-						return
-					}
-				}
-				sent()
-			}
-		}
-	}
-}
 
 // forward sends the requests allowed names from reqs to dst, with dst's
 // answers, and refuses the rest, each holding turn; one that wants an
@@ -679,9 +666,10 @@ func requestsOf(reqs <-chan *ssh.Request, over <-chan struct{}, sent func()) ite
 // before an exit status or signal is sent on; see sees each allowed
 // request first, and false drops it (see answers it); answered, when
 // set, learns whether dst granted it (one that wants no answer is taken
-// as granted once sent).
-func forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
-	answered func(*ssh.Request, bool), turn *sync.Mutex, holdAnswers bool) {
+// as granted once sent). Once the session is over, none is seen or sent: it can
+// end while one waits for the output, its turn or the watch.
+func (t *tapped) forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bool, before func(), see func(*ssh.Request) bool,
+	answered func(*ssh.Request, bool), holdAnswers bool) {
 	for req := range reqs {
 		if !allowed[req.Type] {
 			if req.WantReply {
@@ -692,12 +680,21 @@ func forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bo
 		if before != nil && isExit(req.Type) {
 			before()
 		}
-		if !see(req) {
+		if !t.over.Load() && !see(req) {
 			continue
 		}
 		hold := holdAnswers || !req.WantReply
 		if hold {
-			turn.Lock()
+			t.turn.Lock()
+		}
+		if t.over.Load() {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			if hold {
+				t.turn.Unlock()
+			}
+			continue
 		}
 		ok, err := dst.SendRequest(req.Type, req.WantReply, req.Payload)
 		if req.WantReply {
@@ -707,7 +704,7 @@ func forward(reqs iter.Seq[*ssh.Request], dst ssh.Channel, allowed map[string]bo
 			answered(req, err == nil && (ok || !req.WantReply))
 		}
 		if hold {
-			turn.Unlock()
+			t.turn.Unlock()
 		}
 	}
 }

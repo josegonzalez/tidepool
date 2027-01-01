@@ -200,6 +200,9 @@ func size(n uint32, def int) int {
 func (t *tap) Request(fromUser bool, typ string, payload []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.ended {
+		return errEnded
+	}
 	if !fromUser {
 		switch typ {
 		case "exit-status":
@@ -440,6 +443,9 @@ func (t *tap) Stderr(p []byte) error {
 	if t.info.Job != "" {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		if t.ended {
+			return errEnded
+		}
 		t.bytesOut += int64(len(p))
 		return nil
 	}
@@ -449,6 +455,9 @@ func (t *tap) Stderr(p []byte) error {
 func (t *tap) output(p []byte, stderr bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.ended {
+		return errEnded
+	}
 	t.bytesOut += int64(len(p))
 	if t.failed {
 		return refuseRecording
@@ -487,6 +496,9 @@ func (t *tap) output(p []byte, stderr bool) error {
 func (t *tap) Input(p []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.ended {
+		return errEnded
+	}
 	t.bytesIn += int64(len(p))
 	if t.failed {
 		return refuseRecording
