@@ -339,3 +339,23 @@ func TestTemplateIncompleteForm(t *testing.T) {
 		`name="f.activity_signals" value="input">`, `name="f.sharing" value="true" checked`, `name="f.size" value="big"`)
 	s.stored(tpl.ID, "web", 1, spec)
 }
+
+// TestTemplateRenameOnlyBoxes: the script lists the disabled boxes of a page
+// that can only rename, and they aren't unchecked when the rename is refused.
+func TestTemplateRenameOnlyBoxes(t *testing.T) {
+	t.Parallel()
+	const spec = `{"devcontainers":true,"provider":"docker","sudo":true}`
+	s := newEditorSite(t)
+	s.newTemplate("taken", `{"provider":"docker"}`)
+	// The configuration file hid the template when the page was opened, and
+	// doesn't any more.
+	tpl, page := s.newTemplate("web", spec)
+	f := url.Values{"name": {"taken"}, "base_name": {"web"}, "base_version": {"1"}, "fields": {"devcontainers provider sharing sudo"}, "inherit": {"sharing"}}
+	expectPage(t, s.send(http.MethodPost, page, f), http.StatusConflict, "Another template has that name", `tf tf-set" data-key="sudo"`, `name="f.sudo" value="true" checked`,
+		`name="f.devcontainers" value="true" checked`, `name="f.sharing" value="true" checked`)
+	// The page that answered has its fields, and sends the boxes as it shows them.
+	next := pageForm(tpl, "web", 1)
+	next.Set("name", "golang")
+	expectRedirect(t, s.send(http.MethodPost, page, next), page+"?renamed=1")
+	s.stored(tpl.ID, "golang", 1, spec)
+}

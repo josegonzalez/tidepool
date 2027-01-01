@@ -666,12 +666,13 @@ func (u *UI) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		if !complete {
 			// The fields that weren't sent are as they were. Unchecked boxes
-			// aren't sent either, but the page's script lists them.
+			// aren't sent either, but the page's script lists them. It also lists
+			// the disabled ones of a page that can only rename.
 			spec = t.Spec
 			stored, listed := published(t), keySet(strings.Fields(r.PostForm.Get("fields")))
 			for _, row := range editorRows {
 				for _, f := range row.Fields {
-					unchecked := listed[f.Key] && (f.Input == inputCheck || f.Input == inputChecks)
+					unchecked := fields && listed[f.Key] && (f.Input == inputCheck || f.Input == inputChecks)
 					if !r.PostForm.Has("f."+f.Key) && !unchecked {
 						shown.values[f.Key], shown.set[f.Key] = stored.values[f.Key], stored.set[f.Key]
 					}
