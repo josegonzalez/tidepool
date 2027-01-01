@@ -543,7 +543,7 @@ func (a *Agent) hostSSHD(ctx context.Context, on bool) string {
 	}
 	c, err := own.dial(ctx)
 	if err != nil {
-		return "gateway_sshd has no effect, so users of the host can keep the gateway out by filling its sshd with connections: " + keepEnd(err.Error(), maxWhy)
+		return "gateway_sshd has no effect, so users of the host can keep the gateway out by filling its sshd with connections, and it gets in only where that sshd listens on 127.0.0.1:22: " + keepEnd(err.Error(), maxWhy)
 	}
 	_ = c.Close()
 	return ""

@@ -428,7 +428,9 @@ The agent then has a new sshd started for each login through the gateway, with t
 - What you set on `ssh.service` itself, such as `LimitNPROC` or `ReadOnlyPaths` in a drop-in, doesn't apply to logins through the gateway. Put it in a drop-in in `/etc/systemd/system/tidepool-sshd@.service.d/` too, or set limits in `/etc/security/limits.conf`, which apply to both when sshd uses PAM. The agent's log names your files for `ssh.service`.
 - With systemd, the log of these logins is under a unit for each connection, `tidepool-sshd@...service`. `journalctl -u ssh` and tools that filter on `ssh.service` don't show them; `journalctl -u 'tidepool-sshd@*'` does.
 - Each time the agent reads its plan, about every 5 minutes, it tries the setting with a connection, which leaves a line in sshd's log.
-- The gateway still gets in while `ssh.service` is stopped. To keep it out, stop the agent.
+- When the agent can't tell which options sshd was started with, the gateway uses the sshd that runs, and admins see a warning. This is so with a line break in an option, with very long options, with an sshd that was started under another name, and with a command that is followed by an option of its own or a flag of sshd's, as in `-o "ForceCommand=internal-sftp -R"`. To have an sshd for the gateway alone again, put the command in sshd's settings files instead, or sshd's own flags before it, and restart sshd.
+- Whenever the gateway has to use the sshd that runs, it gets in only when that one listens on `127.0.0.1:22`. If yours has port 22 only on other addresses, add `ListenAddress 127.0.0.1`.
+- The gateway still gets in while `ssh.service` is stopped, unless the agent couldn't tell its options. To keep it out, stop the agent.
 
 It has no effect with systemd before 242, or on a host without systemd where SELinux is enforcing, sshd was started with `-f`, or sshd's settings have a `Match LocalPort`. `tidepool hosts show` then has a `Warning` for admins with the reason, and the limit stays. An agent of an older version ignores the setting, without a warning.
 

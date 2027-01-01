@@ -753,7 +753,7 @@ func sshdOptions(cmdline, keep string) (opts []string, ok bool) {
 		if i < 0 {
 			return nil, false
 		}
-		words = strings.Fields(title[:i])
+		words = strings.Split(title[:i], " ")
 	}
 	value := false // whether the last word belongs to a -o
 	for i := 1; i < len(words); i++ {

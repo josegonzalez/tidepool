@@ -644,7 +644,7 @@ func TestHostWarnsUnread(t *testing.T) {
 			return nil, errors.New(strings.Repeat("x", maxWhy))
 		}
 		e.plan(t.Context())
-		why := "gateway_sshd has no effect, so users of the host can keep the gateway out by filling its sshd with connections: " + strings.Repeat("x", maxWhy)
+		why := "gateway_sshd has no effect, so users of the host can keep the gateway out by filling its sshd with connections, and it gets in only where that sshd listens on 127.0.0.1:22: " + strings.Repeat("x", maxWhy)
 		e.trust("refused", why, strings.Replace(full, "pid 101", fmt.Sprint("pid ", f.pid), 1)+"; "+why)
 		e.logged("refused", text, 1)
 	})
