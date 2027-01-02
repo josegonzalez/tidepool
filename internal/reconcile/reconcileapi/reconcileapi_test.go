@@ -260,6 +260,7 @@ func TestWriteErr(t *testing.T) {
 		{vms.ErrState, http.StatusConflict},
 		{reconcile.ErrNoInstance, http.StatusConflict},
 		{reconcile.ErrRecorded, http.StatusConflict},
+		{reconcile.ErrProviderGone, http.StatusConflict},
 		{vms.ErrLabelled, http.StatusConflict},
 		{errors.New("boom"), http.StatusInternalServerError},
 	} {

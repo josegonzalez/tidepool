@@ -135,17 +135,31 @@ func (s *Service) finish(ctx context.Context, v Volume, callErr error, undo func
 // volumeCall calls the provider for the volume, as the server vmv's
 // provider; the provider names it in its errors.
 func (s *Service) volumeCall(ctx context.Context, v Volume, req providers.Request) (providers.Response, error) {
-	in, err := s.provs.Get(ctx, v.ProviderID)
+	name, err := s.providerNameOf(ctx, v.ProviderID)
 	if err != nil {
-		return providers.Response{}, fmt.Errorf("vms: the volume's provider %s doesn't exist", v.ProviderID)
+		return providers.Response{}, err
 	}
 	req.Region = v.Region
-	resp, err := s.provs.Call(ctx, in.Name, volumeResource(v.ID), req)
+	resp, err := s.provs.Call(ctx, name, volumeResource(v.ID), req)
 	if err == nil && req.Mode == providers.ModeVolumeDetach {
 		// A terminate stops its instances first from now on (§7.4.5).
-		s.learnVolumeMode(ctx, in.Name, req.Mode, true)
+		s.learnVolumeMode(ctx, name, req.Mode, true)
 	}
 	return resp, err
+}
+
+// claimDoneTx refuses an attach to or detach from a claimed server whose
+// volumes its next start attaches (volclaim.go): the claim would take the
+// volume for one that is at no instance yet.
+func claimDoneTx(ctx context.Context, tx *sql.Tx, t VM) error {
+	var claim int
+	if err := tx.QueryRowContext(ctx, `SELECT claim_pending FROM vms WHERE id = ?`, t.ID).Scan(&claim); err != nil {
+		return err
+	}
+	if claim != claimNone {
+		return &VolumeStateError{Problem: "the volumes of " + t.Name + " are attached when it starts; start it first"}
+	}
+	return nil
 }
 
 // AttachVolume attaches the data volume to the owner's server target,
@@ -167,6 +181,9 @@ func (s *Service) AttachVolume(ctx context.Context, id, targetID string) (Volume
 			return &VolumeStateError{Problem: "the server is in another provider or region than the volume"}
 		case t.State != StateStopped || t.InstanceID == "":
 			return &VolumeStateError{Problem: "the server must be stopped"}
+		}
+		if err := claimDoneTx(ctx, tx, t); err != nil {
+			return err
 		}
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM volumes WHERE attached_vm_id = ? AND kind = 'data'`, t.ID).
@@ -249,6 +266,10 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		return Volume{}, err
 	}
 	var t VM
+	// Its own mark: once a failure is recorded another detach may begin,
+	// before this one returns. What it didn't set it doesn't remove.
+	mark := new(byte)
+	defer s.detaching.CompareAndDelete(id, mark)
 	v, err := s.begin(ctx, id, VolumeDetaching, func(tx *sql.Tx, v Volume) error {
 		if v.AttachedVMID == "" {
 			return &VolumeStateError{Problem: "the volume isn't attached"}
@@ -260,6 +281,10 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		if t.State != StateStopped || t.InstanceID == "" {
 			return &VolumeStateError{Problem: "the server " + t.Name + " must be stopped"}
 		}
+		if err := claimDoneTx(ctx, tx, t); err != nil {
+			return err
+		}
+		s.detaching.Store(id, mark)
 		return nil
 	})
 	if err != nil {

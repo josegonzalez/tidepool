@@ -51,11 +51,13 @@ const (
 // answers the volume as deleting; a job deletes it at the provider and
 // then its row. Audited as volume.delete.
 func (s *Service) DeleteVolume(ctx context.Context, id string) (Volume, error) {
-	return s.deleteVolume(ctx, id, ReasonDeleteUser, nil)
+	return s.deleteVolume(ctx, id, ReasonDeleteUser, func(tx *sql.Tx, vol Volume) error {
+		return reachableTx(ctx, tx, "volume", vol.ProviderID)
+	})
 }
 
-// deleteVolume deletes the volume with reason; check, when set, runs on
-// it in the transaction first.
+// deleteVolume deletes the volume with reason; check runs on it in the
+// transaction first.
 func (s *Service) deleteVolume(ctx context.Context, id, reason string, check func(tx *sql.Tx, vol Volume) error) (Volume, error) {
 	err := s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		vol, err := getVolume(ctx, tx, id)
@@ -70,10 +72,8 @@ func (s *Service) deleteVolume(ctx context.Context, id, reason string, check fun
 		case vol.State == VolumeCreating:
 			return &VolumeStateError{Problem: "the volume is being made; try again once it is done"}
 		}
-		if check != nil {
-			if err := check(tx, vol); err != nil {
-				return err
-			}
+		if err := check(tx, vol); err != nil {
+			return err
 		}
 		var taking int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM snapshots WHERE volume_id = ? AND state = 'creating'`, id).

@@ -115,11 +115,7 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 
 // providerName is the name the server's provider is called by.
 func (s *Service) providerName(ctx context.Context, v VM) (string, error) {
-	in, err := s.provs.Get(ctx, v.ProviderID)
-	if err != nil {
-		return "", jobs.Safe(errors.New("the server's provider " + v.ProviderID + " doesn't exist"))
-	}
-	return in.Name, nil
+	return s.providerNameOf(ctx, v.ProviderID)
 }
 
 func resource(v VM) string { return "vm:" + v.ID }
@@ -141,8 +137,8 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	}
 	req.Secret = secret
 	resp, err := s.provs.CallChecked(ctx, name, res, req, check)
-	if err == nil {
-		return resp, nil
+	if err == nil || errors.Is(err, errVolumeLeft) || errors.Is(err, errDetaching) {
+		return resp, err
 	}
 	if errors.Is(err, providers.ErrDegraded) {
 		// The provider degraded while the job ran: it waits from here.
@@ -754,6 +750,26 @@ func instanceName(id string) string {
 // reports, tried again later.
 var errStillThere = jobs.Safe(errors.New("the provider still reports the instance; checking again later"))
 
+// holdState holds the server's provider state, so that no call for it saves
+// it again, for a job that destroyed its instance. The job deletes it with
+// drop in the transaction that records the end: should that fail, or a
+// terminate be forced, the next attempt needs it. drop deletes what the
+// provider that was called has. A database provider that a declared one of
+// the same name hides wasn't, and its state may be all that leads to the
+// instance.
+func (s *Service) holdState(ctx context.Context, v VM) (drop func(context.Context, *sql.Tx) error, unlock func(), err error) {
+	name, err := s.providerName(ctx, v)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := s.provs.ID(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlock, err = s.provs.LockState(ctx, name, resource(v))
+	return func(ctx context.Context, tx *sql.Tx) error { return s.provs.DeleteStateTx(ctx, tx, id, resource(v)) }, unlock, err
+}
+
 // runTerminate destroys the instance and checks it is gone (§7.4.5),
 // waiting for the server's other jobs to finish first. It retries until
 // it succeeds.
@@ -828,19 +844,11 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 		}
 		return err
 	}
-	if name, err := s.providerName(ctx, v); err == nil && v.Removing() {
-		// Deleted once it is certain that no terminate was forced, which
-		// needs it. No call for the server saves it again meanwhile.
-		unlock, err := s.provs.LockState(ctx, name, resource(v))
-		if err != nil {
-			return err
-		}
-		defer unlock()
-	} else if err == nil {
-		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
-			return err
-		}
+	drop, unlock, err := s.holdState(ctx, v)
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 		return err
 	}
@@ -850,13 +858,11 @@ func (s *Service) runTerminate(ctx context.Context, v VM, job jobs.Job) error {
 		if err != nil || cur.State != StateTerminating {
 			return err
 		}
-		if v.Removing() {
-			if !cur.Removing() {
-				return errForced
-			}
-			if err := s.provs.DeleteStateTx(wctx, tx, v.ProviderID, resource(v)); err != nil {
-				return err
-			}
+		if v.Removing() && !cur.Removing() {
+			return errForced
+		}
+		if err := drop(wctx, tx); err != nil {
+			return err
 		}
 		if err := s.releaseVolumesTx(wctx, tx, cur, reason); err != nil {
 			return err

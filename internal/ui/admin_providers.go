@@ -76,6 +76,8 @@ type providerView struct {
 	// ScriptProblem says why the provider's script or module can't be
 	// run now.
 	ScriptProblem string
+	// Left are the volumes and snapshots a delete leaves at the provider.
+	Left string
 }
 
 // providerPath is a provider's script, or its module's folder or the
@@ -258,6 +260,11 @@ func (u *UI) loadProvider(r *http.Request, id string) (*providerView, error) {
 		if err != nil {
 			return nil, err
 		}
+		needs, err := u.providers.Needs(r.Context(), p.ID)
+		if err != nil {
+			return nil, err
+		}
+		v.Left = providers.Named(needs.Left)
 		v.Scripts = scriptOptions(scripts, path)
 		for _, name := range u.providers.AllowedEnv() {
 			if !slices.ContainsFunc(p.Env, func(e providers.EnvInfo) bool { return e.Name == name }) {
@@ -378,7 +385,7 @@ func (u *UI) deleteProvider(w http.ResponseWriter, r *http.Request) {
 // providerError explains an error of the providers pages, or answers 0.
 func providerError(err error) (int, string) {
 	if ue, ok := errors.AsType[*providers.InUseError](err); ok {
-		return http.StatusConflict, "Templates use this provider: " + strings.Join(ue.Templates, ", ") + ". Change them to use another provider first."
+		return http.StatusConflict, ue.Message()
 	}
 	if ie, ok := errors.AsType[*providers.InputError](err); ok {
 		msg := ie.Msg

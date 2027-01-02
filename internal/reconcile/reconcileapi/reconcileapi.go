@@ -83,6 +83,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		server.WriteError(w, http.StatusConflict, "conflict", "The instance is being destroyed.")
 	case errors.Is(err, reconcile.ErrNoInstance):
 		server.WriteError(w, http.StatusConflict, "conflict", "The instance has no id to destroy it by; it leaves the list once the provider lists it with one.")
+	case errors.Is(err, reconcile.ErrProviderGone):
+		server.WriteError(w, http.StatusConflict, "conflict", "The instance's provider was deleted, so Tidepool can't destroy it. Look for it at the provider.")
 	case errors.Is(err, reconcile.ErrRecorded):
 		server.WriteError(w, http.StatusConflict, "conflict", "A server records the instance now.")
 	case errors.Is(err, vms.ErrLabelled):

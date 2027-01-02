@@ -22,6 +22,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/permissions"
 	"github.com/josegonzalez/tidepool/internal/runs"
 	"github.com/josegonzalez/tidepool/internal/runs/runstest"
+	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
 )
 
@@ -230,6 +231,12 @@ func TestJobPageStates(t *testing.T) {
 	if w := s.send("bob", http.MethodPost, "/jobs", url.Values{"template": {"go-dev"}, "command": {"true"}}); w.Code != http.StatusConflict ||
 		!strings.Contains(w.Body.String(), "Over quota: you have 2 of your 1 concurrent jobs") {
 		t.Errorf("a start past a block quota = %d: %s", w.Code, w.Body.String())
+	}
+
+	// Nor does one start while a job that attaches volumes waits for the home.
+	if code, field, msg := startError(&vms.VolumeStateError{Problem: "your home volume is resizing; try again once it is done"}); code != http.StatusConflict ||
+		field != "" || msg != "That isn't possible now: your home volume is resizing; try again once it is done." {
+		t.Errorf("a start while the home is busy = %d %q %q", code, field, msg)
 	}
 
 	// Failed with its server kept, and its artifacts not read.

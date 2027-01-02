@@ -473,6 +473,12 @@ func TestStartFails(t *testing.T) {
 	if !strings.Contains(errOut, `tidepool: server "brave-otter" can't be started: you have used 10 of your 10 server hours this month`) {
 		t.Errorf("stderr %q", errOut)
 	}
+	// A sync home that is being restored refuses it.
+	e.servers.set(func(f *fakeFleet) { f.startErr = &vms.VolumeStateError{Problem: "your sync home is being restored"} })
+	_, errOut, _ = run(t, e.mustDial("brave-otter", key), "whoami")
+	if !strings.Contains(errOut, `tidepool: server "brave-otter" can't be started: your sync home is being restored`) {
+		t.Errorf("stderr %q", errOut)
+	}
 	// A server another start beat is waited for, with the start's
 	// quota warnings.
 	e.servers.set(func(f *fakeFleet) {
@@ -739,6 +745,8 @@ func TestCreateFails(t *testing.T) {
 			"the server can't be created: you have 2 of your 2 concurrent servers running or starting"},
 		{&vms.VolumeInUseError{Kind: vms.VolumeHome, VMID: "v1", VMName: "first"},
 			"the server can't be created: your home volume is attached to your server first"},
+		{&vms.VolumeStateError{Problem: "your home is being restored; try again once it is made"},
+			"the server can't be created: your home is being restored; try again once it is made"},
 		{errors.New("database is locked"), "the gateway couldn't create the server; try again in a moment"},
 	}
 	for _, c := range cases {

@@ -180,6 +180,9 @@ func (s *Service) Adopt(ctx context.Context, req AdoptRequest) (VM, error) {
 				return err
 			}
 		}
+		if err := providerThereTx(ctx, tx, v.ProviderID); err != nil {
+			return err
+		}
 		// An adopted server that accrues (§7.21.2) opens its cost period
 		// now.
 		var accrued any

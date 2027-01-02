@@ -391,14 +391,18 @@ type Service struct {
 	// goneDetach holds when an attempt to detach an instance's volumes
 	// first found it gone, by goneKey (goneTwice).
 	goneDetach sync.Map
-	homes      *homefiles.Service
-	secrets    SecretSource
-	homeApply  HomeApplier
-	applies    applyLimiter
-	dotfiles   DotfilesSource
-	dotRun     DotfilesRunner
-	dotRuns    runLimiter
-	secRun     SecretsRefresher
+	// detaching holds the mark of the owner's detach that is under way for
+	// a volume, by the volume's id. It is set before the volume's state says
+	// detaching, and removed after it no longer does.
+	detaching sync.Map
+	homes     *homefiles.Service
+	secrets   SecretSource
+	homeApply HomeApplier
+	applies   applyLimiter
+	dotfiles  DotfilesSource
+	dotRun    DotfilesRunner
+	dotRuns   runLimiter
+	secRun    SecretsRefresher
 	// secretsRandom is rand.Float64 when nil (secretsDelay).
 	secretsRandom func() float64
 	secRuns       runLimiter

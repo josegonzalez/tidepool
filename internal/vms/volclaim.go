@@ -148,15 +148,18 @@ func (s *Service) reprovision(ctx context.Context, v VM) error {
 	if _, err := s.destroyAll(ctx, v, false); err != nil {
 		return err
 	}
-	if name, err := s.providerName(ctx, v); err == nil {
-		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
-			return err
-		}
+	drop, unlock, err := s.holdState(ctx, v)
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	wctx := context.WithoutCancel(ctx)
 	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		cur, err := get(wctx, tx, v.ID)
 		if err != nil || cur.State != StateBootstrapping {
+			return err
+		}
+		if err := drop(wctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL, claim_pending = 0 WHERE id = ?`, v.ID); err != nil {

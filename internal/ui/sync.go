@@ -21,6 +21,10 @@ import (
 // sync home's unpushed changes.
 const refusedSync = "sync_unpushed"
 
+// refusedHome is the refused action of a start whose owner's sync home is
+// being restored, moved or deleted.
+const refusedHome = "home_busy"
+
 // syncView is the server page's sync home card.
 type syncView struct {
 	// Role is how the server uses its home.

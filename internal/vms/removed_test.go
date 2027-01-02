@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -372,10 +373,14 @@ func (e *env) during(job jobs.Job, mode providers.Mode, f func()) error {
 	case <-h.Started:
 	case err := <-done:
 		e.t.Fatalf("the attempt ended before its %s: %v", mode, err)
+	case <-time.After(30 * time.Second):
+		e.t.Fatalf("the attempt didn't get to its %s", mode)
 	}
+	release := sync.OnceFunc(h.Release)
+	defer release() // also when f fails the test
 	f()
-	h.Release()
-	err := <-done
+	release()
+	err := recv(e.t, done, "the attempt")
 	if err != nil {
 		e.exec(`UPDATE jobs SET state = 'pending' WHERE id = ?`, job.ID)
 	}

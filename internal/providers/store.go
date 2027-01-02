@@ -51,8 +51,9 @@ var (
 	// configuration file, or hidden by one that is, and can't be changed
 	// through the API.
 	ErrConfigManaged = errors.New("providers: the provider is managed in the configuration file")
-	// ErrInUse means templates name the provider, so it can't be deleted.
-	ErrInUse = errors.New("providers: templates use the provider")
+	// ErrInUse means templates name the provider, or something it made
+	// needs it, so it can't be deleted.
+	ErrInUse = errors.New("providers: the provider is in use")
 
 	errUnchanged = errors.New("providers: unchanged")
 )
@@ -65,13 +66,75 @@ type InputError struct {
 
 func (e *InputError) Error() string { return e.Field + " " + e.Msg }
 
-// InUseError names the templates that use a provider; it is ErrInUse.
-type InUseError struct {
-	Templates []string
+// Needs are what a provider made, as an admin finds them: without it
+// nothing can end or delete them.
+type Needs struct {
+	// Servers, Volumes and Snapshots aren't terminated or deleted, and
+	// Instances are ones no server records that a job is to destroy.
+	Servers, Volumes, Snapshots, Instances []string
+	// Left are the volumes and snapshots that the provider said it can't
+	// delete. They don't need it, or it could never be deleted, and may be
+	// there for good.
+	Left []string
 }
 
-func (e *InUseError) Error() string {
-	return fmt.Sprintf("providers: templates use the provider: %s", strings.Join(e.Templates, ", "))
+// any reports whether something keeps the provider from being deleted.
+func (n Needs) any() bool {
+	return len(n.Servers)+len(n.Volumes)+len(n.Snapshots)+len(n.Instances) > 0
+}
+
+// InUseError names the templates that use a provider and what needs it; it
+// is ErrInUse.
+type InUseError struct {
+	Templates []string
+	Needs
+	// Hidden means a declared provider of the same name gets the calls.
+	Hidden bool
+}
+
+func (e *InUseError) Error() string { return "providers: " + e.Message() }
+
+// maxNamed is how many of a kind Message names.
+const maxNamed = 10
+
+// Message says what uses the provider and what to do, safe to show.
+func (e *InUseError) Message() string {
+	var parts []string
+	if len(e.Templates) > 0 {
+		parts = append(parts, "Templates use this provider: "+Named(e.Templates)+". Change them to use another provider first.")
+	}
+	if e.any() {
+		parts = append(parts, e.needed())
+	}
+	if len(e.Left) > 0 {
+		parts = append(parts, "It said it can't delete these, so they don't keep it and may stay at the provider: "+Named(e.Left)+".")
+	}
+	return strings.Join(parts, " ")
+}
+
+// needed says what needs the provider and how to end it.
+func (e *InUseError) needed() string {
+	msg := "This provider is still needed."
+	for _, k := range []struct {
+		kind  string
+		names []string
+	}{{"Servers", e.Servers}, {"Volumes", e.Volumes}, {"Snapshots", e.Snapshots}, {"Instances being destroyed", e.Instances}} {
+		if len(k.names) > 0 {
+			msg += " " + k.kind + ": " + Named(k.names) + "."
+		}
+	}
+	if e.Hidden {
+		msg += " The configuration file declares a provider of the same name, which gets the calls for them: take that one out of the file first."
+	}
+	return msg + " Terminate the servers, delete the volumes and snapshots, and wait until the instances are destroyed: nothing else can reach them at the provider."
+}
+
+// Named lists names, at most maxNamed of them and how many more there are.
+func Named(names []string) string {
+	if n := len(names) - maxNamed; n > 0 {
+		return strings.Join(names[:maxNamed], ", ") + fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ")
 }
 
 // Is makes the error ErrInUse.
@@ -161,7 +224,8 @@ func view(r record, env map[string]string) map[string]any {
 
 const columns = `id, name, type, script_path, timeout, env, created_at, updated_at`
 
-type querier interface {
+// Querier reads the database, in a transaction or not.
+type Querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
@@ -182,7 +246,7 @@ func scan(sc scanner) (record, error) {
 	return r, nil
 }
 
-func listRecords(ctx context.Context, q querier) ([]record, error) {
+func listRecords(ctx context.Context, q Querier) ([]record, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+columns+` FROM providers ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -199,11 +263,11 @@ func listRecords(ctx context.Context, q querier) ([]record, error) {
 	return out, rows.Err()
 }
 
-func getRecord(ctx context.Context, q querier, id string) (record, error) {
+func getRecord(ctx context.Context, q Querier, id string) (record, error) {
 	return scan(q.QueryRowContext(ctx, `SELECT `+columns+` FROM providers WHERE id = ?`, id))
 }
 
-func findRecord(ctx context.Context, q querier, name string) (record, error) {
+func findRecord(ctx context.Context, q Querier, name string) (record, error) {
 	return scan(q.QueryRowContext(ctx, `SELECT `+columns+` FROM providers WHERE name = ?`, name))
 }
 
@@ -474,7 +538,8 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (Info, error)
 
 // Delete deletes a database provider and the state blobs it stored. One
 // the configuration file hides can be deleted; one it declares answers
-// ErrConfigManaged, and one templates use an *InUseError.
+// ErrConfigManaged, and one that templates use, or that something it made
+// needs, an *InUseError.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	var forget string
 	err := s.st.Tx(ctx, func(tx *sql.Tx) error {
@@ -482,18 +547,23 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if _, hidden := s.cfg().Providers.Find(r.Name); !hidden {
+		var users []string
+		_, hidden := s.cfg().Providers.Find(r.Name)
+		if !hidden {
 			// The templates naming it use this one, not a declared one.
 			// The writer is held, so no template can start naming it
 			// before the delete commits.
-			users, err := s.inUse(ctx, r.Name)
-			if err != nil {
+			if users, err = s.inUse(ctx, r.Name); err != nil {
 				return err
 			}
-			if len(users) > 0 {
-				return &InUseError{Templates: users}
-			}
 			forget = r.Name
+		}
+		needs, err := s.needed(ctx, tx, r.ID)
+		if err != nil {
+			return err
+		}
+		if len(users) > 0 || needs.any() {
+			return &InUseError{Templates: users, Needs: needs, Hidden: hidden}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, r.ID); err != nil {
 			return err
@@ -505,7 +575,8 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		// The names in the log come from the row; a sealed environment
 		// that no longer opens doesn't stop a delete.
 		env, _ := s.openEnv(r)
-		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "provider.delete", Target: target(r), Before: view(r, env)})
+		return s.rec.RecordTx(ctx, tx, audit.Entry{Action: "provider.delete", Target: target(r), Before: view(r, env),
+			Details: left(needs)})
 	})
 	if err == nil && forget != "" {
 		s.forget(forget)
@@ -513,9 +584,23 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+// left are the audit details of a delete: what it leaves at the provider.
+func left(n Needs) map[string]any {
+	if len(n.Left) == 0 {
+		return nil
+	}
+	return map[string]any{"left": n.Left}
+}
+
+// Needs returns what the provider with the id made that needs it, and what
+// a delete would leave at the provider.
+func (s *Service) Needs(ctx context.Context, id string) (Needs, error) {
+	return s.needed(ctx, s.st.ReadDB(), id)
+}
+
 // getForWrite returns the stored provider with the id; a declared
 // provider's id answers ErrConfigManaged.
-func (s *Service) getForWrite(ctx context.Context, q querier, id string) (record, error) {
+func (s *Service) getForWrite(ctx context.Context, q Querier, id string) (record, error) {
 	if name, ok := strings.CutPrefix(id, ConfigIDPrefix); ok {
 		if d, found := s.cfg().Providers.Find(name); found && ConfigID(d.Name) == id {
 			return record{}, ErrConfigManaged

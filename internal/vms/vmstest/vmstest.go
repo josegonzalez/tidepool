@@ -174,7 +174,8 @@ func New(tb testing.TB, p providers.Provider) *Env {
 	feed := e.Feed
 	e.Queue = jobs.New(e.Store, jobs.Options{Clock: e.Clock})
 	e.Providers = providers.New(providers.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock,
-		New: func(config.Provider) (providers.Provider, error) { return p, nil }})
+		Needed: vms.NeedingProvider,
+		New:    func(config.Provider) (providers.Provider, error) { return p, nil }})
 	e.Templates = templates.New(templates.Options{Store: e.Store, Recorder: e.Recorder, Config: conf, Clock: e.Clock})
 	e.PKI, err = pki.Load(tb.Context(), pki.Options{Source: pkitest.Keys(tb), Store: e.Store, Clock: e.Clock})
 	check(tb, err)

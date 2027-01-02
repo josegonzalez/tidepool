@@ -238,6 +238,9 @@ func (s *Service) createFor(ctx context.Context, c Creator, req CreateRequest, f
 		if !req.Queue && degraded {
 			return ErrProviderDegraded
 		}
+		if err := providerThereTx(ctx, tx, v.ProviderID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id,
 			region, arch, state, created_at, updated_at)
 			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

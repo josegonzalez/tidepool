@@ -180,6 +180,26 @@ func TestCreateVolumeInUse(t *testing.T) {
 	}
 }
 
+// A create while the home is changed or restored, and a start while the
+// sync home is restored, are refused with why.
+func TestHomeIsBusy(t *testing.T) {
+	t.Parallel()
+	h, _ := volHarness(t, false)
+	a := h.stoppedServer("alpha")
+	h.expect("bob", http.MethodDelete, "/api/vms/"+a.Id, "", http.StatusAccepted)
+	h.RunAll()
+	for state, says := range map[string]string{"resizing": "your home volume is resizing; try again once it is done",
+		"creating": "your home is being restored; try again once it is made"} {
+		if _, err := h.Store.DB().Exec(`UPDATE volumes SET state = ? WHERE kind = 'home'`, state); err != nil {
+			t.Fatal(err)
+		}
+		resp := h.expect("bob", http.MethodPost, "/api/vms", `{"name":"beta","template":"go-dev"}`, http.StatusConflict)
+		if code(t, resp) != "conflict" || !strings.Contains(string(resp.Body), says) {
+			t.Errorf("create while the home is %s = %s", state, resp.Body)
+		}
+	}
+}
+
 func TestSeesVolume(t *testing.T) {
 	t.Parallel()
 	v := vms.Volume{OwnerID: "u2"}

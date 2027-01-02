@@ -303,6 +303,9 @@ func (s *Service) poolCreateTx(ctx context.Context, tx *sql.Tx, record activity.
 	id := newID()
 	v := VM{ID: id, Name: poolNamePrefix + id[:12], TemplateID: t.ID, TemplateName: t.Name, TemplateVersion: t.Version,
 		ProviderID: providerID, Region: region, Arch: t.Settings.Arch, State: StatePending, Pool: PoolUnclaimed}
+	if err := providerThereTx(ctx, tx, providerID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO vms (id, seq, owner_id, name, template_id, template_version, provider_id,
 		region, arch, state, pool_state, created_at, updated_at)
 		VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM vms), '', ?, ?, ?, ?, ?, ?, ?, 'unclaimed', ?, ?)`,

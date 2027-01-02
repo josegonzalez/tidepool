@@ -101,6 +101,10 @@ func writeErr(w http.ResponseWriter, err error) {
 			Message: "Volume in use: " + ue.Message() + ".", Details: &map[string]any{"kind": ue.Kind, "vm_id": ue.VMID, "vm_name": ue.VMName}}})
 		return
 	}
+	if se, ok := errors.AsType[*vms.VolumeStateError](err); ok {
+		server.WriteError(w, http.StatusConflict, "conflict", "That isn't possible now: "+se.Problem+".")
+		return
+	}
 	switch {
 	case writeQuota(w, err):
 	case errors.Is(err, vms.ErrNotFound):
