@@ -587,15 +587,9 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 			}
 			req.Mode, req.SnapshotID = providers.ModeVolumeFromSnapshot, snap.ProviderSnapshotID
 		}
-		// From here the provider may make it even if its answer is lost.
-		first, err := s.markCreateCalled(ctx, "volumes", vol.ID)
-		if err != nil {
-			return false, err
-		}
-		resp, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
-		if _, uerr := s.unmarkCreate(ctx, "volumes", vol.ID, first, err); uerr != nil {
-			return false, uerr
-		}
+		resp, err := s.callMarked(ctx, "volumes", vol.ID, func(mark func(context.Context) error) (providers.Response, error) {
+			return s.callOn(ctx, v, volumeResource(vol.ID), req, "", mark)
+		})
 		if req.Mode == providers.ModeVolumeFromSnapshot && errors.Is(err, providers.ErrUnsupported) {
 			return false, jobs.Permanent(jobs.Safe(errors.New("the provider can't make a volume from a snapshot")))
 		}
@@ -619,36 +613,49 @@ func (s *Service) createVolumes(ctx context.Context, v VM, set config.TemplateSe
 	return true, nil
 }
 
-// markCreateCalled records that the provider is asked to make the row of
-// table, volumes or snapshots, reporting whether this is the first call.
-func (s *Service) markCreateCalled(ctx context.Context, table, id string) (bool, error) {
-	res, err := s.st.DB().ExecContext(ctx, `UPDATE `+table+` SET create_called_at = ? WHERE id = ? AND create_called_at IS NULL`,
-		s.clock.Now().UTC(), id)
-	if err != nil {
-		return false, err
+// callMarked has call ask the provider to make the row of table, volumes or
+// snapshots, with the mark that it may have made it: mark, which call runs
+// right before it asks, sets the mark, and refuses a row that is no longer
+// being made. The first call's mark is taken back when it is sure to have
+// made nothing; an earlier call's stays.
+func (s *Service) callMarked(ctx context.Context, table, id string,
+	call func(mark func(context.Context) error) (providers.Response, error)) (providers.Response, error) {
+	first := false
+	resp, err := call(func(ctx context.Context) error {
+		res, err := s.st.DB().ExecContext(ctx, `UPDATE `+table+` SET create_called_at = ? WHERE id = ? AND state = 'creating'
+			AND create_called_at IS NULL`, s.clock.Now().UTC(), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			first = true
+			return nil
+		}
+		var making bool
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT count(*) > 0 FROM `+table+` WHERE id = ? AND state = 'creating'`,
+			id).Scan(&making); err != nil {
+			return err
+		}
+		if !making {
+			return fmt.Errorf("the %s %s is no longer being made", strings.TrimSuffix(table, "s"), id)
+		}
+		return nil
+	})
+	if first && madeNothing(err) {
+		if _, uerr := s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE `+table+` SET create_called_at = NULL WHERE id = ?`,
+			id); uerr != nil {
+			return resp, uerr
+		}
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	return resp, err
 }
 
-// unmarkCreate forgets markCreateCalled's mark when that call, the first
-// one, failed with err and made nothing for sure (madeNothing), or the
-// provider wasn't asked. An earlier call's mark stays. It reports whether the mark
-// stays: the provider may have made the volume or snapshot.
-func (s *Service) unmarkCreate(ctx context.Context, table, id string, first bool, err error) (bool, error) {
-	if !first || !madeNothing(err) && !errors.Is(err, providers.ErrDegraded) && !errors.Is(err, errNoProvider) {
-		return true, nil
-	}
-	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE `+table+` SET create_called_at = NULL WHERE id = ?`, id)
-	return false, err
-}
-
-// createCalled reports whether the row of table has markCreateCalled's
-// mark, so that the provider may have made it.
-func (s *Service) createCalled(ctx context.Context, table, id string) (bool, error) {
-	var called bool
-	err := s.st.DB().QueryRowContext(ctx, `SELECT create_called_at IS NOT NULL FROM `+table+` WHERE id = ?`, id).Scan(&called)
-	return called, err
+// unmadeTx reports whether the row of table is still being made, and
+// whether it has callMarked's mark, so that the provider may have made it.
+func unmadeTx(ctx context.Context, tx *sql.Tx, table, id string) (making, mayExist bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT count(*) > 0, count(create_called_at) > 0 FROM `+table+` WHERE id = ? AND state = 'creating'`,
+		id).Scan(&making, &mayExist)
+	return making, mayExist, err
 }
 
 // madeNothing reports whether a call that was to make a volume or snapshot
@@ -875,7 +882,7 @@ func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string
 	for _, id := range ids {
 		req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: id,
 			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
-		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "")
+		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "", nil)
 		if _, held := jobs.IsHold(err); held {
 			return ids, err
 		}

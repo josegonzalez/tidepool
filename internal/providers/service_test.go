@@ -365,6 +365,38 @@ func TestCallChecked(t *testing.T) {
 	}
 }
 
+// The check runs only when nothing but the call is left: not when the
+// resource couldn't be held, nor when there is no provider to call.
+func TestCheckRunsLast(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	unlock, err := h.svc.LockState(t.Context(), "docker", "volume:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	checked := false
+	check := func(context.Context) error { checked = true; return nil }
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	calls := len(h.fake.Calls())
+	_, err = h.svc.CallChecked(stopped, "docker", "volume:1", providers.Request{Mode: providers.ModeCreate}, check)
+	if perr, ok := errors.AsType[*providers.Error](err); !ok || perr.Kind != providers.KindCancelled {
+		t.Errorf("stopped while it waits: %v", err)
+	}
+	if checked || len(h.fake.Calls()) != calls {
+		t.Errorf("checked %v, %d calls", checked, len(h.fake.Calls())-calls)
+	}
+	cfg := config.Default()
+	cfg.Providers = config.Providers{{Name: "docker", Type: config.ProviderTypeScript}}
+	none := errors.New("no provider")
+	svc := providers.New(providers.Options{Store: storetest.New(t), Config: func() *config.Config { return cfg },
+		New: func(config.Provider) (providers.Provider, error) { return nil, none }})
+	if _, err := svc.CallChecked(t.Context(), "docker", "volume:1", providers.Request{Mode: providers.ModeCreate}, check); !errors.Is(err, none) || checked {
+		t.Errorf("without a provider: checked %v, %v", checked, err)
+	}
+}
+
 func TestMoveStateRekeys(t *testing.T) {
 	t.Parallel()
 	st := storetest.New(t)

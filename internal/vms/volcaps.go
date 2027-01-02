@@ -90,7 +90,7 @@ func (s *Service) listedMode(ctx context.Context, v VM, mode providers.Mode) (mo
 	mctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer s.clock.AfterFunc(modesTimeout, func() { cancel(errModesTimeout) }).Stop()
-	resp, err := s.callOn(mctx, v, "", providers.Request{Mode: providers.ModeModes}, "")
+	resp, err := s.callOn(mctx, v, "", providers.Request{Mode: providers.ModeModes}, "", nil)
 	if _, held := jobs.IsHold(err); held || (err != nil && ctx.Err() != nil) {
 		return modeUnknown, err
 	}

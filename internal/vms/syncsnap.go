@@ -589,7 +589,7 @@ func (s *Service) copySnapshot(ctx context.Context, n Snapshot, excludes []strin
 // collects what it copied. The caller holds the pool.
 func (s *Service) syncSnapshotFailed(ctx context.Context, n Snapshot, cause error) error {
 	msg := Printable(cause.Error(), 512)
-	if err := s.snapshotFailed(ctx, n, msg, false); err != nil {
+	if err := s.snapshotFailed(ctx, n, msg); err != nil {
 		return err
 	}
 	if err := s.collectPool(context.WithoutCancel(ctx), n.OwnerID); err != nil {

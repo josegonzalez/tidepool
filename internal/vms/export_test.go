@@ -7,6 +7,7 @@ import (
 
 	"github.com/josegonzalez/tidepool/internal/homesync"
 	"github.com/josegonzalez/tidepool/internal/jobs"
+	"github.com/josegonzalez/tidepool/internal/providers"
 )
 
 var (
@@ -24,6 +25,19 @@ func (s *Service) SetMaxSyncObjects(n int) { s.syncObjects = n }
 // SetAgentRead sets the hook AgentConnected runs between its read and its
 // write transaction.
 func (s *Service) SetAgentRead(fn func()) { s.agentRead = fn }
+
+// CallMarked has asked called as the provider call that makes the row of
+// table, if the row may be asked for.
+func (s *Service) CallMarked(ctx context.Context, table, id string, asked func()) error {
+	_, err := s.callMarked(ctx, table, id, func(mark func(context.Context) error) (providers.Response, error) {
+		if err := mark(ctx); err != nil {
+			return providers.Response{}, err
+		}
+		asked()
+		return providers.Response{}, nil
+	})
+	return err
+}
 
 // SweepLogged runs the sweep as startup and the queue's expiry do.
 func (s *Service) SweepLogged(ctx context.Context) { s.sweepLogged(ctx) }

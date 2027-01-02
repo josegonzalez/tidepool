@@ -113,20 +113,11 @@ func (s *Service) handler(h func(context.Context, VM, jobs.Job) error) jobs.Hand
 	}
 }
 
-// errNoProvider is what a noProvider is: the provider to call isn't there,
-// so nothing was asked of it.
-var errNoProvider = errors.New("vms: the provider doesn't exist")
-
-type noProvider string
-
-func (e noProvider) Error() string        { return string(e) }
-func (e noProvider) Is(target error) bool { return target == errNoProvider }
-
 // providerName is the name the server's provider is called by.
 func (s *Service) providerName(ctx context.Context, v VM) (string, error) {
 	in, err := s.provs.Get(ctx, v.ProviderID)
 	if err != nil {
-		return "", jobs.Safe(noProvider("the server's provider " + v.ProviderID + " doesn't exist"))
+		return "", jobs.Safe(errors.New("the server's provider " + v.ProviderID + " doesn't exist"))
 	}
 	return in.Name, nil
 }
@@ -137,23 +128,24 @@ func resource(v VM) string { return "vm:" + v.ID }
 // the progress log, with the end of the provider's stderr; secret, when
 // set, is kept out of it.
 func (s *Service) call(ctx context.Context, v VM, req providers.Request, secret string) (providers.Response, error) {
-	return s.callOn(ctx, v, resource(v), req, secret)
+	return s.callOn(ctx, v, resource(v), req, secret, nil)
 }
 
-// callOn is call for the resource res, "" for list.
-func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Request, secret string) (providers.Response, error) {
+// callOn is call for the resource res, "" for list, with check run right
+// before the provider is called, if any (providers.Service.CallChecked).
+func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Request, secret string,
+	check func(context.Context) error) (providers.Response, error) {
 	name, err := s.providerName(ctx, v)
 	if err != nil {
 		return providers.Response{}, err
 	}
 	req.Secret = secret
-	resp, err := s.provs.Call(ctx, name, res, req)
+	resp, err := s.provs.CallChecked(ctx, name, res, req, check)
 	if err == nil {
 		return resp, nil
 	}
 	if errors.Is(err, providers.ErrDegraded) {
 		// The provider degraded while the job ran: it waits from here.
-		// Nothing was asked of it, which the error says too (unmarkCreate).
 		return providers.Response{}, fmt.Errorf("%w: %w", jobs.Hold(name), err)
 	}
 	if errors.Is(err, providers.ErrUnsupported) && (req.Mode == providers.ModeModes || strings.HasPrefix(string(req.Mode), "volume-")) {
@@ -180,8 +172,9 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	if providers.IsProbe(ctx) && !counted(ctx) && s.provs.Health(name) == providers.HealthDegraded {
 		// A create released as the provider's probe whose call failed
 		// waits again without spending an attempt, until it has had
-		// retries.attempts probe tries (§7.34.4).
-		return providers.Response{}, jobs.Hold(name)
+		// retries.attempts probe tries (§7.34.4). The error says too what
+		// the call did (madeNothing).
+		return providers.Response{}, fmt.Errorf("%w: %w", jobs.Hold(name), err)
 	}
 	if _, ok := errors.AsType[*providers.Error](err); ok {
 		return providers.Response{}, jobs.Safe(err)
@@ -507,7 +500,7 @@ func (s *Service) adopt(ctx context.Context, v VM) (providers.CreateResult, stri
 // instance has an empty id: a destroy without one ends it.
 func (s *Service) findInstances(ctx context.Context, v VM) (ids, attempts []string, err error) {
 	labels := map[string]string{LabelInstallation: s.installation, LabelVM: v.ID}
-	resp, err := s.callOn(ctx, v, "", providers.Request{Mode: providers.ModeList, Region: v.Region, Labels: labels}, "")
+	resp, err := s.callOn(ctx, v, "", providers.Request{Mode: providers.ModeList, Region: v.Region, Labels: labels}, "", nil)
 	if errors.Is(err, providers.ErrUnsupported) {
 		return nil, nil, nil
 	}

@@ -291,20 +291,22 @@ func (s *Service) takeSnapshotTx(ctx context.Context, tx *sql.Tx, vol Volume, ke
 func (s *Service) providerNameOf(ctx context.Context, providerID string) (string, error) {
 	in, err := s.provs.Get(ctx, providerID)
 	if err != nil {
-		return "", jobs.Safe(noProvider("the provider " + providerID + " doesn't exist"))
+		return "", jobs.Safe(errors.New("the provider " + providerID + " doesn't exist"))
 	}
 	return in.Name, nil
 }
 
 // callFor calls the provider with the id for the resource, holding the
-// job while the provider is degraded (§7.34.4).
-func (s *Service) callFor(ctx context.Context, providerID, region, resource string, req providers.Request) (providers.Response, error) {
+// job while the provider is degraded (§7.34.4), with check run right before
+// the provider is called, if any.
+func (s *Service) callFor(ctx context.Context, providerID, region, resource string, req providers.Request,
+	check func(context.Context) error) (providers.Response, error) {
 	name, err := s.providerNameOf(ctx, providerID)
 	if err != nil {
 		return providers.Response{}, err
 	}
 	req.Region = region
-	resp, err := s.provs.Call(ctx, name, resource, req)
+	resp, err := s.provs.CallChecked(ctx, name, resource, req, check)
 	if errors.Is(err, providers.ErrDegraded) {
 		return resp, fmt.Errorf("%w: %w", jobs.Hold(name), err)
 	}
@@ -314,7 +316,7 @@ func (s *Service) callFor(ctx context.Context, providerID, region, resource stri
 // runSnapshotCreate has the provider take the snapshot. A failed call
 // is tried again until the job's last attempt, which ends it with a line
 // in the owner's feed: it is dropped when no attempt can have taken it,
-// and lost when one may have (unmarkCreate). A provider that can't take
+// and lost when one may have (callMarked). A provider that can't take
 // snapshots ends it at once. A scheduled snapshot that succeeds prunes
 // the volume's oldest scheduled ones past its keep.
 func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
@@ -341,24 +343,14 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	if err != nil || vol.ProviderVolumeID == "" {
-		called, err := s.createCalled(ctx, "snapshots", n.ID)
-		if err != nil {
-			return err
-		}
-		return s.snapshotFailed(ctx, n, "its volume is gone", called)
+		return s.snapshotFailed(ctx, n, "its volume is gone")
 	}
 	req := providers.Request{Mode: providers.ModeSnapshotCreate,
 		Labels: map[string]string{LabelInstallation: s.installation, LabelSnapshot: n.ID, LabelVolume: vol.ID},
 		Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
-	first, err := s.markCreateCalled(ctx, "snapshots", n.ID)
-	if err != nil {
-		return err
-	}
-	resp, err := s.callFor(ctx, n.ProviderID, n.Region, snapshotResource(n.ID), req)
-	called, uerr := s.unmarkCreate(ctx, "snapshots", n.ID, first, err)
-	if uerr != nil {
-		return uerr
-	}
+	resp, err := s.callMarked(ctx, "snapshots", n.ID, func(mark func(context.Context) error) (providers.Response, error) {
+		return s.callFor(ctx, n.ProviderID, n.Region, snapshotResource(n.ID), req, mark)
+	})
 	if _, held := jobs.IsHold(err); held {
 		return err
 	}
@@ -369,7 +361,7 @@ func (s *Service) runSnapshotCreate(ctx context.Context, job jobs.Job) error {
 		} else if !restoreGiveUp(ctx, job, err) {
 			return err
 		}
-		return s.snapshotFailed(ctx, n, msg, called)
+		return s.snapshotFailed(ctx, n, msg)
 	}
 	var res providers.SnapshotResult
 	_ = resp.Decode(&res)
@@ -453,10 +445,14 @@ func (s *Service) pruneTx(ctx context.Context, tx *sql.Tx, of Snapshot, keep int
 
 // snapshotFailed records a snapshot the provider didn't take: dropped
 // when it made nothing, lost when it may have, with a line in the
-// owner's feed.
-func (s *Service) snapshotFailed(ctx context.Context, n Snapshot, msg string, lost bool) error {
+// owner's feed. One that is no longer being taken stays as it is.
+func (s *Service) snapshotFailed(ctx context.Context, n Snapshot, msg string) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		making, lost, err := unmadeTx(ctx, tx, "snapshots", n.ID)
+		if err != nil || !making {
+			return err
+		}
 		if lost {
 			if _, err := tx.ExecContext(ctx, `UPDATE snapshots SET state = 'lost', error = ?, updated_at = ? WHERE id = ?`,
 				ErrorSnapshotLost+": "+msg, s.clock.Now().UTC(), n.ID); err != nil {
@@ -555,7 +551,7 @@ func (s *Service) runSnapshotDelete(ctx context.Context, job jobs.Job) error {
 		return s.runSyncSnapshotDelete(ctx, n)
 	}
 	_, err = s.callFor(ctx, n.ProviderID, n.Region, snapshotResource(n.ID), providers.Request{Mode: providers.ModeSnapshotDelete,
-		SnapshotID: n.ProviderSnapshotID, Labels: map[string]string{LabelInstallation: s.installation, LabelSnapshot: n.ID}})
+		SnapshotID: n.ProviderSnapshotID, Labels: map[string]string{LabelInstallation: s.installation, LabelSnapshot: n.ID}}, nil)
 	wctx := context.WithoutCancel(ctx)
 	if errors.Is(err, providers.ErrUnsupported) {
 		_, err := s.st.DB().ExecContext(wctx, `UPDATE snapshots SET state = CASE WHEN provider_snapshot_id IS NULL THEN 'lost'
@@ -743,7 +739,7 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 // its snapshot, which must still be available. A failed call is tried
 // again until the job's last attempt, which ends it with a line in the
 // owner's feed: the volume is dropped when no attempt can have made it,
-// and lost when one may have (unmarkCreate). A data volume no server has
+// and lost when one may have (callMarked). A data volume no server has
 // taken expires the global data.expiry after it is made.
 func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 	ctx = audit.WithActor(ctx, audit.System)
@@ -766,24 +762,14 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	if err != nil || n.ProviderSnapshotID == "" || n.State != SnapshotAvailable {
-		called, err := s.createCalled(ctx, "volumes", vol.ID)
-		if err != nil {
-			return err
-		}
-		return s.restoreFailed(ctx, vol, "its snapshot is gone", called)
-	}
-	first, err := s.markCreateCalled(ctx, "volumes", vol.ID)
-	if err != nil {
-		return err
+		return s.restoreFailed(ctx, vol, "its snapshot is gone")
 	}
 	req := providers.Request{Mode: providers.ModeVolumeFromSnapshot, SnapshotID: n.ProviderSnapshotID,
 		Labels: map[string]string{LabelInstallation: s.installation, LabelVolume: vol.ID},
 		Volume: &providers.Volume{Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
-	resp, err := s.callFor(ctx, vol.ProviderID, vol.Region, volumeResource(vol.ID), req)
-	called, uerr := s.unmarkCreate(ctx, "volumes", vol.ID, first, err)
-	if uerr != nil {
-		return uerr
-	}
+	resp, err := s.callMarked(ctx, "volumes", vol.ID, func(mark func(context.Context) error) (providers.Response, error) {
+		return s.callFor(ctx, vol.ProviderID, vol.Region, volumeResource(vol.ID), req, mark)
+	})
 	if _, held := jobs.IsHold(err); held {
 		return err
 	}
@@ -794,7 +780,7 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 		} else if !restoreGiveUp(ctx, job, err) {
 			return err
 		}
-		return s.restoreFailed(ctx, vol, msg, called)
+		return s.restoreFailed(ctx, vol, msg)
 	}
 	var res providers.VolumeResult
 	_ = resp.Decode(&res)
@@ -824,10 +810,15 @@ func (s *Service) runVolumeRestore(ctx context.Context, job jobs.Job) error {
 }
 
 // restoreFailed records a restore the provider didn't make: the volume
-// is dropped when it made nothing, and kept as lost when it may have.
-func (s *Service) restoreFailed(ctx context.Context, vol Volume, msg string, lost bool) error {
+// is dropped when it made nothing, and kept as lost when it may have. One
+// that is no longer being made stays as it is.
+func (s *Service) restoreFailed(ctx context.Context, vol Volume, msg string) error {
 	ctx = context.WithoutCancel(ctx)
 	return s.feed.Tx(ctx, func(tx *sql.Tx, record activity.RecordFunc) error {
+		making, lost, err := unmadeTx(ctx, tx, "volumes", vol.ID)
+		if err != nil || !making {
+			return err
+		}
 		if lost {
 			if _, err := tx.ExecContext(ctx, `UPDATE volumes SET state = 'lost', error = ?, updated_at = ? WHERE id = ?`,
 				ErrorVolumeLost, s.clock.Now().UTC(), vol.ID); err != nil {
@@ -853,36 +844,32 @@ func (s *Service) volumeEntry(vol Volume, action, summary string) activity.Entry
 // asked to make it, as a restore that gave up is. It returns how many it
 // ended.
 func (s *Service) sweepVolumeRestores(ctx context.Context) (int, error) {
-	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id, v.create_called_at IS NOT NULL FROM volumes v
+	rows, err := s.st.ReadDB().QueryContext(ctx, `SELECT v.id FROM volumes v
 		WHERE v.state = 'creating' AND EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND json_extract(j.payload, '$.volume_id') = v.id)
 		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND j.state IN ('pending', 'running')
 			AND json_extract(j.payload, '$.volume_id') = v.id) ORDER BY v.id`, KindVolumeRestore, KindVolumeRestore)
 	if err != nil {
 		return 0, err
 	}
-	type stuck struct {
-		id     string
-		called bool
-	}
-	var found []stuck
+	var found []string
 	for rows.Next() {
-		var st stuck
-		if err := rows.Scan(&st.id, &st.called); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
-		found = append(found, st)
+		found = append(found, id)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, st := range found {
-		vol, err := s.GetVolume(ctx, st.id)
+	for _, id := range found {
+		vol, err := s.GetVolume(ctx, id)
 		if err != nil {
 			return n, err
 		}
-		if err := s.restoreFailed(audit.WithActor(ctx, audit.System), vol, "its job stopped before it finished", st.called); err != nil {
+		if err := s.restoreFailed(audit.WithActor(ctx, audit.System), vol, "its job stopped before it finished"); err != nil {
 			return n, err
 		}
 		n++
