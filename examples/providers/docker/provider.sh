@@ -530,16 +530,17 @@ volume_exists() {
   esac
 }
 
-# FOLDER_SH ACTION NAME [OWNER]: the helper's script that makes, finds or
+# FOLDER_SH ACTION NAME [OWNER [older]]: the helper's script that makes, finds or
 # drops the bind folder NAME in the bind root. It prints present, absent or
 # why it leaves the folder alone. NAME.owner beside the folder, where no
 # server can write, says whose it is. It is there before the folder, so
 # that a folder without one isn't this script's, or is an older version's,
-# which only an id may name. The helper sees the mounts in the root.
+# which only an id may name: with older, none is fine, but one that is there
+# must be OWNER's. The helper sees the mounts in the root.
 readonly FOLDER_OWNER="Made by the Tidepool Docker provider for"
 # shellcheck disable=SC2016 # the inner shell's variables.
 readonly FOLDER_SH='set -eu
-f=/root-dir/$2 r=/root-dir/$2.owner want=${3:-} known=
+f=/root-dir/$2 r=/root-dir/$2.owner want=${3:-} older=${4:-} known= new=
 refuse() { echo "$1"; exit 0; }
 if [ -L "$f" ] || [ -L "$r" ]; then refuse "or its .owner file is a symlink"; fi
 if [ -e "$r" ]; then known=$(cat "$r"); fi
@@ -548,22 +549,29 @@ if [ -e "$f" ]; then
   while read -r _ _ _ _ at _; do
     case $at in "$f" | "$f"/*) refuse "is a mount or has one in it" ;; esac
   done </proc/self/mountinfo
-  [ -z "$want" ] || [ "$known" = "$want" ] || refuse "has no .owner file that says it was made for this volume"
+  [ -z "$want" ] || [ "$known" = "$want" ] || { [ -n "$older" ] && [ ! -e "$r" ]; } ||
+    refuse "has no .owner file that says it was made for this volume"
   case $1 in
   make) [ -n "$want" ] || refuse "is there already" ;;
   drop) rmdir "$f" ;;
   esac
 elif [ "$1" = make ]; then
-  if [ -n "$want" ]; then
-    case $known in "" | "'"$FOLDER_OWNER"'"*) ;; *) refuse "has an .owner file that this provider did not write" ;; esac
-    rm -f "$r.new"
-    printf "%s\n" "$want" >"$r.new"
-    mv -f "$r.new" "$r"
+  if [ "$known" != "$want" ]; then
+    [ ! -e "$r" ] || refuse "has an .owner file that is not for this volume"
+    # A new file of its own, since another create may run beside this one.
+    trap "rm -f \"\$new\"" EXIT
+    new=$(mktemp "$r.XXXXXX")
+    printf "%s\n" "$want" >"$new"
+    mv -f "$new" "$r"
   fi
   mkdir -m 0700 "$f"
 fi
 if [ -d "$f" ]; then echo present; exit 0; fi
-case $known in "'"$FOLDER_OWNER"'"*) rm -f "$r" ;; esac
+case $known in
+"") ;;
+"$want") rm -f "$r" ;;
+"'"$FOLDER_OWNER"'"*) [ -n "$want" ] || rm -f "$r" ;;
+esac
 echo absent'
 
 # folder ACTION NAME [OWNER]: runs FOLDER_SH, and fails unless the folder
@@ -591,6 +599,15 @@ folder_name() {
 
 folder_owner() {
   printf '%s\ninstallation=%s\nvolume=%s' "$FOLDER_OWNER" "$1" "$2"
+}
+
+# request_owner: folder_owner of the request's labels, or nothing when it
+# lacks one of them.
+request_owner() {
+  local installation id
+  installation=$(field '.labels["tidepool.installation"]') || exit
+  id=$(field '.labels["tidepool.volume"]') || exit
+  [[ -z $installation || -z $id ]] || folder_owner "$installation" "$id"
 }
 
 # new_volume: makes an empty volume of the storage mode, labeled, and prints
@@ -624,14 +641,15 @@ new_volume() {
   printf '%s' "$name"
 }
 
-# delete_volume NAME [OWNER]: deletes the volume or folder if it exists. A
-# folder that OWNER is given for must have that record.
+# delete_volume NAME [OWNER [older]]: deletes the volume or folder if it
+# exists. A folder that OWNER is given for must have that record, or with
+# older none.
 delete_volume() {
-  local name=$1 owner=${2:-} root state users
+  local name=$1 owner=${2:-} older=${3:-} root state users
   case "$name" in
   tpb-*)
     root=$(bind_root) || exit
-    state=$(folder find "$name" "$owner") || exit
+    state=$(folder find "$name" "$owner" "$older") || exit
     [[ $state == present ]] || return 0
     # Docker refuses to remove a named volume a container uses; a folder
     # needs the same check by hand.
@@ -641,7 +659,7 @@ delete_volume() {
     # past it, then remove it from the root.
     helper --mount "type=bind,src=$root/$name,dst=/v" -- find /v -xdev -mindepth 1 -delete ||
       die "emptying the folder $name failed"
-    state=$(folder drop "$name" "$owner") || exit
+    state=$(folder drop "$name" "$owner" "$older") || exit
     [[ $state == absent ]] || die "removing the folder $name failed"
     ;;
   *)
@@ -954,7 +972,7 @@ delete_labeled_here() {
 }
 
 mode_volume_delete() {
-  local id
+  local id owner
   id=$(field .volume.id)
   if [[ -z $id ]]; then
     delete_labeled volume tidepool.volume tpv
@@ -962,7 +980,8 @@ mode_volume_delete() {
     return
   fi
   request_volume "tpv|tpb"
-  delete_volume "$ID_NAME"
+  owner=$(request_owner)
+  delete_volume "$ID_NAME" "$owner" older
   answer '{}'
 }
 
@@ -1008,7 +1027,7 @@ mode_snapshot_delete() {
 
 mode_volume_from_snapshot() {
   request_snapshot
-  local region=$ID_REGION snap=$ID_NAME wanted name to
+  local region=$ID_REGION snap=$ID_NAME wanted name to owner
   wanted=$(field .region)
   if [[ -n $wanted && $wanted != "$region" ]]; then
     die "the snapshot is on $region, not $wanted: snapshots stay on their host"
@@ -1016,13 +1035,14 @@ mode_volume_from_snapshot() {
   volume_exists "$snap" || die "there is no snapshot $region:$snap made by this provider"
   load_labels
   load_options
+  owner=$(request_owner)
   name=$(new_volume) || exit
   FAIL_STATUS=1
   to=$(volume_mount "$name" /to) || exit
   if ! helper --mount "type=volume,src=$snap,dst=/from,readonly" --mount "$to" \
     -- tar -C /to -xf /from/snapshot.tar; then
     # A subshell, so a failure to clean up still reports the restore's.
-    (delete_volume "$name") || true
+    (delete_volume "$name" "$owner") || true
     die "restoring $region:$snap failed"
   fi
   answer "$(jq -cn --arg id "$region:$name" '{volume_id: $id}')"
@@ -1049,8 +1069,11 @@ main() {
 
   REQUEST=$(cat)
   jq -e 'type == "object"' <<<"$REQUEST" >/dev/null 2>&1 || die "the request isn't a JSON object"
-  [[ $(field .version) == 1 ]] || die "the request's version isn't 1"
-  [[ $(field .mode) == "$mode" ]] || die "the request's mode isn't $mode"
+  local got
+  got=$(field .version)
+  [[ $got == 1 ]] || die "the request's version isn't 1"
+  got=$(field .mode)
+  [[ $got == "$mode" ]] || die "the request's mode isn't $mode"
 
   # The list depends on no setting and asks no Docker.
   if [[ $mode == modes ]]; then

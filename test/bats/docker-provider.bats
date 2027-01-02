@@ -641,6 +641,14 @@ root_owned() {
 
 @test "a create makes nothing when the request can't be read" {
   export DOCKER_PROVIDER_HOSTS="a=unix:///a.sock,b=unix:///b.sock" DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
+  # One that prints what is expected and then fails is a failure as well.
+  for broken in .version .mode; do
+    answer=1
+    [ "$broken" = .version ] || answer=volume-create
+    break_jq "$broken" "$answer"
+    call volume-create '{"region":"b"}'
+    [ "$status" -eq 73 ]
+  done
   for broken in .region '.labels // {}) | to_entries' '.template.provider_options // {}) | to_entries' \
     '.template.provider_options // {}) | length'; do
     break_jq "$broken"
@@ -700,10 +708,35 @@ root_owned() {
   [ "$status" -eq 0 ]
   [ -z "$(ls "$root")" ]
   # A create cut short after the owner was written.
-  echo 'Made by the Tidepool Docker provider for' >"$root/$name.owner"
+  printf 'Made by the Tidepool Docker provider for\ninstallation=prod\nvolume=v1\n' >"$root/$name.owner"
   delete_folder
   [ "$status" -eq 0 ]
   [ -z "$(ls "$root")" ]
+}
+
+@test "two creates of a bind folder don't meet in one file" {
+  bind_root
+  name=tpb-d1b7c48789d299bf
+  echo important >"$root/$name.owner.new"
+  # The other one is done after this one looked.
+  printf '#!/bin/sh\ncp "%s/owner" "%s/%s.owner"\nmkdir "%s/%s"\nexec "%s" "$@"\n' "$FAKE" "$root" "$name" "$root" "$name" "$(command -v mktemp)" >"$FAKE/bin/mktemp"
+  printf 'Made by the Tidepool Docker provider for\ninstallation=prod\nvolume=v1\n' >"$FAKE/owner"
+  chmod +x "$FAKE/bin/mktemp"
+  # shellcheck disable=SC2016 # the inner shell's arguments.
+  make='source "$1"; CONNECTED_URL=x; owner=$(folder_owner prod v1); make() { (folder make "$2" "$owner") || echo "exit $?"; }'
+  run bash -c "$make; make \"\$@\"" _ "$provider" "$name"
+  [[ $output == *"looking after the folder $name failed"*"exit 1"* ]]
+  check() {
+    [ "$(ls "$root")" = "$name"$'\n'"$name.owner"$'\n'"$name.owner.new" ]
+    diff "$FAKE/owner" "$root/$name.owner"
+    grep -Fx important "$root/$name.owner.new"
+  }
+  check
+  # Both at once: each makes it, finds it or says that it failed.
+  rm -r "$FAKE/bin/mktemp" "${root:?}/$name" "$root/$name.owner"
+  run bash -c "$make; make \"\$@\" & make \"\$@\" & wait" _ "$provider" "$name"
+  [[ $(grep -c present <<<"$output") -eq 2 || $output == *present* && $output == *"looking after the folder $name failed"* ]]
+  check
 }
 
 @test "a bind folder that isn't this volume's is left alone" {
@@ -753,12 +786,21 @@ root_owned() {
   rm "$root/$name.owner"
   # Without the folder, what isn't the script's stays all the same.
   echo "another's" >"$root/$name.owner"
-  refused "has an .owner file that this provider did not write" volume-create
+  refused "has an .owner file that is not for this volume" volume-create
   call volume-delete "$body"
   [ "$status" -eq 0 ]
   [ "$(cat "$root/$name.owner")" = "another's" ]
+  # An id doesn't make another volume's folder this one's.
+  printf 'Made by the Tidepool Docker provider for\ninstallation=other\nvolume=v2\n' >"$root/$name.owner"
+  mkdir -p "$root/$name/keep"
+  body="$(jq -c --arg id "local:$name" '. + {volume: {id: $id}}' <<<"$body")"
+  refused "has no .owner file" volume-delete
+  rm -r "${root:?}/$name"
+  delete_folder
+  [ "$status" -eq 0 ]
+  [ -e "$root/$name.owner" ]
   # The id of a folder that an older version made needs no owner.
-  call volume-delete '{"volume":{"id":"local:tpb-0123456789abcdef"}}'
+  call volume-delete '{"volume":{"id":"local:tpb-0123456789abcdef"},"labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
   [ "$status" -eq 0 ]
   [ ! -e "$root/tpb-0123456789abcdef" ]
   [ -d "$root/away/keep" ]
