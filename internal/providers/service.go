@@ -414,7 +414,7 @@ func (s *Service) Call(ctx context.Context, name, resource string, req Request) 
 // before the provider is called: an error from it is returned without
 // calling the provider. A caller checks there what a holder of the
 // resource (LockState) may change, such as whether a server took the
-// instance over.
+// instance over, and records there that the provider is called.
 func (s *Service) CallChecked(ctx context.Context, name, resource string, req Request, check func(context.Context) error) (Response, error) {
 	return s.call(ctx, name, resource, req, check)
 }
@@ -459,14 +459,14 @@ func (s *Service) call(ctx context.Context, name, resource string, req Request, 
 		}
 		req.State = state
 	}
+	p, err := s.newProvider(d)
+	if err != nil {
+		return Response{}, err
+	}
 	if check != nil {
 		if err := check(ctx); err != nil {
 			return Response{}, err
 		}
-	}
-	p, err := s.newProvider(d)
-	if err != nil {
-		return Response{}, err
 	}
 	resp, err := p.Call(ctx, req)
 	if err == nil {

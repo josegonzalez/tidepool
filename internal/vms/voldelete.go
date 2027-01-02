@@ -165,7 +165,7 @@ func (s *Service) runVolumeDelete(ctx context.Context, job jobs.Job) error {
 	}
 	_, err = s.callFor(ctx, vol.ProviderID, vol.Region, volumeResource(vol.ID), providers.Request{Mode: providers.ModeVolumeDelete,
 		Labels: map[string]string{LabelInstallation: s.installation, LabelVolume: vol.ID},
-		Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}})
+		Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}, nil)
 	wctx := context.WithoutCancel(ctx)
 	if errors.Is(err, providers.ErrUnsupported) {
 		// Back to available, unless it was never made, or a new volume

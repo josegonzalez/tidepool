@@ -29,7 +29,9 @@ import (
 // fails while $DIR/fail-<mode> exists, once as many as it says have worked,
 // and with $DIR/hang-<mode>, a pipe, says there that it runs and waits on
 // the pipe $DIR/release to be stopped. After an apply, its output fails while
-// $DIR/no-output exists, and has no instance while $DIR/gone does. It logs the fetches, applies and destroys in $DIR/log.
+// $DIR/no-output exists, and has no instance while $DIR/gone does. Its plan
+// fails while $DIR/fail-plan exists, and hangs with $DIR/hang-plan as a
+// fetch does. It logs the fetches, applies and destroys in $DIR/log.
 const fetchTofu = `#!/bin/sh
 d=%q
 mode=$TIDEPOOL_PROVIDER_MODE
@@ -49,7 +51,8 @@ output)
 	[ -f "$d/gone" ] || printf '"instance_id":{"value":"i-1"},'
 	printf '"volume_id":{"value":"v-%%s"},"snapshot_id":{"value":"s-1"}}' "$$" ;;
 plan)
-	;;
+	if [ -f "$d/fail-plan" ]; then echo "over the quota" >&2; exit 1; fi
+	if [ -p "$d/hang-plan" ]; then echo up >"$d/hang-plan"; read -r _ <"$d/release"; exit 1; fi ;;
 *)
 	echo "$mode" >>"$d/log" ;;
 esac
@@ -139,8 +142,15 @@ func (r *fetchRig) pipe(name string) *os.File {
 // context.
 func (r *fetchRig) cutFetch(job jobs.Job, mode providers.Mode) error {
 	r.t.Helper()
+	return r.cut(job, string(mode), func() {})
+}
+
+// cut runs the job until what hangs runs, a mode's fetch or plan, and then
+// calls during and ends the job's context.
+func (r *fetchRig) cut(job jobs.Job, what string, during func()) error {
+	r.t.Helper()
 	r.pipe("release")
-	hang := r.pipe("hang-" + string(mode))
+	hang := r.pipe("hang-" + what)
 	defer func() { _ = os.Remove(hang.Name()) }()
 	ctx, stop := context.WithCancel(r.ctx)
 	defer stop()
@@ -162,6 +172,7 @@ func (r *fetchRig) cutFetch(job jobs.Job, mode providers.Mode) error {
 	case <-limit:
 		r.t.Fatal("the fetch never ran")
 	}
+	during()
 	stop()
 	select {
 	case err := <-done:
@@ -698,6 +709,47 @@ func TestVolumeCreateWithoutOutputs(t *testing.T) {
 	r.terminated(v.ID)
 	if n := r.count(`SELECT count(*) FROM volumes WHERE state = 'lost'`); n != 1 {
 		t.Errorf("%d lost volumes", n)
+	}
+}
+
+// An OpenTofu create that ended in its plan made nothing, so its mark is
+// taken back and the next attempt's is its first. While the plan runs, and
+// so for a server killed before the apply, the mark is there.
+func TestMarkAroundAPlan(t *testing.T) {
+	t.Parallel()
+	r := fetchEnv(t, "volume-create", "volume-detach")
+	v, job := r.create(vms.CreateRequest{})
+	home := r.volumesOf(v.ID)[vms.VolumeHome].ID
+	want := func(when string, marked int) {
+		t.Helper()
+		if n := r.count(`SELECT count(create_called_at) FROM volumes WHERE id = ?`, home); n != marked {
+			t.Errorf("%s: %d marks, want %d", when, n, marked)
+		}
+		if all, inputs := r.count(`SELECT count(*) FROM provider_state WHERE resource_key LIKE '%/volume:' || ?`, home),
+			r.count(`SELECT count(*) FROM provider_state WHERE resource_key LIKE '%/volume:' || ? AND kind = 'tofu-inputs'`, home); all != 1 || inputs != 1 {
+			t.Errorf("%s: %d kept, %d inputs, want the inputs alone", when, all, inputs)
+		}
+	}
+	r.write("fail-plan", "")
+	if err := r.run(job); err == nil {
+		t.Error("the refused attempt worked")
+	}
+	want("refused", 0)
+	r.remove("fail-plan")
+	if err := r.cut(job, "plan", func() { want("planning", 1) }); err == nil {
+		t.Error("the stopped attempt worked")
+	}
+	want("stopped", 0)
+	wantList(t, "applies", r.log(), "")
+	r.write("no-output", "")
+	if err := r.run(job); err == nil {
+		t.Error("the attempt without outputs worked")
+	}
+	want("applied", 1)
+	r.remove("no-output")
+	r.terminated(v.ID)
+	if n := r.count(`SELECT count(*) FROM volumes WHERE id = ? AND state = 'lost'`, home); n != 1 {
+		t.Error("it isn't kept as lost")
 	}
 }
 

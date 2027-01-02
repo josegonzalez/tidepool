@@ -52,7 +52,7 @@ func (s *Service) attachClaimed(ctx context.Context, v VM) error {
 		req := providers.Request{Mode: providers.ModeVolumeAttach, Region: v.Region, InstanceID: v.InstanceID,
 			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes,
 				MountPath: s.mountPath(ctx, v, vol.Kind, set)}}
-		if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, ""); err != nil {
+		if _, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "", nil); err != nil {
 			if errors.Is(err, providers.ErrUnsupported) {
 				if name, nerr := s.providerName(ctx, v); nerr == nil {
 					s.learnVolumeMode(ctx, name, providers.ModeVolumeAttach, false)
