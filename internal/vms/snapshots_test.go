@@ -209,7 +209,7 @@ func TestSnapshotFailures(t *testing.T) {
 	t.Parallel()
 	e := snapEnv(t)
 	_, data := e.withData()
-	// A failure the provider answered drops it, with a feed line.
+	// A failure that made nothing drops it, with a feed line.
 	// A failure is tried again until the last attempt.
 	e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("busy"))
 	n, err := e.svc.TakeSnapshot(e.ctx, data.ID)
@@ -223,7 +223,7 @@ func TestSnapshotFailures(t *testing.T) {
 	if got, _ := e.svc.GetSnapshot(e.ctx, n.ID); got.State != vms.SnapshotAvailable {
 		t.Fatalf("retried = %+v", got)
 	}
-	e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("no room"))
+	e.fake.FailNext(providers.ModeSnapshotCreate, madeNothing(providers.ModeSnapshotCreate))
 	n, err = e.svc.TakeSnapshot(e.ctx, data.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -458,8 +458,8 @@ func TestRestoreHomeAndFailures(t *testing.T) {
 	if c := e.count(`SELECT count(*) FROM volumes WHERE id = ? AND seeded_at IS NOT NULL`, vol.ID); c != 1 {
 		t.Error("a restored home isn't seeded")
 	}
-	// A failure the provider answered drops the volume.
-	e.fake.FailNext(providers.ModeVolumeFromSnapshot, errors.New("no room"))
+	// A failure that made nothing drops the volume.
+	e.fake.FailNext(providers.ModeVolumeFromSnapshot, madeNothing(providers.ModeVolumeFromSnapshot))
 	e.runRestoreLast(vms.KindVolumeRestore)
 	if _, err := e.svc.GetVolume(e.ctx, vol.ID); !errors.Is(err, vms.ErrVolumeNotFound) {
 		t.Errorf("failed restore = %v", err)

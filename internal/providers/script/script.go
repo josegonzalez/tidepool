@@ -3,7 +3,8 @@
 // is JSON on its stdin and the response JSON on its stdout; what it
 // writes to stderr is kept, cut to its last providers.MaxStderr bytes,
 // for the progress log. Exit 0 is success, 64 (EX_USAGE) means the mode
-// isn't supported, and anything else is a failure.
+// isn't supported, 73 (EX_CANTCREAT) from a mode that makes a volume or a
+// snapshot is a failure that made nothing, and anything else is a failure.
 //
 // The script gets only the environment it is given: a fixed PATH,
 // LANG, HOME and TMPDIR set to a working directory of its own that is
@@ -48,6 +49,18 @@ import (
 // ExitUnsupported is the exit status of a script that doesn't support
 // the mode (EX_USAGE).
 const ExitUnsupported = 64
+
+// ExitNothingMade is the exit status of a script that was asked to make a
+// volume or a snapshot, failed, and is sure that it made nothing
+// (EX_CANTCREAT), as when a quota is full. Any other failure may have made
+// it. For other modes, and with anything on stdout, it is a failure as any
+// other.
+const ExitNothingMade = 73
+
+// makes reports whether mode makes a volume or a snapshot.
+func makes(mode providers.Mode) bool {
+	return mode == providers.ModeVolumeCreate || mode == providers.ModeSnapshotCreate || mode == providers.ModeVolumeFromSnapshot
+}
 
 // DefaultPath is the PATH a script gets unless the provider sets one.
 const DefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -179,8 +192,10 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 	case res.Code == ExitUnsupported:
 		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, res.Code, stderr, providers.ErrUnsupported)
 	case res.Code != 0:
-		return providers.Response{}, r.fail(req.Mode, providers.KindExit, res.Code, stderr,
-			fmt.Errorf("exited with status %d", res.Code))
+		perr := r.fail(req.Mode, providers.KindExit, res.Code, stderr, fmt.Errorf("exited with status %d", res.Code))
+		// One that wrote anything as well may name what it made there.
+		perr.Untouched = res.Code == ExitNothingMade && makes(req.Mode) && len(res.Stdout) == 0 && !res.StdoutOver
+		return providers.Response{}, perr
 	}
 	return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr,
 		fmt.Errorf("the output is over %d bytes", providers.MaxResponse))

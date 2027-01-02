@@ -9,6 +9,7 @@ package script
 //	echo         answers its request, arguments, environment and working
 //	             directory as the result
 //	exit         writes FAKE_STDERR to stderr and FAKE_STDOUT to stdout,
+//	             after the most it may write in spaces if FAKE_FLOOD is set,
 //	             and exits FAKE_EXIT
 //	big-stdout   writes more than MaxResponse bytes
 //	big-stderr   writes more than MaxStderr bytes ending in "THE END"
@@ -86,6 +87,9 @@ func fakeScript(behavior string) int {
 	switch behavior {
 	case "exit":
 		_, _ = os.Stderr.WriteString(os.Getenv("FAKE_STDERR"))
+		if os.Getenv("FAKE_FLOOD") != "" {
+			_, _ = os.Stdout.WriteString(strings.Repeat(" ", providers.MaxResponse))
+		}
 		_, _ = os.Stdout.WriteString(os.Getenv("FAKE_STDOUT"))
 		code, _ := strconv.Atoi(os.Getenv("FAKE_EXIT"))
 		return code

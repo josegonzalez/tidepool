@@ -474,8 +474,9 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	}
 	// Every home and data volume counts at its provisioned size,
 	// attached or not, and one being grown at its new size; a lost one
-	// (the provider's answer to making it never came) doesn't, unless its
-	// provider can't delete it (ErrorUndeletable), as it still exists. Each
+	// doesn't, unless its provider can't delete it (ErrorUndeletable), as
+	// it still exists. One the provider never said it made, which may not
+	// exist, doesn't count once it is lost, nor while it is deleted. Each
 	// snapshot counts at the size the provider reported, else its source
 	// volume's size (§7.29), from when it is taken until it is gone; a
 	// lost one doesn't count either. A sync home counts at the size the
@@ -485,8 +486,9 @@ func (s *Service) Usage(ctx context.Context, q Querier, userID, exclude string) 
 	// only while it is being taken.
 	if err := q.QueryRowContext(ctx, `SELECT
 		(SELECT coalesce(sum(max(size_bytes, coalesce(resize_bytes, 0))), 0) FROM volumes WHERE owner_id = ?
-			AND (state != 'lost' OR coalesce(error, '') = ?)) +
+			AND (state NOT IN ('lost', 'deleting') OR provider_volume_id IS NOT NULL AND (state = 'deleting' OR coalesce(error, '') = ?))) +
 		(SELECT coalesce(sum(size_bytes), 0) FROM snapshots WHERE owner_id = ? AND state != 'lost'
+			AND NOT (state = 'deleting' AND source != 'sync' AND provider_snapshot_id IS NULL)
 			AND (source != 'sync' OR state = 'creating')) +
 		coalesce((SELECT measured_bytes + snapshot_bytes FROM sync_homes WHERE user_id = ?), 0)`,
 		userID, ErrorUndeletable, userID, userID).

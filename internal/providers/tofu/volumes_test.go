@@ -52,12 +52,18 @@ func TestFakeVolumeModes(t *testing.T) {
 		t.Fatalf("volume-create = %+v, %v", resp, err)
 	}
 	calls := f.calls(t)
-	if len(calls) != 3 {
-		t.Fatalf("calls = %+v", calls)
+	if len(calls) != 4 {
+		t.Fatalf("%d calls", len(calls))
 	}
+	// A create is planned, and that plan applied.
 	runDir := envOf(calls[1])["HOME"]
-	if calls[1].Args[0] != "-chdir="+filepath.Join(runDir, "module", "volume") || calls[1].Args[1] != "apply" {
-		t.Errorf("apply = %v", calls[1].Args)
+	plan := filepath.Join(runDir, "tidepool.tfplan")
+	if calls[1].Args[0] != "-chdir="+filepath.Join(runDir, "module", "volume") || calls[1].Args[1] != "plan" ||
+		!slices.Contains(calls[1].Args, "-out="+plan) {
+		t.Errorf("plan = %v", calls[1].Args)
+	}
+	if calls[2].Args[1] != "apply" || calls[2].Args[len(calls[2].Args)-1] != plan {
+		t.Errorf("apply = %v", calls[2].Args)
 	}
 	if !slices.Contains(calls[1].Files, BackendFile) || envOf(calls[1])["TF_HTTP_ADDRESS"] == "" || envOf(calls[1])["TF_ENCRYPTION"] == "" {
 		t.Errorf("the volume's state isn't in the backend: files %v", calls[1].Files)
@@ -99,16 +105,16 @@ func TestFakeVolumeModes(t *testing.T) {
 	resize.Volume.SizeBytes = 5 << 30
 	must(t, f.r, resize)
 	calls = f.calls(t)
-	if got := calls[4].Vars["tidepool_volumes"].([]any)[0].(map[string]any)["id"]; got != "v-1" {
+	if got := calls[5].Vars["tidepool_volumes"].([]any)[0].(map[string]any)["id"]; got != "v-1" {
 		t.Errorf("the server mounts %v", got)
 	}
-	if got := calls[7].Vars["tidepool_instance_id"]; got != "i-1" {
+	if got := calls[8].Vars["tidepool_instance_id"]; got != "i-1" {
 		t.Errorf("attach applied %v", got)
 	}
-	if got := calls[10].Vars["tidepool_instance_id"]; got != "" {
+	if got := calls[11].Vars["tidepool_instance_id"]; got != "" {
 		t.Errorf("detach applied %v", got)
 	}
-	if got := calls[13].Vars["tidepool_volume"].(map[string]any)["size_bytes"]; got != float64(5<<30) {
+	if got := calls[14].Vars["tidepool_volume"].(map[string]any)["size_bytes"]; got != float64(5<<30) {
 		t.Errorf("resize applied %v", got)
 	}
 
@@ -119,15 +125,15 @@ func TestFakeVolumeModes(t *testing.T) {
 		t.Errorf("snapshot-create = %+v, %v", sr, err)
 	}
 	calls = f.calls(t)
-	last := calls[len(calls)-2]
+	last := calls[len(calls)-3]
 	if !strings.HasSuffix(last.Args[0], filepath.Join("module", "snapshot")) || last.Vars["tidepool_volume"].(map[string]any)["id"] != "v-1" {
-		t.Errorf("snapshot apply = %v %v", last.Args, last.Vars)
+		t.Errorf("snapshot plan = %v %v", last.Args, last.Vars)
 	}
 	restore := volReq(providers.ModeVolumeFromSnapshot, "volume:2")
 	restore.SnapshotID = "s-1"
 	must(t, f.r, restore)
 	calls = f.calls(t)
-	if got := calls[len(calls)-2].Vars["tidepool_snapshot_id"]; got != "s-1" {
+	if got := calls[len(calls)-3].Vars["tidepool_snapshot_id"]; got != "s-1" {
 		t.Errorf("restore applied %v", got)
 	}
 

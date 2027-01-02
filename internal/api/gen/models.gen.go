@@ -7937,7 +7937,7 @@ type Snapshot struct {
 	// SourceSizeBytes The volume's size when it was taken; a volume restored from it is at least this size. For a sync home's, the size of the files it keeps, which a restore brings back.
 	SourceSizeBytes int64 `json:"source_size_bytes"`
 
-	// State `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
+	// State `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider failed to take it or its answer never came, and it isn't sure that nothing was made: it may exist, or not, so it is kept until deleted, without counting toward storage or being restored.
 	State     SnapshotState `json:"state"`
 	UpdatedAt time.Time     `json:"updated_at"`
 
@@ -7954,7 +7954,7 @@ type SnapshotKind string
 // SnapshotSource `volume` for a snapshot of a block volume, taken by the provider, and `sync` for one of a sync home, copied within object storage; a `sync` one has no volume, provider or region (empty), is of kind `home`, and restores only into its owner's sync home (`POST /api/snapshots/{id}/restore-home`).
 type SnapshotSource string
 
-// SnapshotState `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without counting toward storage or being restored.
+// SnapshotState `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and `lost` when the provider failed to take it or its answer never came, and it isn't sure that nothing was made: it may exist, or not, so it is kept until deleted, without counting toward storage or being restored.
 type SnapshotState string
 
 // SnapshotList defines model for SnapshotList.
@@ -9394,7 +9394,7 @@ type Volume struct {
 	// SourceSnapshotId The snapshot the volume was restored, cloned or seeded from (PRD §7.29).
 	SourceSnapshotId *string `json:"source_snapshot_id,omitempty"`
 
-	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
+	// State `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` failed, timed out, was cancelled or answered unreadably: the provider may have made it, or not, so it is kept for expiry, deletion and offboarding, without counting toward storage or being used again. A volume whose `volume-create` is sure to have made nothing is dropped.
 	State     VolumeState `json:"state"`
 	UpdatedAt time.Time   `json:"updated_at"`
 
@@ -9405,7 +9405,7 @@ type Volume struct {
 // VolumeKind A user's home (one per provider and region) or a server name's data volume.
 type VolumeKind string
 
-// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
+// VolumeState `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a failed or terminated server whose `volume-create` failed, timed out, was cancelled or answered unreadably: the provider may have made it, or not, so it is kept for expiry, deletion and offboarding, without counting toward storage or being used again. A volume whose `volume-create` is sure to have made nothing is dropped.
 type VolumeState string
 
 // VolumeAttach defines model for VolumeAttach.

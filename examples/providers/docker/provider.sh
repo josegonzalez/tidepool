@@ -7,7 +7,9 @@
 # from the request is data: it is read with jq, checked, and handed to
 # docker as an argument of its own, never through eval or a shell string.
 # Diagnostics go to stderr; exit 64 means the mode isn't supported, and
-# `modes` lists those that are.
+# `modes` lists those that are. A volume or snapshot that couldn't be made
+# exits 73 when Docker wasn't asked to make it yet, so nothing was made;
+# after any other failure Tidepool keeps it as lost, since it may exist.
 #
 # The operator's settings come from the provider's env (see README.md):
 #   DOCKER_HOST                       the single host, region "local"
@@ -32,6 +34,7 @@ set -euo pipefail
 umask 077
 
 readonly EX_USAGE=64
+readonly EX_CANTCREAT=73
 # What the script supports, as modes answers it; main refuses the rest.
 readonly MODES=(create start stop destroy status list
   volume-create volume-delete snapshot-create snapshot-delete volume-from-snapshot
@@ -60,9 +63,14 @@ say() {
   printf 'docker provider: %s\n' "${msg//[[:cntrl:]]/?}" >&2
 }
 
+# FAIL_STATUS is what die exits with: EX_CANTCREAT while a volume or
+# snapshot is being made and Docker wasn't asked to make it yet. After
+# that a failure can't say that nothing was made.
+FAIL_STATUS=1
+
 die() {
   say "$@"
-  exit 1
+  exit "$FAIL_STATUS"
 }
 
 unsupported() {
@@ -71,9 +79,11 @@ unsupported() {
 }
 
 # field FILTER: the request's value at FILTER, empty when null or absent.
-# FILTER is always a constant of this script, never request data.
+# FILTER is always a constant of this script, never request data. A failed
+# read isn't an empty value: it ends the script, or in $(...) where set -e
+# doesn't apply, the caller adds || exit.
 field() {
-  jq -r "$1 // empty" <<<"$REQUEST"
+  jq -r "$1 // empty" <<<"$REQUEST" || die "reading the request failed"
 }
 
 random_hex() {
@@ -165,7 +175,7 @@ host_url() {
 # region_or_default: the request's region, or the first host.
 region_or_default() {
   local r
-  r=$(field .region)
+  r=$(field .region) || exit
   if [[ -z $r ]]; then
     r=${HOST_NAMES[0]}
   fi
@@ -330,7 +340,7 @@ readonly JQ_STRING_MAP='type == "object" and all(to_entries[];
 LABEL_ARGS=()
 FILTER_ARGS=()
 load_labels() {
-  local key value
+  local key value count
   LABEL_ARGS=()
   FILTER_ARGS=()
   jq -e "(.labels // {}) | $JQ_STRING_MAP" <<<"$REQUEST" >/dev/null ||
@@ -342,6 +352,9 @@ load_labels() {
     LABEL_ARGS+=(--label "$key=$value")
     FILTER_ARGS+=(--filter "label=$key=$value")
   done < <(jq -j '(.labels // {}) | to_entries[] | .key, "\u0000", .value, "\u0000"' <<<"$REQUEST")
+  # What lacks a label isn't found by it later.
+  count=$(jq '(.labels // {}) | length' <<<"$REQUEST") || die "reading the request's labels failed"
+  [[ ${#LABEL_ARGS[@]} -eq $((2 * count)) ]] || die "reading the request's labels failed"
 }
 
 # --- template options ---------------------------------------------------------
@@ -354,12 +367,13 @@ OPT_NETWORK=""
 # load_options reads template.provider_options, refusing names it doesn't
 # know and values the operator's settings don't allow.
 load_options() {
-  local name value allowed
+  local name value allowed count=0 want
   jq -e "(.template.provider_options // {}) | $JQ_STRING_MAP" <<<"$REQUEST" >/dev/null ||
     die "the template's provider_options must be an object of strings without control characters"
   allowed=$(allowed_runtimes)
   OPT_RUNTIME=${allowed%%,*}
   while IFS= read -r -d '' name && IFS= read -r -d '' value; do
+    count=$((count + 1))
     case "$name" in
     runtime)
       in_csv "$value" "$allowed" || die "provider_options.runtime \"$value\" isn't allowed; the provider allows: $allowed"
@@ -400,6 +414,9 @@ load_options() {
       ;;
     esac
   done < <(jq -j '(.template.provider_options // {}) | to_entries[] | .key, "\u0000", .value, "\u0000"' <<<"$REQUEST")
+  # One that wasn't read would count as not chosen.
+  want=$(jq '(.template.provider_options // {}) | length' <<<"$REQUEST") || die "reading the template's provider_options failed"
+  [[ $count -eq $want ]] || die "reading the template's provider_options failed"
 }
 
 # in_csv VALUE LIST: whether VALUE is an entry of the comma-separated LIST.
@@ -513,42 +530,137 @@ volume_exists() {
   esac
 }
 
+# FOLDER_SH ACTION NAME [OWNER [older]]: the helper's script that makes, finds or
+# drops the bind folder NAME in the bind root. It prints present, absent or
+# why it leaves the folder alone. NAME.owner beside the folder, where no
+# server can write, says whose it is. It is there before the folder, so
+# that a folder without one isn't this script's, or is an older version's,
+# which only an id may name: with older, none is fine, but one that is there
+# must be OWNER's. The helper sees the mounts in the root.
+readonly FOLDER_OWNER="Made by the Tidepool Docker provider for"
+# shellcheck disable=SC2016 # the inner shell's variables.
+readonly FOLDER_SH='set -eu
+f=/root-dir/$2 r=/root-dir/$2.owner want=${3:-} older=${4:-} known= new=
+refuse() { echo "$1"; exit 0; }
+if [ -L "$f" ] || [ -L "$r" ]; then refuse "or its .owner file is a symlink"; fi
+if [ -e "$r" ]; then known=$(cat "$r"); fi
+if [ -e "$f" ]; then
+  [ -d "$f" ] || refuse "is not a folder"
+  while read -r _ _ _ _ at _; do
+    case $at in "$f" | "$f"/*) refuse "is a mount or has one in it" ;; esac
+  done </proc/self/mountinfo
+  [ -z "$want" ] || [ "$known" = "$want" ] || { [ -n "$older" ] && [ ! -e "$r" ]; } ||
+    refuse "has no .owner file that says it was made for this volume"
+  case $1 in
+  make) [ -n "$want" ] || refuse "is there already" ;;
+  drop) rmdir "$f" ;;
+  esac
+elif [ "$1" = make ]; then
+  if [ "$known" != "$want" ]; then
+    [ ! -e "$r" ] || refuse "has an .owner file that is not for this volume"
+    # A new file of its own, since another create may run beside this one.
+    trap "rm -f \"\$new\"" EXIT
+    new=$(mktemp "$r.XXXXXX")
+    printf "%s\n" "$want" >"$new"
+    mv -f "$new" "$r"
+  fi
+  mkdir -m 0700 "$f"
+fi
+if [ -d "$f" ]; then echo present; exit 0; fi
+case $known in
+"") ;;
+"$want") rm -f "$r" ;;
+"'"$FOLDER_OWNER"'"*) [ -n "$want" ] || rm -f "$r" ;;
+esac
+echo absent'
+
+# folder ACTION NAME [OWNER]: runs FOLDER_SH, and fails unless the folder
+# is present or absent.
+folder() {
+  local root out
+  root=$(bind_root) || exit
+  out=$(helper_run --mount "type=bind,src=$root,dst=/root-dir" -- sh -c "$FOLDER_SH" sh "$@") ||
+    die "looking after the folder $2 failed"
+  [[ $out == present || $out == absent ]] ||
+    die "the folder $root/$2 ${out:-is unknown}, so it is left alone: look at it on the host, and unmount it, move it away or delete it by hand"
+  printf '%s' "$out"
+}
+
+# folder_name INSTALLATION VOLUME and folder_owner, the same: the name and
+# the record of the bind folder of Tidepool's volume. A folder has no
+# labels, so they find it again when the create that made it gave no id.
+folder_name() {
+  local hash
+  hash=$(printf '%s\n%s' "$1" "$2" | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi) ||
+    die "naming the folder failed"
+  [[ ${hash:0:16} =~ ^${HEX_RE}$ ]] || die "naming the folder failed"
+  printf 'tpb-%s' "${hash:0:16}"
+}
+
+folder_owner() {
+  printf '%s\ninstallation=%s\nvolume=%s' "$FOLDER_OWNER" "$1" "$2"
+}
+
+# request_owner: folder_owner of the request's labels, or nothing when it
+# lacks one of them.
+request_owner() {
+  local installation id
+  installation=$(field '.labels["tidepool.installation"]') || exit
+  id=$(field '.labels["tidepool.volume"]') || exit
+  [[ -z $installation || -z $id ]] || folder_owner "$installation" "$id"
+}
+
 # new_volume: makes an empty volume of the storage mode, labeled, and prints
 # its name. Callers run it in $(...), where set -e doesn't apply, so each
-# step checks itself and the caller adds || exit 1.
+# step checks itself and the caller adds || exit. Once Docker is asked to
+# make it, no answer but its success is sure: a create that failed may
+# still be running there, or have got as far as making it.
 new_volume() {
-  local name root hex
+  local name owner="" hex installation id
   hex=$(random_hex) || die "reading random bytes failed"
   [[ $hex =~ ^${HEX_RE}$ ]] || die "reading random bytes failed"
+  dk version --format '{{.Server.Version}}' >/dev/null || die "Docker doesn't answer"
   if [[ $OPT_STORAGE == bind ]]; then
     name="tpb-$hex"
-    root=$(bind_root) || exit 1
-    helper --mount "type=bind,src=$root,dst=/root-dir" -- mkdir -m 0700 "/root-dir/$name" ||
-      die "making the folder $name failed"
+    installation=$(field '.labels["tidepool.installation"]') || exit
+    id=$(field '.labels["tidepool.volume"]') || exit
+    if [[ -n $installation && -n $id ]]; then
+      name=$(folder_name "$installation" "$id") || exit
+      owner=$(folder_owner "$installation" "$id")
+    fi
+    FAIL_STATUS=1
+    # One that is there with this owner is from an earlier try of the same
+    # create, which Tidepool has no id of.
+    folder make "$name" "$owner" >/dev/null || exit
   else
     name="tpv-$hex"
+    FAIL_STATUS=1
     dk volume create ${LABEL_ARGS[@]+"${LABEL_ARGS[@]}"} --label "$KIND_LABEL=volume" -- "$name" >/dev/null ||
       die "making the volume $name failed"
   fi
   printf '%s' "$name"
 }
 
+# delete_volume NAME [OWNER [older]]: deletes the volume or folder if it
+# exists. A folder that OWNER is given for must have that record, or with
+# older none.
 delete_volume() {
-  local name=$1 root users
+  local name=$1 owner=${2:-} older=${3:-} root state users
   case "$name" in
   tpb-*)
-    root=$(bind_root) || exit 1
-    volume_exists "$name" || return 0
+    root=$(bind_root) || exit
+    state=$(folder find "$name" "$owner" "$older") || exit
+    [[ $state == present ]] || return 0
     # Docker refuses to remove a named volume a container uses; a folder
     # needs the same check by hand.
     users=$(dk ps --all --quiet --filter "volume=$root/$name") || die "listing the containers failed"
     [[ -z $users ]] || die "the folder $name is mounted in a container; destroy its instance first"
     # Empty the folder with only it mounted, so nothing in it can reach
     # past it, then remove it from the root.
-    helper --mount "type=bind,src=$root/$name,dst=/v" -- find /v -mindepth 1 -delete ||
+    helper --mount "type=bind,src=$root/$name,dst=/v" -- find /v -xdev -mindepth 1 -delete ||
       die "emptying the folder $name failed"
-    helper --mount "type=bind,src=$root,dst=/root-dir" -- rmdir "/root-dir/$name" ||
-      die "removing the folder $name failed"
+    state=$(folder drop "$name" "$owner" "$older") || exit
+    [[ $state == absent ]] || die "removing the folder $name failed"
     ;;
   *)
     if volume_exists "$name"; then
@@ -802,13 +914,74 @@ mode_volume_create() {
   load_labels
   load_options
   connect "$region"
-  name=$(new_volume) || exit 1
+  name=$(new_volume) || exit
+  FAIL_STATUS=1
   answer "$(jq -cn --arg id "$region:$name" '{volume_id: $id}')"
 }
 
+# label_of LABEL: the request's LABEL, which must name one thing.
+label_of() {
+  jq -er --arg label "$1" '.labels[$label] | select(type == "string" and . != "" and length <= 256 and
+    all(explode[]; . >= 32 and . != 127))' <<<"$REQUEST"
+}
+
+# delete_labeled KIND LABEL PREFIX: deletes what a create made that gave
+# no id, which may be nothing: the volumes of KIND on the request's host
+# with its installation and its LABEL, and the bind folder of that name.
+# It deletes, so each of the three filters is checked before it lists, and
+# each name before it deletes.
+#
+# A request without a region is for a create that had none, which used the
+# first host there was then. That may be another one now, so every host is
+# looked at. Nothing else can be hit there: Tidepool gives no two volumes
+# the same label, on any host.
+delete_labeled() {
+  local region installation id
+  local -a regions=("${HOST_NAMES[@]}")
+  region=$(field .region)
+  installation=$(label_of tidepool.installation) || die "the request has neither an id nor a tidepool.installation label"
+  id=$(label_of "$2") || die "the request has neither an id nor a $2 label"
+  if [[ -n $region ]]; then
+    in_list "$region" "${HOST_NAMES[@]}" ||
+      die "what was made on the host \"$region\" can't be looked for, since DOCKER_PROVIDER_HOSTS doesn't name it: add it back"
+    regions=("$region")
+  fi
+  for region in "${regions[@]}"; do
+    connect "$region"
+    delete_labeled_here "$1" "$2" "$3" "$installation" "$id"
+  done
+}
+
+# delete_labeled_here KIND LABEL PREFIX INSTALLATION ID: delete_labeled on
+# the connected host.
+delete_labeled_here() {
+  local names name owner
+  names=$(dk volume ls --quiet --filter "label=$KIND_LABEL=$1" --filter "label=tidepool.installation=$4" \
+    --filter "label=$2=$5") || die "listing the volumes failed"
+  for name in $names; do
+    [[ $name =~ ^$3-${HEX_RE}$ ]] || die "the volume \"$name\" has the labels of one this provider made, but not its name"
+  done
+  for name in $names; do
+    dk volume rm -- "$name" >/dev/null || die "removing the volume $name failed"
+  done
+  if [[ $1 == volume && -n ${DOCKER_PROVIDER_BIND_ROOT:-} ]]; then
+    name=$(folder_name "$4" "$5")
+    owner=$(folder_owner "$4" "$5")
+    delete_volume "$name" "$owner"
+  fi
+}
+
 mode_volume_delete() {
+  local id owner
+  id=$(field .volume.id)
+  if [[ -z $id ]]; then
+    delete_labeled volume tidepool.volume tpv
+    answer '{}'
+    return
+  fi
   request_volume "tpv|tpb"
-  delete_volume "$ID_NAME"
+  owner=$(request_owner)
+  delete_volume "$ID_NAME" "$owner" older
   answer '{}'
 }
 
@@ -817,10 +990,11 @@ mode_snapshot_create() {
   local region=$ID_REGION volume=$ID_NAME snap from
   volume_exists "$volume" || die "there is no volume $region:$volume made by this provider"
   load_labels
+  from=$(volume_mount "$volume" /from readonly) || exit
   snap="tps-$(random_hex)"
+  FAIL_STATUS=1
   dk volume create ${LABEL_ARGS[@]+"${LABEL_ARGS[@]}"} --label "$KIND_LABEL=snapshot" -- "$snap" >/dev/null ||
     die "making the snapshot volume $snap failed"
-  from=$(volume_mount "$volume" /from readonly) || exit 1
   if ! helper --mount "$from" --mount "type=volume,src=$snap,dst=/to" \
     -- tar -C /from -cf /to/snapshot.tar .; then
     dk volume rm -- "$snap" >/dev/null || true
@@ -839,6 +1013,13 @@ request_snapshot() {
 }
 
 mode_snapshot_delete() {
+  local id
+  id=$(field .snapshot_id)
+  if [[ -z $id ]]; then
+    delete_labeled snapshot tidepool.snapshot tps
+    answer '{}'
+    return
+  fi
   request_snapshot
   delete_volume "$ID_NAME"
   answer '{}'
@@ -846,7 +1027,7 @@ mode_snapshot_delete() {
 
 mode_volume_from_snapshot() {
   request_snapshot
-  local region=$ID_REGION snap=$ID_NAME wanted name to
+  local region=$ID_REGION snap=$ID_NAME wanted name to owner
   wanted=$(field .region)
   if [[ -n $wanted && $wanted != "$region" ]]; then
     die "the snapshot is on $region, not $wanted: snapshots stay on their host"
@@ -854,12 +1035,14 @@ mode_volume_from_snapshot() {
   volume_exists "$snap" || die "there is no snapshot $region:$snap made by this provider"
   load_labels
   load_options
-  name=$(new_volume) || exit 1
-  to=$(volume_mount "$name" /to) || exit 1
+  owner=$(request_owner)
+  name=$(new_volume) || exit
+  FAIL_STATUS=1
+  to=$(volume_mount "$name" /to) || exit
   if ! helper --mount "type=volume,src=$snap,dst=/from,readonly" --mount "$to" \
     -- tar -C /to -xf /from/snapshot.tar; then
     # A subshell, so a failure to clean up still reports the restore's.
-    (delete_volume "$name") || true
+    (delete_volume "$name" "$owner") || true
     die "restoring $region:$snap failed"
   fi
   answer "$(jq -cn --arg id "$region:$name" '{volume_id: $id}')"
@@ -879,12 +1062,18 @@ main() {
     in_list "$mode" "${MODES[@]}" || unsupported "unknown mode \"$mode\""
     ;;
   esac
+  case "$mode" in
+  volume-create | snapshot-create | volume-from-snapshot) FAIL_STATUS=$EX_CANTCREAT ;;
+  esac
   command -v jq >/dev/null || die "jq isn't installed"
 
   REQUEST=$(cat)
   jq -e 'type == "object"' <<<"$REQUEST" >/dev/null 2>&1 || die "the request isn't a JSON object"
-  [[ $(field .version) == 1 ]] || die "the request's version isn't 1"
-  [[ $(field .mode) == "$mode" ]] || die "the request's mode isn't $mode"
+  local got
+  got=$(field .version)
+  [[ $got == 1 ]] || die "the request's version isn't 1"
+  got=$(field .mode)
+  [[ $got == "$mode" ]] || die "the request's mode isn't $mode"
 
   # The list depends on no setting and asks no Docker.
   if [[ $mode == modes ]]; then

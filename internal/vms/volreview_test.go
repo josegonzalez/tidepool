@@ -372,8 +372,8 @@ func TestFailedCreateDropsUnmadeVolumes(t *testing.T) {
 	}
 }
 
-// TestDefiniteVolumeFailureIsDropped: a volume-create the provider
-// answers with a failure made nothing, so the failed create's volume is
+// TestDefiniteVolumeFailureIsDropped: when the provider says that a
+// failed volume-create made nothing, the failed create's volume is
 // dropped, not lost, and its name stays unambiguous for the CLI. One
 // called before with no answer stays lost after a later definite
 // failure.
@@ -381,7 +381,7 @@ func TestDefiniteVolumeFailureIsDropped(t *testing.T) {
 	t.Parallel()
 	e := volEnv(t, false)
 	v, job := e.create(vms.CreateRequest{Name: "quota"})
-	e.fake.FailNext(providers.ModeVolumeCreate, errors.New("cloud quota exceeded"))
+	e.fake.FailNext(providers.ModeVolumeCreate, madeNothing(providers.ModeVolumeCreate))
 	job.Attempts = job.MaxAttempts
 	if err := e.svc.RunJob(e.t.Context(), job); err == nil {
 		t.Fatal("the create succeeded")
@@ -401,7 +401,7 @@ func TestDefiniteVolumeFailureIsDropped(t *testing.T) {
 	if err := <-ran; err == nil {
 		t.Fatal("the timed-out create succeeded")
 	}
-	e.fake.FailNext(providers.ModeVolumeCreate, errors.New("cloud quota exceeded"))
+	e.fake.FailNext(providers.ModeVolumeCreate, madeNothing(providers.ModeVolumeCreate))
 	wjob.Attempts = wjob.MaxAttempts
 	if err := e.svc.RunJob(e.t.Context(), wjob); err == nil {
 		t.Fatal("the create succeeded")

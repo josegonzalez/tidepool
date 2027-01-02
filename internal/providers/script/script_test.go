@@ -232,6 +232,46 @@ func TestDefaultPath(t *testing.T) {
 	}
 }
 
+// Exit 73 says that nothing was made, for a mode that makes a volume or a
+// snapshot, and when the script wrote no result as well.
+func TestExitNothingMade(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, exit, stdout string
+		mode               providers.Mode
+		want               bool
+	}{
+		{"volume", "73", "", providers.ModeVolumeCreate, true},
+		{"snapshot", "73", "", providers.ModeSnapshotCreate, true},
+		{"restore", "73", "", providers.ModeVolumeFromSnapshot, true},
+		{"with a blank line", "73", "\n", providers.ModeVolumeCreate, false},
+		{"with an id", "73", `{"result":{"volume_id":"v"}}`, providers.ModeVolumeCreate, false},
+		{"with a broken id", "73", `{"result":{"volume_id":"v`, providers.ModeVolumeCreate, false},
+		{"another mode", "73", "", providers.ModeStop, false},
+		{"a server", "73", "", providers.ModeCreate, false},
+		{"an ordinary exit", "1", "", providers.ModeVolumeCreate, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fake(t, nil, "exit", map[string]string{"FAKE_EXIT": tc.exit, "FAKE_STDOUT": tc.stdout})
+			_, pe := call(t, r, tc.mode)
+			if pe == nil || pe.Kind != providers.KindExit || !pe.Degrades() || pe.MadeNothing() != tc.want {
+				t.Errorf("err = %+v, want made nothing %v", pe, tc.want)
+			}
+		})
+	}
+}
+
+// TestExitNothingMadeCutShort checks a result past the most a script may
+// write, which is cut off, isn't taken for none.
+func TestExitNothingMadeCutShort(t *testing.T) {
+	t.Parallel()
+	r := fake(t, nil, "exit", map[string]string{"FAKE_EXIT": "73", "FAKE_FLOOD": "1", "FAKE_STDOUT": `{"result":{"volume_id":"v"}}`})
+	if _, pe := call(t, r, providers.ModeVolumeCreate); pe == nil || pe.Kind != providers.KindExit || pe.MadeNothing() {
+		t.Errorf("err = %+v, want one that may have made it", pe)
+	}
+}
+
 func TestExitStatuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -18,24 +18,6 @@ locals {
   ]
 }
 
-# The volume's name, picked once.
-resource "terraform_data" "name" {
-  input = substr(replace(uuid(), "-", ""), 0, 16)
-
-  lifecycle {
-    ignore_changes = [input]
-
-    precondition {
-      condition     = local.snapshot == "" || can(regex(local.snapshot_re, local.snapshot))
-      error_message = "The snapshot ${jsonencode(local.snapshot)} isn't one this module made (tps- and 16 hex digits)."
-    }
-    precondition {
-      condition     = length(local.bad_labels) == 0
-      error_message = "The labels ${jsonencode(local.bad_labels)} must be letters, digits and . _ / -, not tidepool.docker.*, with values of at most 256 characters without control characters."
-    }
-  }
-}
-
 # Checks the snapshot exists, and is a snapshot this module made (its
 # tidepool.docker.kind label is snapshot), before anything is made from
 # it, since Docker would mount an empty volume in its place. The format
@@ -48,12 +30,13 @@ resource "terraform_data" "snapshot_exists" {
     interpreter = ["docker", "volume", "inspect", "--format", "{{if eq (index .Labels \"tidepool.docker.kind\") \"snapshot\"}}{{.Name}}{{else}}{{index .Name 9999}}{{end}}"]
     command     = local.snapshot
   }
-
-  depends_on = [terraform_data.name]
 }
 
+# The name is picked once. An empty volume's is the only resource, so when
+# Docker refuses it the state stays empty, which tells Tidepool that nothing
+# was made.
 resource "docker_volume" "this" {
-  name = "tpv-${terraform_data.name.output}"
+  name = "tpv-${substr(replace(uuid(), "-", ""), 0, 16)}"
 
   dynamic "labels" {
     for_each = local.labels
@@ -65,6 +48,19 @@ resource "docker_volume" "this" {
   labels {
     label = "tidepool.docker.kind"
     value = "volume"
+  }
+
+  lifecycle {
+    ignore_changes = [name]
+
+    precondition {
+      condition     = local.snapshot == "" || can(regex(local.snapshot_re, local.snapshot))
+      error_message = "The snapshot ${jsonencode(local.snapshot)} isn't one this module made (tps- and 16 hex digits)."
+    }
+    precondition {
+      condition     = length(local.bad_labels) == 0
+      error_message = "The labels ${jsonencode(local.bad_labels)} must be letters, digits and . _ / -, not tidepool.docker.*, with values of at most 256 characters without control characters."
+    }
   }
 
   depends_on = [terraform_data.snapshot_exists]
