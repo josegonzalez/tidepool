@@ -25,6 +25,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/store"
 	"github.com/josegonzalez/tidepool/internal/store/storetest"
 	"github.com/josegonzalez/tidepool/internal/templates"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 const adminPassword = "correct horse battery"
@@ -85,7 +86,7 @@ func newSiteOn(t *testing.T, st *store.Store, fake *clock.Fake, keys func(*store
 		t.Fatal(err)
 	}
 	prov := providers.New(providers.Options{Store: st, Recorder: rec, Clock: fake, Logger: logger,
-		Config: func() *config.Config { return s.cfg }, InUse: tpl.UsingProvider,
+		Config: func() *config.Config { return s.cfg }, InUse: tpl.UsingProvider, Needed: vms.NeedingProvider,
 		New: func(config.Provider) (providers.Provider, error) { return nil, errors.New("not called") }})
 	s.svc, s.clock, s.st, s.rec, s.tpl, s.prov = svc, fake, st, rec, tpl, prov
 	s.creds = homecreds.New(homecreds.Options{Store: st, Recorder: rec, Key: make([]byte, providers.EnvKeySize), Clock: fake, Logger: logger})

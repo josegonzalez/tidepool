@@ -67,6 +67,9 @@ type Options struct {
 	// InUse, when set, returns the names of the templates that name a
 	// provider, which then can't be deleted.
 	InUse func(ctx context.Context, provider string) ([]string, error)
+	// Needed, when set, returns what a database provider with the id made
+	// that only it can end, which then keeps it from being deleted.
+	Needed func(ctx context.Context, q Querier, id string) (Needs, error)
 	// EnvKey seals the environments of database providers (LoadEnvKey).
 	// When empty, a key is made for the Service's life, which suits only
 	// tests: tidepool server always loads the key file.
@@ -92,6 +95,7 @@ type Service struct {
 	rec          *audit.Recorder
 	cfg          func() *config.Config
 	inUseFn      func(ctx context.Context, provider string) ([]string, error)
+	needed       func(ctx context.Context, q Querier, id string) (Needs, error)
 	newProvider  Factory
 	degradeAfter int
 	changed      func(name string, h Health, err error)
@@ -121,7 +125,7 @@ type healthEntry struct {
 
 // New returns a Service.
 func New(o Options) *Service {
-	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, inUseFn: o.InUse, newProvider: o.New,
+	s := &Service{st: o.Store, rec: o.Recorder, cfg: o.Config, inUseFn: o.InUse, needed: o.Needed, newProvider: o.New,
 		degradeAfter: o.DegradeAfter, changed: o.HealthChanged, clock: o.Clock, logger: o.Logger, envKey: o.EnvKey, rekey: o.Rekey,
 		health: map[string]*healthEntry{}, locks: keyLocks{m: map[string]*keyLock{}}}
 	switch len(s.envKey) {
@@ -140,6 +144,9 @@ func New(o Options) *Service {
 	}
 	if s.logger == nil {
 		s.logger = slog.Default()
+	}
+	if s.needed == nil {
+		s.needed = func(context.Context, Querier, string) (Needs, error) { return Needs{}, nil }
 	}
 	if s.changed == nil {
 		s.changed = func(string, Health, error) {}

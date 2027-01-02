@@ -359,6 +359,9 @@ func createError(err error) (status int, field, msg string) {
 	if ue, ok := errors.AsType[*vms.VolumeInUseError](err); ok {
 		return http.StatusConflict, "", "Volume in use: " + ue.Message() + "."
 	}
+	if se, ok := errors.AsType[*vms.VolumeStateError](err); ok {
+		return http.StatusConflict, "", "That isn't possible now: " + se.Problem + "."
+	}
 	return 0, "", ""
 }
 
@@ -763,6 +766,9 @@ func refusedMessage(subject, action string) string {
 	if action == refusedSync {
 		return subject + " couldn't be terminated: " + (&vms.SyncUnpushedError{}).Message() + "."
 	}
+	if action == refusedHome {
+		return subject + " couldn't be started: its owner's sync home is being restored, moved or deleted. Try again once that is done."
+	}
 	done, ok := refusedDone[action]
 	if !ok {
 		return ""
@@ -795,6 +801,8 @@ func (u *UI) serverAction(action, permission string, do func(s *vms.Service, ctx
 				refused = refusedQuota
 			} else if _, ok := errors.AsType[*vms.SyncUnpushedError](err); ok {
 				refused = refusedSync
+			} else if errors.Is(err, vms.ErrVolumeState) {
+				refused = refusedHome
 			} else if !errors.Is(err, vms.ErrState) && !errors.Is(err, vms.ErrOwnerDisabled) {
 				u.serversFailed(w, r, err)
 				return

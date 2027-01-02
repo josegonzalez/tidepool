@@ -42,6 +42,7 @@ type harness struct {
 	h     http.Handler
 	v     *apitest.Validator
 	inUse []string
+	needs providers.Needs
 }
 
 func newHarness(t *testing.T) *harness {
@@ -61,7 +62,8 @@ func newHarness(t *testing.T) *harness {
 	h.svc = providers.New(providers.Options{Store: h.st, Recorder: h.rec, Config: cfgFn, Clock: clk, DegradeAfter: 1,
 		Logger: slog.New(slog.DiscardHandler),
 		New:    func(config.Provider) (providers.Provider, error) { return h.fake, nil },
-		InUse:  func(context.Context, string) ([]string, error) { return h.inUse, nil }})
+		InUse:  func(context.Context, string) ([]string, error) { return h.inUse, nil },
+		Needed: func(context.Context, providers.Querier, string) (providers.Needs, error) { return h.needs, nil }})
 	signIn := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := &auth.Principal{User: auth.User{ID: "U2", Username: "dev"}, Role: auth.RoleDeveloper}
@@ -264,7 +266,15 @@ func TestWrites(t *testing.T) {
 	if !strings.Contains(string(resp.Body), `"provider_in_use"`) || !strings.Contains(string(resp.Body), `"go-dev"`) {
 		t.Errorf("in use: %s", resp.Body)
 	}
-	h.inUse = nil
+	h.inUse, h.needs = nil, providers.Needs{Servers: []string{"ada/web"}, Instances: []string{"i-9"}, Left: []string{"volume ada/home"}}
+	resp = h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
+	for _, want := range []string{`"provider_in_use"`, "still needed. Servers: ada/web. Instances being destroyed: i-9.", `"servers":["ada/web"]`,
+		`"volumes":[]`, `"snapshots":[]`, `"instances":["i-9"]`, `"left":["volume ada/home"]`, `"templates":[]`} {
+		if !strings.Contains(string(resp.Body), want) {
+			t.Errorf("needed: %s lacks %s", resp.Body, want)
+		}
+	}
+	h.needs = providers.Needs{}
 	h.send("ada", http.MethodDelete, target, "", http.StatusNoContent)
 	h.send("ada", http.MethodGet, target, "", http.StatusNotFound)
 	h.send("ada", http.MethodDelete, "/api/admin/providers/config:aws", "", http.StatusConflict)

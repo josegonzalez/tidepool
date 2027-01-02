@@ -66,8 +66,10 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	if ue, ok := errors.AsType[*providers.InUseError](err); ok {
 		server.WriteJSON(w, http.StatusConflict, gen.Error{Error: gen.ErrorBody{Code: "provider_in_use",
-			Message: "Templates use this provider; change them to use another first.",
-			Details: &map[string]any{"templates": ue.Templates}}})
+			Message: ue.Message(), Details: &map[string]any{"templates": append([]string{}, ue.Templates...),
+				"servers": append([]string{}, ue.Servers...), "volumes": append([]string{}, ue.Volumes...),
+				"snapshots": append([]string{}, ue.Snapshots...), "instances": append([]string{}, ue.Instances...),
+				"left": append([]string{}, ue.Left...)}}})
 		return
 	}
 	for _, e := range []struct {

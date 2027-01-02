@@ -416,11 +416,11 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	if name, err := s.providerName(ctx, v); err == nil {
-		if err := s.provs.DeleteState(ctx, name, resource(v)); err != nil {
-			return err
-		}
+	drop, unlock, err := s.holdState(ctx, v)
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	if _, _, err := s.enroll.RevokeServer(ctx, v.ID); err != nil {
 		return err
 	}
@@ -428,6 +428,9 @@ func (s *Service) runCleanup(ctx context.Context, v VM, job jobs.Job) error {
 	return s.feed.Tx(wctx, func(tx *sql.Tx, record activity.RecordFunc) error {
 		cur, err := get(wctx, tx, v.ID)
 		if err != nil || cur.State != StateFailed {
+			return err
+		}
+		if err := drop(wctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(wctx, `UPDATE vms SET instance_id = NULL, addresses = NULL, updated_at = ? WHERE id = ?`,

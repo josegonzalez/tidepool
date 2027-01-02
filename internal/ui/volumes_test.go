@@ -112,6 +112,11 @@ func TestNewServerDataSize(t *testing.T) {
 	strict := s.CreateTemplate("strict", `{"provider": "fake", "image": "img", "regions": ["local"], "home": {"second_server": "refuse"}}`)
 	expectPage(t, s.send(http.MethodPost, "/vms", url.Values{"template": {strict.ID}}), http.StatusConflict,
 		"Volume in use: your home volume is attached to your server big")
+	if _, err := s.Store.DB().Exec(`UPDATE volumes SET state = 'resizing', attached_vm_id = NULL WHERE kind = 'home'`); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, s.send(http.MethodPost, "/vms", url.Values{"template": {strict.ID}}), http.StatusConflict,
+		"That isn&#39;t possible now: your home volume is resizing; try again once it is done.")
 }
 
 // TestVolumesPageServerLimitedToken: a token limited to servers lists

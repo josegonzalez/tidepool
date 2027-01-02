@@ -71,6 +71,13 @@ func TestServerPageSync(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "force the terminate") {
 		t.Error("the refusal doesn't say an admin can force it")
 	}
+	// Nor does it start while the home is restored.
+	if _, err := s.Store.DB().Exec(`UPDATE sync_homes SET restoring_snapshot_id = 'n'`); err != nil {
+		t.Fatal(err)
+	}
+	expectRedirect(t, s.send(http.MethodPost, page+"/start", url.Values{}), page+"?refused=home_busy")
+	expectPage(t, s.send(http.MethodGet, page+"?refused=home_busy", nil), http.StatusOK,
+		"The server couldn&#39;t be started: its owner&#39;s sync home is being restored, moved or deleted.")
 	// A server whose home isn't a sync home has no card.
 	plain, _, err := s.Service.Create(s.Ctx, vms.Creator{UserID: vmstest.Bob, Username: "bob",
 		Perms: permissions.Permissions{Templates: []string{permissions.Any}}}, vms.CreateRequest{Name: "plain", Template: s.Template.ID})

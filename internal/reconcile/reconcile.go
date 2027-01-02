@@ -53,7 +53,7 @@ import (
 // Job kinds.
 const (
 	KindCheck   = "reconcile.check"
-	KindDestroy = "reconcile.destroy"
+	KindDestroy = vms.KindInstanceDestroy
 )
 
 // AttemptTimeout bounds an attempt of either job: a check lists every

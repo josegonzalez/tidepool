@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/activity"
@@ -290,6 +291,9 @@ func (s *Service) takeSnapshotTx(ctx context.Context, tx *sql.Tx, vol Volume, ke
 // providerNameOf is the name the provider with the id is called by.
 func (s *Service) providerNameOf(ctx context.Context, providerID string) (string, error) {
 	in, err := s.provs.Get(ctx, providerID)
+	if name, declared := strings.CutPrefix(providerID, providers.ConfigIDPrefix); declared && errors.Is(err, providers.ErrNotFound) {
+		return "", jobs.Safe(errors.New("the configuration file no longer declares the provider " + name + "; declare it again to go on"))
+	}
 	if err != nil {
 		return "", jobs.Safe(errors.New("the provider " + providerID + " doesn't exist"))
 	}

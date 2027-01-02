@@ -12,6 +12,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/config"
 	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/vms"
 )
 
 // addScript puts an executable script called name in the site's scripts
@@ -207,6 +208,38 @@ func TestProviderInUse(t *testing.T) {
 	}
 	page := "/admin/providers/" + p.ID
 	expectPage(t, admin.send(http.MethodPost, page+"/delete", nil), http.StatusConflict, "Templates use this provider: go-dev.")
+}
+
+// A provider's page names what a delete leaves there, and a refused delete
+// what needs it.
+func TestProviderStillNeeded(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	admin := signedInAdmin(t, s)
+	s.addScript("aws.sh")
+	p, err := s.prov.Create(context.Background(), providers.Input{Name: new("aws"), Script: new("aws.sh")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.clock.Now().UTC()
+	volume := func(id, kind string, name, problem any) {
+		t.Helper()
+		if _, err := s.st.DB().Exec(`INSERT INTO volumes (id, owner_id, kind, vm_name, provider_id, region, size_bytes, state, error, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 'local', 1, 'available', ?, ?, ?)`, id, s.user("admin").ID, kind, name, p.ID, problem, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	volume("v1", "data", "web", vms.ErrorDeleteUnsupported)
+	page := "/admin/providers/" + p.ID
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusOK,
+		"<span data-left>volume admin/web in local (v1)</span>", "These may stay at the provider: volume admin/web in local (v1).")
+	volume("v2", "home", nil, nil)
+	expectPage(t, admin.send(http.MethodPost, page+"/delete", nil), http.StatusConflict,
+		"This provider is still needed. Volumes: admin/home in local (v2).", "may stay at the provider: volume admin/web in local (v1).")
+	if _, err := s.st.DB().Exec(`DROP TABLE snapshots`); err != nil {
+		t.Fatal(err)
+	}
+	expectPage(t, admin.send(http.MethodGet, page, nil), http.StatusInternalServerError, "Something went wrong")
 }
 
 func TestProvidersPageFails(t *testing.T) {

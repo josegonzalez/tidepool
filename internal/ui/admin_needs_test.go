@@ -223,6 +223,7 @@ func TestNeedsAttentionCutAndNoID(t *testing.T) {
 	}{
 		{reconcile.ErrRecorded, "A server records the instance now."},
 		{vms.ErrLabelled, "labelled for another server"},
+		{&vms.VolumeStateError{Problem: "your sync home is being restored from a snapshot"}, "The sync home of the server's owner is being restored, moved or deleted."},
 	} {
 		if code, msg := needsError(c.err); code != http.StatusConflict || !strings.Contains(msg, c.want) {
 			t.Errorf("needsError(%v) = %d %q", c.err, code, msg)

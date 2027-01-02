@@ -875,14 +875,30 @@ type detaching struct {
 	gone map[string]bool
 }
 
+// errVolumeLeft is a detach of a volume that is no longer the server's.
+var errVolumeLeft = errors.New("vms: the volume is no longer attached to the server")
+
 // detachFrom detaches the volume from each of the server's instances ids,
 // and returns those it failed for, all of them when the provider's calls
-// are held, with the first error. One that is gone never fails.
+// are held, with the first error. One that is gone never fails. A volume
+// that left the server since it was read, as its owner's detach ended
+// meanwhile, isn't detached: another server may have it, and a provider may
+// detach by the volume alone. An attach to that one is at the provider only
+// after this call, as both hold the volume's resource.
 func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string, d detaching) (failed []string, first error) {
 	for _, id := range ids {
 		req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: id,
 			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
-		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "", nil)
+		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "", func(ctx context.Context) error {
+			cur, err := s.GetVolume(ctx, vol.ID)
+			if errors.Is(err, ErrVolumeNotFound) || err == nil && cur.AttachedVMID != v.ID {
+				return errVolumeLeft
+			}
+			return err
+		})
+		if errors.Is(err, errVolumeLeft) {
+			return nil, nil
+		}
 		if _, held := jobs.IsHold(err); held {
 			return ids, err
 		}

@@ -3306,7 +3306,9 @@ paths:
         the caller already uses answers `409 name_taken`. A data volume, or
         with the template's second-server home `refuse` the home volume,
         attached to another live server answers `409 volume_in_use`, naming
-        the server in `details.vm_name`. The caller's
+        the server in `details.vm_name`. A home that is being changed or
+        restored, or a sync home that is being restored, moved or deleted,
+        answers `409 conflict` with the reason. The caller's
         quotas are checked (PRD §7.21.1): a `block` or `stop` quota the
         server would go past answers `409 quota_exceeded`, with
         `details.quota`, `details.limit`, `details.used` and
@@ -3442,7 +3444,8 @@ paths:
       description: |
         Starts a stopped server: it is `bootstrapping` until its agent's
         tunnel opens again, then `running`. Another state answers
-        `409 conflict`. The owner's quotas are checked as a create's are:
+        `409 conflict`, and so does a sync home that is being restored,
+        moved or deleted. The owner's quotas are checked as a create's are:
         `409 quota_exceeded` when one refuses, and `warnings` otherwise.
         Needs the `vm_control` scope.
       responses:
@@ -4372,9 +4375,10 @@ paths:
         with storage and cost as for a server; a `block` or `stop` quota
         the job would go past answers `409 quota_exceeded`, and the
         answer's `warnings` hold the quota warnings. A template whose
-        provider is degraded answers `409 provider_degraded`. Needs the
-        `vm_control` scope; a token limited to servers can't start one
-        (`403 forbidden`).
+        provider is degraded answers `409 provider_degraded`, and a home
+        that is being changed, restored, moved or deleted `409 conflict`,
+        as for a server. Needs the `vm_control` scope; a token limited to
+        servers can't start one (`403 forbidden`).
       requestBody:
         required: true
         content:
@@ -7098,10 +7102,15 @@ paths:
       tags: [Admin]
       summary: Delete a provider
       description: |
-        Deletes a database provider. One a template names answers `409
-        provider_in_use`, with the templates in `details.templates`; a
-        provider the configuration file hides can be deleted, and one it
-        declares answers `409 config_managed`. Admins only.
+        Deletes a database provider, also one the configuration file
+        hides; one it declares answers `409 config_managed`. One a template
+        names answers `409 provider_in_use`, with the templates in
+        `details.templates`. So does one that something it made needs:
+        `details.servers`, `details.volumes`, `details.snapshots` and
+        `details.instances`, which are being destroyed, name it.
+        `details.left` names volumes and snapshots that the provider said
+        it can't delete: they don't keep it, and may stay there. Admins
+        only.
       responses:
         "204":
           description: The provider was deleted.
@@ -8570,7 +8579,8 @@ paths:
       description: >-
         Attaches a data volume that isn't attached to another of the owner's servers, named by id or name, in the
         same provider and region, through the provider's `volume-attach` (PRD §7.9.4). The server must be stopped and
-        have no data volume; its agent mounts the volume when it next starts. A provider that can't attach volumes to
+        have no data volume; its agent mounts the volume when it next starts. A server claimed from a warm pool whose
+        own volumes its next start attaches answers `409 conflict`. A provider that can't attach volumes to
         a server it has made, such as the Docker example, answers `409 unsupported`; a server or volume in another
         state answers `409 conflict`. Audited as `volume.attach`. Needs the `vm_control` scope; a token limited to
         servers answers `403`.
@@ -8615,7 +8625,8 @@ paths:
         Detaches a data volume from its server, which must be stopped, through the provider's `volume-detach`
         (PRD §7.9.4); the volume is kept. A provider that can't, such as the Docker example, answers
         `409 unsupported`; a volume that isn't attached, or a server that isn't stopped, also when
-        only the provider doesn't report it as stopped yet, answers `409 conflict`. Audited as `volume.detach`. Needs the `vm_control` scope.
+        only the provider doesn't report it as stopped yet, or one claimed from a warm pool whose volumes its next start
+        attaches, answers `409 conflict`. Audited as `volume.detach`. Needs the `vm_control` scope.
       responses:
         "200":
           description: The detached volume.

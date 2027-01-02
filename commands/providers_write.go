@@ -274,7 +274,7 @@ func (c *ProvidersDeleteCommand) Name() string { return "providers delete" }
 
 // Synopsis returns a one-line description of the command.
 func (c *ProvidersDeleteCommand) Synopsis() string {
-	return "Delete a provider no template uses (admins)"
+	return "Delete a provider nothing uses (admins)"
 }
 
 // Help returns the command's help text.

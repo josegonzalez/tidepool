@@ -3,6 +3,8 @@ package reconcile
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -157,5 +159,38 @@ func TestListIsCut(t *testing.T) {
 	check(t, err)
 	if len(items) != ListLimit || n != ListLimit+1 {
 		t.Fatalf("List = %d items, Count = %d", len(items), n)
+	}
+}
+
+// A provider of the database can't be deleted while a job is to destroy an
+// instance at it, which the refusal names.
+func TestQueuedDestroyKeepsItsProvider(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.Config.Storage.DataDir = t.TempDir()
+	dir := providers.ScriptDir(e.Config.Storage.DataDir)
+	check(t, os.MkdirAll(dir, 0o700))
+	check(t, os.WriteFile(filepath.Join(dir, "p.sh"), []byte("#!/bin/sh\n"), 0o700))
+	p, err := e.Providers.Create(e.Ctx, providers.Input{Name: new("aws"), Script: new("p.sh")})
+	check(t, err)
+	_, err = e.Providers.Call(e.Ctx, "aws", "vm:"+ghost, providers.Request{Mode: providers.ModeCreate,
+		Labels: map[string]string{vms.LabelInstallation: e.Service.Installation(), vms.LabelVM: ghost}})
+	check(t, err)
+	var it Item
+	for _, i := range e.checkNow() {
+		if i.ProviderID == p.ID {
+			it = i
+		}
+	}
+	job, err := e.svc.Destroy(e.Ctx, it.ID)
+	check(t, err)
+	ue, ok := errors.AsType[*providers.InUseError](e.Providers.Delete(e.Ctx, p.ID))
+	if !ok || len(ue.Instances) != 1 || ue.Instances[0] != it.InstanceID {
+		t.Errorf("delete during the destroy = %v, want %s named", ue, it.InstanceID)
+	}
+	check(t, e.svc.runDestroy(e.Ctx, job))
+	e.finish(job)
+	if err := e.Providers.Delete(e.Ctx, p.ID); err != nil {
+		t.Errorf("delete after the destroy = %v", err)
 	}
 }

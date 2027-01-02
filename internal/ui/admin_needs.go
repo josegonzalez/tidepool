@@ -624,6 +624,8 @@ func needsError(err error) (int, string) {
 		return http.StatusConflict, "The instance is labelled for another server that isn't terminated, so it is that server's."
 	case errors.Is(err, vms.ErrJobRunning):
 		return http.StatusConflict, "A job is running for the server. Try again once it is done."
+	case errors.Is(err, vms.ErrVolumeState):
+		return http.StatusConflict, "The sync home of the server's owner is being restored, moved or deleted. Start the server again once that is done."
 	case errors.Is(err, vms.ErrState):
 		return http.StatusConflict, "The server or instance changed since the check. Check again, then decide."
 	case errors.Is(err, vms.ErrNameTaken):

@@ -348,6 +348,7 @@ func (c *ServerCommand) run(ctx context.Context) error {
 	provSvc := providers.New(providers.Options{Store: st, Recorder: rec, Config: mgr.Current, Clock: c.clock, Logger: logger,
 		New:    newProvider,
 		InUse:  tplSvc.UsingProvider,
+		Needed: vms.NeedingProvider,
 		EnvKey: envKey,
 		// OpenTofu's records are sealed for their resource key, so one a
 		// server takes over is sealed again for the server's.

@@ -3,6 +3,7 @@ package providers_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -34,6 +35,9 @@ type dbHarness struct {
 	// made is the declarations the factory was called with.
 	made  []config.Provider
 	inUse func(ctx context.Context, name string) ([]string, error)
+	// needs is what needs the provider it is given the id of, or needsErr.
+	needs    map[string]providers.Needs
+	needsErr error
 }
 
 // allowed is the harness's providers_allowed_env. BASH_ENV and SHELLOPTS
@@ -60,6 +64,9 @@ func (h *dbHarness) service(key []byte) *providers.Service {
 		New: func(d config.Provider) (providers.Provider, error) {
 			h.made = append(h.made, d)
 			return &providertest.Fake{Name: d.Name}, nil
+		},
+		Needed: func(_ context.Context, _ providers.Querier, id string) (providers.Needs, error) {
+			return h.needs[id], h.needsErr
 		},
 		InUse: func(ctx context.Context, name string) ([]string, error) {
 			if h.inUse == nil {
@@ -411,6 +418,59 @@ func TestDeleteProvider(t *testing.T) {
 	}
 	if a := h.actions(); len(a) != 5 || !strings.HasPrefix(a[0], "provider.delete") || !strings.HasPrefix(a[3], "provider.delete") {
 		t.Errorf("audit = %v", a)
+	}
+}
+
+// A provider that something it made needs isn't deleted, hidden or not. The
+// refusal names at most ten of each, and for a hidden one says who gets the
+// calls. What it can't delete doesn't keep it, and the audit entry names it.
+func TestDeleteNeededProvider(t *testing.T) {
+	t.Parallel()
+	h := newDB(t)
+	ctx := context.Background()
+	p := h.create("aws", "aws.sh", nil)
+	var many []string
+	for i := range 12 {
+		many = append(many, fmt.Sprintf("ada/s%d", i+1))
+	}
+	const needed = "This provider is still needed. Servers: ada/s1, ada/s2, ada/s3, ada/s4, ada/s5, ada/s6, ada/s7, ada/s8, ada/s9, ada/s10 and 2 more. " +
+		"Snapshots: ada/n1. Instances being destroyed: i-9."
+	const hidden = " The configuration file declares a provider of the same name, which gets the calls for them: take that one out of the file first."
+	const first = " Terminate the servers, delete the volumes and snapshots, and wait until the instances are destroyed: nothing else can reach them at the provider." +
+		" It said it can't delete these, so they don't keep it and may stay at the provider: volume ada/home."
+	left := []string{"volume ada/home"}
+	h.needs = map[string]providers.Needs{p.ID: {Servers: many, Snapshots: []string{"ada/n1"}, Instances: []string{"i-9"}, Left: left}}
+	refused := func(when, want string) {
+		t.Helper()
+		ue, ok := errors.AsType[*providers.InUseError](h.svc.Delete(ctx, p.ID))
+		if !ok || ue.Message() != want {
+			t.Errorf("%s = %v, want %s", when, ue, want)
+		}
+	}
+	refused("needed", needed+first)
+	h.cfg.Providers = append(h.cfg.Providers, config.Provider{Name: "AWS", Type: config.ProviderTypeScript})
+	refused("needed and hidden", needed+hidden+first)
+	for kind, n := range map[string]providers.Needs{"Volumes": {Volumes: []string{"x"}}, "Instances being destroyed": {Instances: []string{"x"}}} {
+		h.needs[p.ID] = n
+		if err := h.svc.Delete(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "needed. "+kind+": x.") {
+			t.Errorf("%s alone = %v", kind, err)
+		}
+	}
+	h.needs, h.needsErr = nil, errors.New("boom")
+	if err := h.svc.Delete(ctx, p.ID); err == nil || err.Error() != "boom" {
+		t.Errorf("needs failing = %v", err)
+	}
+	h.needs, h.needsErr = map[string]providers.Needs{p.ID: {Left: left}}, nil
+	if n, err := h.svc.Needs(ctx, p.ID); err != nil || !slices.Equal(n.Left, left) {
+		t.Errorf("needs = %+v, %v", n, err)
+	}
+	if err := h.svc.Delete(ctx, p.ID); err != nil {
+		t.Errorf("no longer needed = %v", err)
+	}
+	var details string
+	if err := h.st.DB().QueryRow(`SELECT details FROM audit_events WHERE action = 'provider.delete'`).Scan(&details); err != nil ||
+		!strings.Contains(details, `"left":["volume ada/home"]`) {
+		t.Errorf("audit details = %s, %v", details, err)
 	}
 }
 

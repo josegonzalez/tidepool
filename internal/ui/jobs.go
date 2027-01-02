@@ -192,6 +192,9 @@ func startError(err error) (status int, field, msg string) {
 	if qe, ok := errors.AsType[*quotas.ExceededError](err); ok {
 		return http.StatusConflict, "", "Over quota: " + qe.Message() + "."
 	}
+	if se, ok := errors.AsType[*vms.VolumeStateError](err); ok {
+		return http.StatusConflict, "", "That isn't possible now: " + se.Problem + "."
+	}
 	switch {
 	case errors.Is(err, vms.ErrNoTemplate):
 		return http.StatusBadRequest, "template", "Choose a template."

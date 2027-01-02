@@ -19,7 +19,7 @@
     {{- if .Config}}
     <p class="note">Declared in the configuration file, so it is read-only here. Change it in the file and reload the server.</p>
     {{- else if .Hidden}}
-    <p class="note">A provider of the same name in the configuration file is used instead. This one can only be deleted.</p>
+    <p class="note">A provider of the same name in the configuration file is used instead. This one can only be deleted, once no server, volume or snapshot needs it.</p>
     {{- end}}
     {{- with .ScriptProblem}}
     <p class="note" data-script-problem>Its {{if $p.Module}}module{{else}}script{{end}} {{shown .}}, so calls to it fail until the {{if $p.Module}}module{{else}}script{{end}} is back or another is chosen.</p>
@@ -121,8 +121,8 @@
     <section class="card card-danger" aria-labelledby="delete-provider-heading">
       <div class="card-head"><h2 id="delete-provider-heading">Delete the provider</h2></div>
       <div class="card-foot">
-        <span class="muted small">A provider templates name can't be deleted. {{if .Module}}Its stored OpenTofu states are deleted with it, and its module stays in the folder.{{else}}Its script stays in the folder.{{end}}</span><span class="grow"></span>
-        <form method="post" action="/admin/providers/{{.ID}}/delete" data-confirm="Delete the provider {{.Name}}?">
+        <span class="muted small">A provider can't be deleted while templates name it, or while servers, volumes or snapshots need it. {{if .Module}}Its stored OpenTofu states are deleted with it, and its module stays in the folder.{{else}}Its script stays in the folder.{{end}}{{with .Left}} It said it can't delete these, so they may stay at the provider: <span data-left>{{shown .}}</span>.{{end}}</span><span class="grow"></span>
+        <form method="post" action="/admin/providers/{{.ID}}/delete" data-confirm="Delete the provider {{.Name}}?{{with .Left}} These may stay at the provider: {{.}}.{{end}}">
           <button class="btn btn-danger" type="submit">Delete provider</button>
         </form>
       </div>
