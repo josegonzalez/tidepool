@@ -694,11 +694,13 @@ root_owned() {
   echo abc >"$FAKE/ps"
   delete_folder
   [ "$status" -eq 1 ]
-  [ -d "$root/$name/data" ]
+  [[ $output == *"mounted in a container"* ]]
+  rm "$FAKE/ps"
   # Docker can't say whether there is one.
   FAKE_FAIL=run delete_folder
   [ "$status" -eq 1 ]
-  rm "$FAKE/ps"
+  [[ $output == *"looking after the folder $name failed"* ]]
+  [ -d "$root/$name/data" ]
   call volume-delete "{$labels}"
   [ "$status" -eq 0 ]
   [ -z "$(ls "$root")" ]
@@ -722,20 +724,60 @@ root_owned() {
   printf '#!/bin/sh\ncp "%s/owner" "%s/%s.owner"\nmkdir "%s/%s"\nexec "%s" "$@"\n' "$FAKE" "$root" "$name" "$root" "$name" "$(command -v mktemp)" >"$FAKE/bin/mktemp"
   printf 'Made by the Tidepool Docker provider for\ninstallation=prod\nvolume=v1\n' >"$FAKE/owner"
   chmod +x "$FAKE/bin/mktemp"
-  # shellcheck disable=SC2016 # the inner shell's arguments.
-  make='source "$1"; CONNECTED_URL=x; owner=$(folder_owner prod v1); make() { (folder make "$2" "$owner") || echo "exit $?"; }'
-  run bash -c "$make; make \"\$@\"" _ "$provider" "$name"
-  [[ $output == *"looking after the folder $name failed"*"exit 1"* ]]
+  # makes HOW: two creates, one after the other or beside it, whose stdout,
+  # stderr and status are in $FAKE/1.* and $FAKE/2.*.
+  makes() {
+    # shellcheck disable=SC2016 # the inner shell's arguments.
+    bash -c 'source "$1"; CONNECTED_URL=x; owner=$(folder_owner prod v1)
+      make() { s=0; (folder make "$name" "$owner") >"$FAKE/$1.out" 2>"$FAKE/$1.err" || s=$?; echo "$s" >"$FAKE/$1.status"; }
+      name=$2
+      if [[ $3 == beside ]]; then make 1 & make 2 & wait; else make 1; make 2; fi' _ "$provider" "$name" "$1"
+  }
+  # made N and refused N WHY...: create N printed present and nothing went
+  # wrong, or it printed nothing, exited 1 and ended with one of WHY.
+  made() {
+    [[ $(<"$FAKE/$1.status") == 0 && $(<"$FAKE/$1.out") == present && ! -s $FAKE/$1.err ]]
+  }
+  refused() {
+    local n=$1 last why
+    shift
+    last=$(tail -n 1 "$FAKE/$n.err")
+    [[ $(<"$FAKE/$n.status") == 1 && ! -s $FAKE/$n.out ]] || return 1
+    for why in "$@"; do
+      [[ $last != "docker provider: $why"* ]] || return 0
+    done
+    return 1
+  }
   check() {
     [ "$(ls "$root")" = "$name"$'\n'"$name.owner"$'\n'"$name.owner.new" ]
     diff "$FAKE/owner" "$root/$name.owner"
     grep -Fx important "$root/$name.owner.new"
   }
+  # The first meets one that is done after it looked, and fails. The second
+  # finds the folder.
+  makes after
+  refused 1 "looking after the folder $name failed"
+  made 2
   check
-  # Both at once: each makes it, finds it or says that it failed.
+  # One is done before the other starts.
   rm -r "$FAKE/bin/mktemp" "${root:?}/$name" "$root/$name.owner"
-  run bash -c "$make; make \"\$@\" & make \"\$@\" & wait" _ "$provider" "$name"
-  [[ $(grep -c present <<<"$output") -eq 2 || $output == *present* && $output == *"looking after the folder $name failed"* ]]
+  makes after
+  made 1
+  made 2
+  check
+  # Both at once: one makes it. The other finds it, or fails where it met
+  # the first: at the folder, at its record, or at both.
+  rm -r "${root:?}/$name" "$root/$name.owner"
+  makes beside
+  met=("looking after the folder $name failed"
+    "the folder $root/$name has an .owner file that is not for this volume"
+    "the folder $root/$name has no .owner file that says it was made for this volume")
+  if made 1; then
+    made 2 || refused 2 "${met[@]}"
+  else
+    refused 1 "${met[@]}"
+    made 2
+  fi
   check
 }
 
