@@ -62,6 +62,7 @@ EOF
   chmod +x "$fake/bin/docker"
 
   export FAKE="$fake"
+  jq=$(command -v jq)
   export PATH="$fake/bin:$PATH"
   export TMPDIR="$BATS_TEST_TMPDIR/run"
   unset DOCKER_HOST DOCKER_CERT_PATH DOCKER_TLS_VERIFY
@@ -77,6 +78,47 @@ call() {
   local mode=$1 body=${2:-'{}'}
   jq -c --arg mode "$mode" '. + {version: 1, mode: $mode, provider: "docker", state: null}' <<<"$body" >"$BATS_TEST_TMPDIR/request"
   run "$provider" "$mode" <"$BATS_TEST_TMPDIR/request"
+}
+
+# bind_root: a bind root whose folders are real. The helper's commands run
+# in it, with the mounts in $FAKE/mountinfo.
+bind_root() {
+  root="$FAKE/root"
+  export DOCKER_PROVIDER_BIND_ROOT=$root
+  mkdir "$root"
+  : >"$FAKE/mountinfo"
+  mv "$FAKE/bin/docker" "$FAKE/docker"
+  cat >"$FAKE/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+"$FAKE/docker" "$@" || exit
+[[ $1 == run ]] || exit 0
+while [[ $1 != busybox:* ]]; do
+  if [[ $1 == type=bind,* ]]; then
+    src=${1#*src=} dst=${1#*dst=}
+    src=${src%%,*} dst=${dst%%,*}
+  fi
+  shift
+done
+shift
+cmd=("${@//"$dst"/"$src"}")
+exec "${cmd[@]//\/proc\/self\/mountinfo/"$FAKE/mountinfo"}"
+EOF
+  chmod +x "$FAKE/bin/docker"
+}
+
+# delete_folder: the folder $name of prod's v1 deleted as a delete without an
+# id does, without the rest of the script.
+delete_folder() {
+  # shellcheck disable=SC2016 # the inner shell's arguments.
+  run bash -c 'source "$1"; CONNECTED_URL=x; delete_volume "$2" "$(folder_owner prod v1)"' _ "$provider" "$name"
+}
+
+# break_jq TEXT [OUTPUT]: has jq print OUTPUT and fail when a filter holds
+# TEXT.
+break_jq() {
+  # shellcheck disable=SC2016 # the inner shell's arguments.
+  printf '#!/bin/bash\n[[ "$*" != *"%s"* ]] || { printf "%s"; exit 2; }\nexec "%s" "$@"\n' "$1" "${2:-}" "$jq" >"$FAKE/bin/jq"
+  chmod +x "$FAKE/bin/jq"
 }
 
 # result: the response's result, compact.
@@ -492,29 +534,30 @@ root_owned() {
   [[ $(result) =~ ^\{\"volume_id\":\"local:tpv-[0-9a-f]{16}\"\}$ ]]
   grep -q '^volume|create|--label|tidepool.installation=prod|--label|tidepool.docker.kind=volume|--|tpv-' "$FAKE/calls"
 
-  export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
+  bind_root
   call volume-create '{"template":{"provider_options":{"storage":"bind"}}}'
   [ "$status" -eq 0 ]
-  [[ $(result) =~ ^\{\"volume_id\":\"local:tpb-[0-9a-f]{16}\"\}$ ]]
-  # shellcheck disable=SC2016 # the inner shell's arguments.
-  grep -q '^run|--rm|--network|none|--label|tidepool.docker.kind=helper|--cap-drop|ALL|--cap-add|CHOWN|--cap-add|DAC_OVERRIDE|--cap-add|FOWNER|--cap-add|FSETID|--security-opt|no-new-privileges|--pids-limit|64|--memory|256m|--mount|type=bind,src=/srv/tidepool,dst=/root-dir|busybox:1.37@sha256:[0-9a-f]*|sh|-c|mkdir -m 0700 "$1" || \[ -d "$1" ]|sh|/root-dir/tpb-' "$FAKE/calls"
+  [[ $(result) =~ ^\{\"volume_id\":\"local:(tpb-[0-9a-f]{16})\"\}$ ]]
+  [ "$(ls "$root")" = "${BASH_REMATCH[1]}" ]
+  grep -q "^run|--rm|--network|none|--label|tidepool.docker.kind=helper|--cap-drop|ALL|--cap-add|CHOWN|--cap-add|DAC_OVERRIDE|--cap-add|FOWNER|--cap-add|FSETID|--security-opt|no-new-privileges|--pids-limit|64|--memory|256m|--mount|type=bind,src=$root,dst=/root-dir|busybox:1.37@sha256:[0-9a-f]*|sh|-c|" "$FAKE/calls"
 }
 
-@test "exit 73 only when nothing was made" {
-  # The create failed and the volume is there, or Docker can't say.
-  echo "*" >"$FAKE/volumes"
+@test "exit 73 only before Docker is asked to make it" {
+  # It doesn't answer before.
+  FAKE_FAIL=version call volume-create '{}'
+  [ "$status" -eq 73 ]
+  # The create failed. It may still be running in Docker, though a list
+  # shows nothing, as when the connection was lost.
   FAKE_FAIL=volume:create call volume-create '{}'
   [ "$status" -eq 1 ]
-  rm "$FAKE/volumes"
-  FAKE_FAIL=volume call volume-create '{}'
-  [ "$status" -eq 1 ]
-  # What a failed copy leaves and can't be removed stays.
-  echo tpv-00000000000000aa >"$FAKE/volumes"
-  FAKE_FAIL="run volume:rm" call snapshot-create '{"volume":{"id":"local:tpv-00000000000000aa"}}'
-  [ "$status" -eq 1 ]
-  printf '%s\n' tps-00000000000000cc "* volume" >"$FAKE/volumes"
-  FAKE_FAIL="run volume:rm" call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc"}'
-  [ "$status" -eq 1 ]
+  # A copy that failed may still run too.
+  printf '%s\n' tpv-00000000000000aa tps-00000000000000cc >"$FAKE/volumes"
+  for fail in volume:create run; do
+    FAKE_FAIL=$fail call snapshot-create '{"volume":{"id":"local:tpv-00000000000000aa"}}'
+    [ "$status" -eq 1 ]
+    FAKE_FAIL=$fail call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc"}'
+    [ "$status" -eq 1 ]
+  done
   # Another mode's failure is an ordinary one.
   call volume-delete '{"volume":{"id":"bad"}}'
   [ "$status" -eq 1 ]
@@ -543,7 +586,10 @@ root_owned() {
 
 @test "a delete without an id lists nothing unless it has both labels and its host" {
   echo tpv-00000000000000aa >"$FAKE/volumes"
-  for body in '{"labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}' \
+  # Many requests, so in one run of the script's functions.
+  # shellcheck disable=SC2016 # the inner shell's arguments.
+  run bash -c 'source "$1"; shift; load_hosts
+    for REQUEST; do (delete_labeled volume tidepool.volume tpv) && s=0 || s=$?; echo "$s $REQUEST"; done' _ "$provider" \
     '{"region":"local"}' \
     '{"region":"local","labels":[]}' \
     '{"region":"local","labels":{"tidepool.installation":"prod"}}' \
@@ -551,15 +597,10 @@ root_owned() {
     '{"region":"local","labels":{"tidepool.installation":"","tidepool.volume":"v1"}}' \
     '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":""}}' \
     '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":1}}' \
-    '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":"v1\n"}}' \
-    '{"region":"gone","labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'; do
-    call volume-delete "$body"
-    [ "$status" -eq 1 ] || {
-      echo "accepted $body"
-      return 1
-    }
-    [ -z "$(result)" ]
-  done
+    '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":"v1\n"}}'
+  [ "$(grep -c '^1 {' <<<"$output")" -eq 8 ]
+  call volume-delete '{"region":"gone","labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
+  [ "$status" -eq 1 ]
   [[ $output == *'the host "gone" can'"'"'t be looked for, since DOCKER_PROVIDER_HOSTS doesn'"'"'t name it: add it back'* ]]
   call snapshot-delete '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
   [ "$status" -eq 1 ]
@@ -568,14 +609,50 @@ root_owned() {
 
 @test "a delete without an id lists nothing when reading a label fails" {
   echo tpv-00000000000000aa >"$FAKE/volumes"
-  real=$(command -v jq)
-  for broken in .volume.id .region tidepool.installation tidepool.volume; do
-    # shellcheck disable=SC2016 # the inner shell's arguments.
-    printf '#!/bin/bash\nfor a in "$@"; do [[ $a != *"%s"* ]] || { echo cut; exit 2; }; done\nexec "%s" "$@"\n' "$broken" "$real" >"$FAKE/bin/jq"
-    chmod +x "$FAKE/bin/jq"
+  for broken in .volume.id .region; do
+    break_jq "$broken" cut
     call volume-delete '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
     [ "$status" -eq 1 ]
   done
+  for broken in tidepool.installation tidepool.volume; do
+    break_jq "--arg label $broken" cut
+    call volume-delete '{"region":"local","labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
+    [ "$status" -eq 1 ]
+  done
+  [ ! -s "$FAKE/calls" ]
+}
+
+@test "a create without a region is deleted by its labels" {
+  body='{"labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}}'
+  call volume-create "$body"
+  name=$(result | jq -r '.volume_id | ltrimstr("local:")')
+  echo "$name" >"$FAKE/volumes"
+  call volume-delete "$body"
+  [ "$status" -eq 0 ]
+  grep -Fxq "volume|rm|--|$name" "$FAKE/calls"
+  # With several hosts, the first may be another one by now.
+  : >"$FAKE/env"
+  DOCKER_PROVIDER_HOSTS="a=unix:///a.sock,b=unix:///b.sock" call volume-delete "$body"
+  [ "$status" -eq 0 ]
+  [ "$(cut -d' ' -f1 "$FAKE/env" | uniq)" = $'host=unix:///a.sock\nhost=unix:///b.sock' ]
+  FAKE_FAIL=volume:ls call volume-delete "$body"
+  [ "$status" -eq 1 ]
+}
+
+@test "a create makes nothing when the request can't be read" {
+  export DOCKER_PROVIDER_HOSTS="a=unix:///a.sock,b=unix:///b.sock" DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
+  for broken in .region '.labels // {}) | to_entries' '.template.provider_options // {}) | to_entries' \
+    '.template.provider_options // {}) | length'; do
+    break_jq "$broken"
+    call volume-create '{"region":"b","labels":{"tidepool.volume":"v1"},"template":{"provider_options":{"storage":"bind"}}}'
+    [ "$status" -eq 73 ] || {
+      echo "$broken: $status $output"
+      return 1
+    }
+  done
+  break_jq .region
+  call create '{"region":"b","template":{"image":"img"}}'
+  [ "$status" -eq 1 ]
   [ ! -s "$FAKE/calls" ]
 }
 
@@ -593,53 +670,112 @@ root_owned() {
   done
 }
 
-@test "a bind folder is found again by its name" {
-  export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
+@test "a bind folder is found again by its name and owner" {
+  bind_root
   labels='"labels":{"tidepool.installation":"prod","tidepool.volume":"v1"}'
+  # The first 16 digits of the SHA-256 of "prod\nv1".
+  name=tpb-d1b7c48789d299bf
   for _ in 1 2; do
     call volume-create "{$labels,\"template\":{\"provider_options\":{\"storage\":\"bind\"}}}"
     [ "$status" -eq 0 ]
-    # The first 16 digits of the SHA-256 of "prod\nv1".
-    [ "$(result)" = '{"volume_id":"local:tpb-d1b7c48789d299bf"}' ]
+    [ "$(result)" = "{\"volume_id\":\"local:$name\"}" ]
   done
-  : >"$FAKE/calls"
-  echo present >"$FAKE/run"
-  call volume-delete "{\"region\":\"local\",$labels}"
-  [ "$status" -eq 0 ]
-  grep -q '|find|/v|-mindepth|1|-delete$' "$FAKE/calls"
-  grep -q '|rmdir|/root-dir/tpb-d1b7c48789d299bf$' "$FAKE/calls"
+  [ "$(cat "$root/$name.owner")" = $'Made by the Tidepool Docker provider for\ninstallation=prod\nvolume=v1' ]
   # One that a container still mounts, such as a copy that still runs, stays.
+  mkdir "$root/$name/data"
   echo abc >"$FAKE/ps"
-  call volume-delete "{\"region\":\"local\",$labels}"
+  delete_folder
   [ "$status" -eq 1 ]
+  [ -d "$root/$name/data" ]
   # Docker can't say whether there is one.
-  FAKE_FAIL=run call volume-delete "{\"region\":\"local\",$labels}"
+  FAKE_FAIL=run delete_folder
   [ "$status" -eq 1 ]
-  # Another volume's folder has another name.
-  call volume-create '{"labels":{"tidepool.installation":"prod","tidepool.volume":"v2"},"template":{"provider_options":{"storage":"bind"}}}'
-  [[ $(result) != *tpb-d1b7c48789d299bf* ]]
+  rm "$FAKE/ps"
+  call volume-delete "{$labels}"
+  [ "$status" -eq 0 ]
+  [ -z "$(ls "$root")" ]
+  # Its id is enough too, and takes the owner file with it.
+  call volume-create "{$labels,\"template\":{\"provider_options\":{\"storage\":\"bind\"}}}"
+  call volume-delete "{\"volume\":{\"id\":\"local:$name\"}}"
+  [ "$status" -eq 0 ]
+  [ -z "$(ls "$root")" ]
+  # A create cut short after the owner was written.
+  echo 'Made by the Tidepool Docker provider for' >"$root/$name.owner"
+  delete_folder
+  [ "$status" -eq 0 ]
+  [ -z "$(ls "$root")" ]
 }
 
-@test "a create whose labels can't all be read makes nothing" {
-  real=$(command -v jq)
-  printf '#!/bin/bash\n[[ "$*" != *labels*to_entries*u0000* ]] || { printf "a\\0b\\0"; exit 2; }\nexec "%s" "$@"\n' "$real" >"$FAKE/bin/jq"
-  chmod +x "$FAKE/bin/jq"
-  call volume-create '{"labels":{"a":"b","tidepool.volume":"v1"}}'
-  [ "$status" -eq 73 ]
-  [ ! -s "$FAKE/calls" ]
+@test "a bind folder that isn't this volume's is left alone" {
+  bind_root
+  name=tpb-d1b7c48789d299bf
+  body='{"labels":{"tidepool.installation":"prod","tidepool.volume":"v1"},"template":{"provider_options":{"storage":"bind"}}}'
+  # refused WHY [MODE...]: each MODE, or else the function that a delete
+  # without an id calls, leaves it alone.
+  refused() {
+    local mode before why=$1
+    shift
+    before=$(cd "$root" && find . | sort)
+    for mode in "${@:-delete_volume}"; do
+      if [[ $mode == delete_volume ]]; then
+        delete_folder
+      else
+        call "$mode" "$body"
+      fi
+      [[ $status -eq 1 && $output == *"$root/$name $why"*"look at it on the host"* ]] || {
+        echo "$mode, $why: $status $output"
+        return 1
+      }
+    done
+    [ "$(cd "$root" && find . | sort)" = "$before" ]
+  }
+  mkdir -p "$root/$name/keep" "$root/tpb-0123456789abcdef/keep"
+  refused "has no .owner file" volume-create volume-delete
+  echo "another's" >"$root/$name.owner"
+  refused "has no .owner file"
+  # Mounts on it or in it, in which find would delete, are seen first, also
+  # for a volume with an id.
+  printf 'Made by the Tidepool Docker provider for\ninstallation=prod\nvolume=v1\n' >"$root/$name.owner"
+  for at in "$root/$name" "$root/$name/keep"; do
+    echo "1 2 0:3 / $at rw - ext4 /dev/x rw" >"$FAKE/mountinfo"
+    refused "is a mount or has one in it"
+  done
+  call volume-delete "{\"volume\":{\"id\":\"local:$name\"}}"
+  [ "$status" -eq 1 ]
+  echo "1 2 0:3 / $root/$name-other rw - ext4 /dev/x rw" >"$FAKE/mountinfo"
+  mv "$root/$name" "$root/away"
+  ln -s tpb-0123456789abcdef "$root/$name"
+  refused "or its .owner file is a symlink" volume-create volume-delete
+  rm "$root/$name"
+  mv "$root/$name.owner" "$root/owner"
+  ln -s owner "$root/$name.owner"
+  refused "or its .owner file is a symlink"
+  rm "$root/$name.owner"
+  # Without the folder, what isn't the script's stays all the same.
+  echo "another's" >"$root/$name.owner"
+  refused "has an .owner file that this provider did not write" volume-create
+  call volume-delete "$body"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$root/$name.owner")" = "another's" ]
+  # The id of a folder that an older version made needs no owner.
+  call volume-delete '{"volume":{"id":"local:tpb-0123456789abcdef"}}'
+  [ "$status" -eq 0 ]
+  [ ! -e "$root/tpb-0123456789abcdef" ]
+  [ -d "$root/away/keep" ]
 }
+
 
 @test "a volume that can't be made is a failure" {
   export FAKE_FAIL=volume:create
   call volume-create '{}'
-  [ "$status" -eq 73 ]
+  [ "$status" -eq 1 ]
   [[ $output == *"making the volume tpv-"*" failed"* ]]
   [[ $output != *volume_id* ]]
 
   export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool FAKE_FAIL=run
   call volume-create '{"template":{"provider_options":{"storage":"bind"}}}'
   [ "$status" -eq 1 ]
-  [[ $output == *"making the folder tpb-"*" failed"* ]]
+  [[ $output == *"looking after the folder tpb-"*" failed"* ]]
   [[ $output != *volume_id* ]]
 }
 
@@ -647,7 +783,7 @@ root_owned() {
   echo tps-00000000000000cc >"$FAKE/volumes"
   export FAKE_FAIL=volume:create
   call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc","labels":{"tidepool.installation":"prod"}}'
-  [ "$status" -eq 73 ]
+  [ "$status" -eq 1 ]
   [[ $output == *"making the volume tpv-"*" failed"* ]]
   grep -q '^volume|create|--label|tidepool.installation=prod|--label|tidepool.docker.kind=volume|--|tpv-' "$FAKE/calls"
   run ! grep -q '^run|' "$FAKE/calls"
@@ -655,7 +791,7 @@ root_owned() {
   export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool FAKE_FAIL=run
   call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc","template":{"provider_options":{"storage":"bind"}}}'
   [ "$status" -eq 1 ]
-  [[ $output == *"making the folder tpb-"*" failed"* ]]
+  [[ $output == *"looking after the folder tpb-"*" failed"* ]]
   run ! grep -q '|tar|' "$FAKE/calls"
 }
 
@@ -702,13 +838,13 @@ root_owned() {
   call volume-delete '{"volume":{"id":"local:tpv-00000000000000aa"}}'
   [ "$status" -eq 0 ]
   grep -q '^volume|rm|--|tpv-00000000000000aa$' "$FAKE/calls"
-  export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
-  echo present >"$FAKE/run"
+  bind_root
+  mkdir -p "$root/tpb-00000000000000bb/data"
   call volume-delete '{"volume":{"id":"local:tpb-00000000000000bb"}}'
   [ "$status" -eq 0 ]
-  grep -qxF 'ps|--all|--quiet|--filter|volume=/srv/tidepool/tpb-00000000000000bb' "$FAKE/calls"
-  grep -q '|--mount|type=bind,src=/srv/tidepool/tpb-00000000000000bb,dst=/v|busybox:[^|]*|find|/v|-mindepth|1|-delete$' "$FAKE/calls"
-  grep -q '|--mount|type=bind,src=/srv/tidepool,dst=/root-dir|busybox:[^|]*|rmdir|/root-dir/tpb-00000000000000bb$' "$FAKE/calls"
+  grep -qxF "ps|--all|--quiet|--filter|volume=$root/tpb-00000000000000bb" "$FAKE/calls"
+  grep -q "|--mount|type=bind,src=$root/tpb-00000000000000bb,dst=/v|busybox:[^|]*|find|/v|-xdev|-mindepth|1|-delete$" "$FAKE/calls"
+  [ -z "$(ls "$root")" ]
   run ! grep -q 'rm|-rf' "$FAKE/calls"
   call volume-delete '{"volume":{"id":"local:tps-00000000000000cc"}}'
   [ "$status" -eq 1 ]
@@ -717,16 +853,16 @@ root_owned() {
 }
 
 @test "a bind folder in use or already gone isn't removed" {
-  export DOCKER_PROVIDER_BIND_ROOT=/srv/tidepool
+  bind_root
   call volume-delete '{"volume":{"id":"local:tpb-00000000000000bb"}}'
   [ "$status" -eq 0 ]
-  run ! grep -qE '[|](find|rmdir)[|]' "$FAKE/calls"
-  echo present >"$FAKE/run"
+  run ! grep -q '|find|/v' "$FAKE/calls"
+  mkdir "$root/tpb-00000000000000bb"
   echo abc >"$FAKE/ps"
   call volume-delete '{"volume":{"id":"local:tpb-00000000000000bb"}}'
   [ "$status" -eq 1 ]
   [[ $output == *"mounted in a container"* ]]
-  run ! grep -q '|find|' "$FAKE/calls"
+  run ! grep -q '|find|/v' "$FAKE/calls"
 }
 
 @test "snapshots archive a volume into a snapshot volume" {
@@ -767,7 +903,7 @@ root_owned() {
   echo tpv-00000000000000aa >"$FAKE/volumes"
   export FAKE_FAIL=run
   call snapshot-create '{"volume":{"id":"local:tpv-00000000000000aa"}}'
-  [ "$status" -eq 73 ]
+  [ "$status" -eq 1 ]
   grep -q '^volume|rm|--|tps-' "$FAKE/calls"
 }
 
@@ -789,7 +925,7 @@ root_owned() {
   printf '%s\n' tps-00000000000000cc "* volume" >"$FAKE/volumes"
   export FAKE_FAIL=run
   call volume-from-snapshot '{"snapshot_id":"local:tps-00000000000000cc"}'
-  [ "$status" -eq 73 ]
+  [ "$status" -eq 1 ]
   grep -q '^volume|rm|--|tpv-' "$FAKE/calls"
 }
 

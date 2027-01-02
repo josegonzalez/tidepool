@@ -4,6 +4,8 @@ package dockerprovider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,75 +255,100 @@ func TestRefusesWhatTheOperatorDoesNotAllow(t *testing.T) {
 }
 
 // TestDeleteWithoutID checks a delete for a create that gave no id finds
-// what it made by its labels, or a bind folder by its name, whatever is in
-// it, and nothing of anybody else's.
+// what it made by its labels, or a bind folder by its name and owner, and
+// nothing of anybody else's.
 func TestDeleteWithoutID(t *testing.T) {
 	t.Parallel()
-	const installation = "e2e-docker-no-id"
-	root := bindRoot(t)
-	p := newProvider(t, map[string]string{"DOCKER_PROVIDER_BIND_ROOT": root})
-	sweep(t, "tidepool.installation="+installation)
-	sweep(t, "tidepool.installation="+installation+"-2")
-	sweep(t, "e2e-docker-no-id-decoy")
 	labels := func(installation, volume string) map[string]string {
 		return map[string]string{"tidepool.installation": installation, "tidepool.volume": volume}
 	}
-	create := func(l map[string]string, storage string) string {
+	remove := func(t *testing.T, p providers.Provider, mode providers.Mode, l map[string]string) {
 		t.Helper()
-		var vol providers.VolumeResult
-		call(t, p, providers.Request{Mode: providers.ModeVolumeCreate, Region: "local", Labels: l,
-			Template: template(map[string]string{"storage": storage})}, &vol)
-		return strings.TrimPrefix(vol.VolumeID, "local:")
-	}
-	remove := func(mode providers.Mode, l map[string]string) {
-		t.Helper()
-		call(t, p, providers.Request{Mode: mode, Region: "local", Labels: l, Volume: &providers.Volume{Kind: "home"}}, nil)
-	}
-	volumes := func() string {
-		t.Helper()
-		out := dockerExec(t, "volume", "ls", "--quiet")
-		return "\n" + out
+		call(t, p, providers.Request{Mode: mode, Labels: l, Volume: &providers.Volume{Kind: "home"}}, nil)
 	}
 
-	mine, other, foreign := create(labels(installation, "v1"), "volume"), create(labels(installation, "v2"), "volume"),
-		create(labels(installation+"-2", "v1"), "volume")
-	var snap providers.SnapshotResult
-	snapLabels := labels(installation, "v1")
-	snapLabels["tidepool.snapshot"] = "s1"
-	call(t, p, providers.Request{Mode: providers.ModeSnapshotCreate, Region: "local", Labels: snapLabels,
-		Volume: &providers.Volume{ID: "local:" + mine}}, &snap)
-	snapshot := strings.TrimPrefix(snap.SnapshotID, "local:")
-	// Volumes without the labels, or without this script's own, whose kind
-	// it is that marks what it made.
-	bare := "tpv-e2e0000000000001"
-	dockerExec(t, "volume", "create", "--label", "e2e-docker-no-id-decoy", bare)
-	unkind := "tpv-e2e0000000000002"
-	dockerExec(t, "volume", "create", "--label", "e2e-docker-no-id-decoy", "--label", "tidepool.installation="+installation,
-		"--label", "tidepool.volume=v1", unkind)
-
-	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
-	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
-	left := volumes()
-	if strings.Contains(left, "\n"+mine+"\n") {
-		t.Error("the volume is still there")
-	}
-	for what, name := range map[string]string{"another server's": other, "another installation's": foreign, "its snapshot": snapshot,
-		"one without labels": bare, "one of no kind": unkind} {
-		if !strings.Contains(left, "\n"+name+"\n") {
-			t.Errorf("%s (%s) was deleted", what, name)
+	t.Run("volumes", func(t *testing.T) {
+		t.Parallel()
+		const installation = "e2e-docker-no-id"
+		p := newProvider(t, nil)
+		sweep(t, "e2e-docker-no-id")
+		// What the script makes is in the conformance tests; these are made
+		// here, in one call each.
+		volume := func(name string, l map[string]string) string {
+			t.Helper()
+			args := []string{"volume", "create", "--label", "e2e-docker-no-id"}
+			for k, v := range l {
+				args = append(args, "--label", k+"="+v)
+			}
+			return strings.TrimSpace(dockerExec(t, append(args, name)...))
 		}
-	}
-	remove(providers.ModeSnapshotDelete, map[string]string{"tidepool.installation": installation, "tidepool.snapshot": "s1"})
-	if left := volumes(); strings.Contains(left, "\n"+snapshot+"\n") || !strings.Contains(left, "\n"+other+"\n") {
-		t.Error("the snapshot is still there, or another volume isn't")
-	}
+		made := func(kind string, l map[string]string) map[string]string {
+			l["tidepool.docker.kind"] = kind
+			return l
+		}
+		snapshot := made("snapshot", labels(installation, "v1"))
+		snapshot["tidepool.snapshot"] = "s1"
+		mine := volume("tpv-e2e0000000000000", made("volume", labels(installation, "v1")))
+		snap := volume("tps-e2e0000000000000", snapshot)
+		decoys := []string{
+			volume("tpv-e2e0000000000001", made("volume", labels(installation, "v2"))),
+			volume("tpv-e2e0000000000002", made("volume", labels(installation+"-2", "v1"))),
+			volume("tpv-e2e0000000000003", nil),
+			volume("tpv-e2e0000000000004", labels(installation, "v1")),
+		}
+		check := func(gone string, left ...string) {
+			t.Helper()
+			got := strings.Fields(dockerExec(t, "volume", "ls", "--quiet", "--filter", "label=e2e-docker-no-id"))
+			if slices.Contains(got, gone) {
+				t.Errorf("%s is still there", gone)
+			}
+			for _, name := range left {
+				if !slices.Contains(got, name) {
+					t.Errorf("%s was deleted too", name)
+				}
+			}
+		}
+		remove(t, p, providers.ModeVolumeDelete, labels(installation, "v1"))
+		check(mine, append(decoys, snap)...)
+		remove(t, p, providers.ModeSnapshotDelete, map[string]string{"tidepool.installation": installation, "tidepool.snapshot": "s1"})
+		check(snap, decoys...)
+	})
 
-	// A folder that a restore was cut short in holds data already.
-	folder, kept := create(labels(installation, "v1"), "bind"), create(labels(installation, "v2"), "bind")
-	dockerExec(t, "run", "--rm", "--mount", "type=bind,src="+root+",dst=/r", "busybox:1.37",
-		"sh", "-c", "mkdir /r/"+folder+"/a && echo x > /r/"+folder+"/a/b && echo x > /r/"+kept+"/b")
-	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
-	if got := dockerExec(t, "run", "--rm", "--mount", "type=bind,src="+root+",dst=/r", "busybox:1.37", "sh", "-c", "cd /r && ls -d * */b"); got != kept+"\n"+kept+"/b\n" {
-		t.Errorf("in the bind root: %q, want only %s", got, kept)
-	}
+	t.Run("folders", func(t *testing.T) {
+		t.Parallel()
+		const installation = "e2e-docker-no-id-bind"
+		root := bindRoot(t)
+		p := newProvider(t, map[string]string{"DOCKER_PROVIDER_BIND_ROOT": root})
+		create := func(volume string) string {
+			t.Helper()
+			var vol providers.VolumeResult
+			call(t, p, providers.Request{Mode: providers.ModeVolumeCreate, Labels: labels(installation, volume),
+				Template: template(map[string]string{"storage": "bind"})}, &vol)
+			return strings.TrimPrefix(vol.VolumeID, "local:")
+		}
+		// v1 holds data, as a restore that was cut short leaves it. v2 is a
+		// link to v3's, and v4 was there before.
+		name := func(volume string) string {
+			sum := sha256.Sum256([]byte(installation + "\n" + volume))
+			return "tpb-" + hex.EncodeToString(sum[:8])
+		}
+		v1, v2, v3, v4 := create("v1"), name("v2"), name("v3"), name("v4")
+		inRoot := func(script string) string {
+			t.Helper()
+			return dockerExec(t, "run", "--rm", "--mount", "type=bind,src="+root+",dst=/r", "busybox:1.37", "sh", "-c", "cd /r && "+script)
+		}
+		inRoot("mkdir -p " + v1 + "/a " + v3 + " " + v4 + " && echo x | tee " + v1 + "/a/b " + v3 + "/b " + v4 + "/b >/dev/null && ln -s " + v3 + " " + v2)
+		remove(t, p, providers.ModeVolumeDelete, labels(installation, "v1"))
+		for volume, why := range map[string]string{"v2": "is a symlink", "v4": "has no .owner file"} {
+			_, err := p.Call(t.Context(), providers.Request{Version: providers.ContractVersion, Provider: "docker", Mode: providers.ModeVolumeDelete,
+				Labels: labels(installation, volume)})
+			var pe *providers.Error
+			if !errors.As(err, &pe) || !strings.Contains(pe.Stderr, why) {
+				t.Errorf("deleting %s = %v, want %q", volume, err, why)
+			}
+		}
+		if got := inRoot("for f in " + v1 + "* " + v2 + " " + v3 + "/b " + v4 + "/b; do [ ! -e $f ] || echo $f; done"); got != v2+"\n"+v3+"/b\n"+v4+"/b\n" {
+			t.Errorf("in the bind root: %q", got)
+		}
+	})
 }

@@ -193,8 +193,8 @@ func (r *Runner) Call(ctx context.Context, req providers.Request) (providers.Res
 		return providers.Response{}, r.fail(req.Mode, providers.KindUnsupported, res.Code, stderr, providers.ErrUnsupported)
 	case res.Code != 0:
 		perr := r.fail(req.Mode, providers.KindExit, res.Code, stderr, fmt.Errorf("exited with status %d", res.Code))
-		// One that wrote a result as well may name what it made there.
-		perr.Untouched = res.Code == ExitNothingMade && makes(req.Mode) && len(bytes.TrimSpace(res.Stdout)) == 0
+		// One that wrote anything as well may name what it made there.
+		perr.Untouched = res.Code == ExitNothingMade && makes(req.Mode) && len(res.Stdout) == 0 && !res.StdoutOver
 		return providers.Response{}, perr
 	}
 	return providers.Response{}, r.fail(req.Mode, providers.KindResponse, 0, stderr,
