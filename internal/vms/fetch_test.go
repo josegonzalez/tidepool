@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
+	"github.com/josegonzalez/tidepool/internal/providers/script"
 	"github.com/josegonzalez/tidepool/internal/providers/tofu"
 	"github.com/josegonzalez/tidepool/internal/vms"
 	"github.com/josegonzalez/tidepool/internal/vms/vmstest"
@@ -47,6 +48,8 @@ output)
 	printf '{'
 	[ -f "$d/gone" ] || printf '"instance_id":{"value":"i-1"},'
 	printf '"volume_id":{"value":"v-%%s"},"snapshot_id":{"value":"s-1"}}' "$$" ;;
+plan)
+	;;
 *)
 	echo "$mode" >>"$d/log" ;;
 esac
@@ -350,6 +353,12 @@ func TestFetchTimeoutMakesNothing(t *testing.T) {
 }
 
 // timedOut is a call that ran out of time in the provider.
+// madeNothing is a failure whose provider says that it made nothing.
+func madeNothing(mode providers.Mode) error {
+	return &providers.Error{Provider: "fake", Mode: mode, Kind: providers.KindExit, ExitCode: script.ExitNothingMade, Untouched: true,
+		Err: errors.New("quota exceeded")}
+}
+
 func timedOut(mode providers.Mode) error {
 	return &providers.Error{Provider: "fake", Mode: mode, Kind: providers.KindTimeout, Err: errors.New("timed out")}
 }
@@ -478,8 +487,8 @@ func TestSnapshotAfterAKilledLastAttempt(t *testing.T) {
 	if err := e.svc.RunJob(e.ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	if n := e.count(`SELECT count(*) FROM snapshots`); n != 0 {
-		t.Errorf("%d snapshots left", n)
+	if n := e.count(`SELECT count(*) FROM snapshots WHERE state = 'lost'`); n != 1 {
+		t.Errorf("%d lost snapshots", n)
 	}
 	if _, err := e.svc.DeleteVolume(e.ctx, data.ID); err != nil {
 		t.Error(err)
@@ -497,7 +506,7 @@ func TestSnapshotAttempts(t *testing.T) {
 			if source == vms.SnapshotVolume {
 				e = snapEnv(t)
 				_, data := e.withData()
-				e.fake.FailNext(providers.ModeSnapshotCreate, errors.New("down"), errors.New("down"))
+				e.fake.FailNext(providers.ModeSnapshotCreate, madeNothing(providers.ModeSnapshotCreate), madeNothing(providers.ModeSnapshotCreate))
 				if _, err := e.svc.TakeSnapshot(e.ctx, data.ID); err != nil {
 					t.Fatal(err)
 				}

@@ -8498,7 +8498,7 @@ paths:
         Deletes a volume that isn't attached, a home too, through the provider's `volume-delete` (PRD §7.29). The
         owner or an admin may. It answers the volume as `deleting`; a job deletes it at the provider and then its
         record, retrying until it succeeds. A `lost` volume may be deleted, which deletes whatever the provider made
-        of it. Its snapshots are kept. An attached volume, one being made or changed, or one with a snapshot being
+        of it, if anything. Its snapshots are kept. An attached volume, one being made or changed, or one with a snapshot being
         taken answers `409 conflict`. Audited as `volume.delete`. Needs the `vm_control` scope; a token limited to
         servers answers `403`.
       responses:
@@ -12447,9 +12447,9 @@ components:
             `creating` until the provider has made it, `available` while it isn't attached, `attached` while a server
             holds it, and `attaching`, `detaching` and `resizing` while such a change runs. `deleting` while it is
             deleted at the provider (PRD §7.29); its home or server name is free for a new volume meanwhile. `lost` is a volume of a
-            failed or terminated server whose `volume-create` timed out, was cancelled or answered unreadably: the
-            provider may have made it, so it is kept for expiry and offboarding, without counting toward storage or being
-            used again. A `volume-create` the provider answered with a failure made nothing, and its volume is dropped.
+            failed or terminated server whose `volume-create` failed, timed out, was cancelled or answered unreadably: the
+            provider may have made it, or not, so it is kept for expiry, deletion and offboarding, without counting toward
+            storage or being used again. A volume whose `volume-create` is sure to have made nothing is dropped.
         attached_vm_id:
           type: string
           description: The server it is attached to.
@@ -12569,8 +12569,8 @@ components:
           x-enum-varnames: [SnapshotStateCreating, SnapshotStateAvailable, SnapshotStateDeleting, SnapshotStateLost]
           description: >-
             `creating` while the provider takes it, `available` once it has, `deleting` while it is deleted, and
-            `lost` when the provider's answer never came: it may have taken it, so it is kept until deleted, without
-            counting toward storage or being restored.
+            `lost` when the provider failed to take it or its answer never came, and it isn't sure that nothing was
+            made: it may exist, or not, so it is kept until deleted, without counting toward storage or being restored.
         scheduled:
           type: boolean
           description: Taken by the template's `snapshots.schedule`; the oldest past `snapshots.keep` are deleted.

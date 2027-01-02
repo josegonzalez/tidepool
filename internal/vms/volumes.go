@@ -632,11 +632,11 @@ func (s *Service) markCreateCalled(ctx context.Context, table, id string) (bool,
 }
 
 // unmarkCreate forgets markCreateCalled's mark when that call, the first
-// one, failed with err and made nothing: the provider said so, or it
-// wasn't asked. An earlier call's mark stays. It reports whether the mark
+// one, failed with err and made nothing for sure (madeNothing), or the
+// provider wasn't asked. An earlier call's mark stays. It reports whether the mark
 // stays: the provider may have made the volume or snapshot.
 func (s *Service) unmarkCreate(ctx context.Context, table, id string, first bool, err error) (bool, error) {
-	if !first || !definite(err) && !errors.Is(err, providers.ErrDegraded) && !errors.Is(err, errNoProvider) {
+	if !first || !madeNothing(err) && !errors.Is(err, providers.ErrDegraded) && !errors.Is(err, errNoProvider) {
 		return true, nil
 	}
 	_, err = s.st.DB().ExecContext(context.WithoutCancel(ctx), `UPDATE `+table+` SET create_called_at = NULL WHERE id = ?`, id)
@@ -651,15 +651,11 @@ func (s *Service) createCalled(ctx context.Context, table, id string) (bool, err
 	return called, err
 }
 
-// definite reports whether a provider call failed with an answer that
-// it did nothing: an error from the provider that isn't a timeout, a
-// cancellation or a response that couldn't be read, any of which may
-// follow a change the provider made, or any from before the provider
-// could begin (supportUnknown).
-func definite(err error) bool {
+// madeNothing reports whether a call that was to make a volume or snapshot
+// failed with an answer that it is sure to have made nothing.
+func madeNothing(err error) bool {
 	perr, ok := errors.AsType[*providers.Error](err)
-	return ok && (perr.SupportUnknown ||
-		perr.Kind != providers.KindTimeout && perr.Kind != providers.KindCancelled && perr.Kind != providers.KindResponse)
+	return ok && perr.MadeNothing()
 }
 
 // supportUnknown reports whether a provider call failed before it was
@@ -1093,12 +1089,12 @@ func (s *Service) dropUnmadeTx(ctx context.Context, tx *sql.Tx, v VM, vol Volume
 		delete_after = CASE kind WHEN 'data' THEN ? END WHERE id = ?`, VolumeLost, ErrorVolumeLost, now, now, expires, vol.ID); err != nil {
 		return err
 	}
-	return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the %s may have been made, but the provider's answer was lost; "+
+	return s.eventTx(ctx, tx, v.ID, "volumes", fmt.Sprintf("the provider didn't say whether it made the %s; "+
 		"it is kept as lost", volumeLabel(vol.Kind)))
 }
 
 // ErrorVolumeLost is a lost volume's error.
-const ErrorVolumeLost = "the provider was asked to make it, but its answer never came; it may exist at the provider"
+const ErrorVolumeLost = "the provider was asked to make it, but failed or didn't answer; it may exist at the provider, or not. Deleting it deletes what is there"
 
 // volumeRate is the monthly rate the provider's estimate gives the
 // volume, keyed by its provider id or its kind, or the estimate's only

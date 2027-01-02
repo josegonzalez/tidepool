@@ -218,7 +218,8 @@ func TestSnapshotJobFaults(t *testing.T) {
 	for _, c := range []struct {
 		event string
 		err   error
-	}{{"DELETE ON snapshots", errors.New("no room")}, {"UPDATE ON snapshots", timeout}, {"INSERT ON audit_events", errors.New("no room")}} {
+	}{{"DELETE ON snapshots", madeNothing(providers.ModeSnapshotCreate)}, {"UPDATE ON snapshots", timeout},
+		{"INSERT ON audit_events", madeNothing(providers.ModeSnapshotCreate)}} {
 		n, err := e.svc.TakeSnapshot(e.ctx, data.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -247,7 +248,7 @@ func TestSnapshotJobFaults(t *testing.T) {
 	for _, c := range []struct {
 		event string
 		err   error
-	}{{"DELETE ON volumes", errors.New("no room")}, {"UPDATE ON volumes", rtimeout}} {
+	}{{"DELETE ON volumes", madeNothing(providers.ModeVolumeFromSnapshot)}, {"UPDATE ON volumes", rtimeout}} {
 		vol, err := e.svc.RestoreSnapshot(e.ctx, n.ID, vms.RestoreRequest{Name: "copy"})
 		if err != nil {
 			t.Fatal(err)

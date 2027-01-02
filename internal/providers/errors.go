@@ -26,7 +26,8 @@ const (
 	// KindStart means the provider couldn't be started, such as a
 	// script that is missing or not executable.
 	KindStart Kind = "start"
-	// KindExit means a script exited with a status other than 0 or 64.
+	// KindExit means a script exited with a status other than 0 or 64. It
+	// may have done part of what was asked (Error.MadeNothing).
 	KindExit Kind = "exit"
 	// KindTimeout means the call ran past its timeout and was stopped.
 	KindTimeout Kind = "timeout"
@@ -56,6 +57,11 @@ type Error struct {
 	// the provider supports the mode, as when an OpenTofu module couldn't
 	// be fetched: the provider did nothing, and may not have the mode.
 	SupportUnknown bool
+	// Untouched marks a call that is known to have made nothing, though
+	// its Kind doesn't say so: a script's own word for it (exit 73), or an
+	// OpenTofu run that stopped before its apply, or whose apply left
+	// nothing in the state.
+	Untouched bool
 	// Err is the underlying error.
 	Err error
 }
@@ -73,6 +79,14 @@ func (e *Error) Error() string {
 		return msg + "cancelled"
 	}
 	return msg + e.Err.Error()
+}
+
+// MadeNothing reports whether a failed call to make something is sure to
+// have made nothing: the provider doesn't support the mode, couldn't be
+// started, or said so (Untouched, SupportUnknown). Any other failure, a
+// script's ordinary exit among them, may have come after it was made.
+func (e *Error) MadeNothing() bool {
+	return e.Kind == KindUnsupported || e.Kind == KindStart || e.SupportUnknown || e.Untouched
 }
 
 // Unwrap returns the underlying error; ErrUnsupported for

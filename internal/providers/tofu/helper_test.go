@@ -9,6 +9,9 @@ package tofu
 //	                or outputs naming instance i-1
 //	                (a fetch of a module.source copies FAKE_FETCHED, if set)
 //	fail            apply and destroy write "boom" to stderr and exit 1
+//	fail-plan       plan exits 1
+//	killed          apply is killed by a signal
+//	fail-store      apply leaves a state it couldn't store and exits 1
 //	big-log         apply writes more than MaxStderr bytes ending in
 //	                "THE END" to stderr and exits 1
 //	fail-init       init exits 1
@@ -20,6 +23,9 @@ package tofu
 //	finish-on-term  apply connects to FAKE_READY, waits for SIGTERM, then
 //	                exits 0
 //
+// With FAKE_STATE set, apply first stores a state, unless FAKE_UNSTORED is
+// set, and state pull prints FAKE_STATE, or fails when it is "-".
+//
 // Run with FAKE_PLUGIN set instead, it is a provider plugin (fakePlugin).
 
 import (
@@ -27,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -116,6 +123,15 @@ func recordCall(args []string) {
 	_ = f.Close()
 }
 
+// sendState stores a state in the backend, as an apply does.
+func sendState() {
+	rq, _ := http.NewRequest(http.MethodPost, os.Getenv("TF_HTTP_ADDRESS"), strings.NewReader(`{"encrypted_data":"x"}`))
+	rq.SetBasicAuth(os.Getenv("TF_HTTP_USERNAME"), os.Getenv("TF_HTTP_PASSWORD"))
+	if resp, err := http.DefaultClient.Do(rq); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
 func signalReady() {
 	if c, err := net.Dial("unix", os.Getenv("FAKE_READY")); err == nil {
 		_ = c.Close()
@@ -163,6 +179,17 @@ func fakeTofu(behavior string) int {
 		}
 		_, _ = os.Stdout.WriteString(out)
 		return 0
+	case cmd == "plan":
+		if behavior == "fail-plan" {
+			return 1
+		}
+		return 0
+	case cmd == "state":
+		if os.Getenv("FAKE_STATE") == "-" {
+			return 1
+		}
+		_, _ = os.Stdout.WriteString(os.Getenv("FAKE_STATE"))
+		return 0
 	case cmd == "init" && os.Getenv("TF_CLI_ARGS_init") != "" && os.Getenv("FAKE_FETCHED") != "":
 		// The fetch of a module.source.
 		if err := os.CopyFS(strings.TrimPrefix(args[0], "-chdir="), os.DirFS(os.Getenv("FAKE_FETCHED"))); err != nil {
@@ -174,7 +201,16 @@ func fakeTofu(behavior string) int {
 		fmt.Println("Initializing the backend...")
 		return 0
 	}
+	if os.Getenv("FAKE_STATE") != "" && os.Getenv("FAKE_UNSTORED") == "" {
+		sendState()
+	}
 	switch behavior {
+	case "fail-store":
+		_ = os.WriteFile(filepath.Join(strings.TrimPrefix(args[0], "-chdir="), errored), []byte("{}"), 0o600)
+		return 1
+	case "killed":
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		waitForKill()
 	case "big-log":
 		_, _ = os.Stderr.WriteString(strings.Repeat("y", providers.MaxStderr*2) + "THE END")
 		return 1

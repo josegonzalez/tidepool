@@ -474,7 +474,7 @@ func (s *Service) snapshotFailed(ctx context.Context, n Snapshot, msg string, lo
 }
 
 // ErrorSnapshotLost begins a lost snapshot's error.
-const ErrorSnapshotLost = "the provider was asked to take it, but its answer never came; it may exist at the provider"
+const ErrorSnapshotLost = "the provider was asked to take it, but failed or didn't answer; it may exist at the provider, or not. Deleting it deletes what is there"
 
 // snapshotEntry is a feed line about the snapshot, for its owner.
 func (s *Service) snapshotEntry(n Snapshot, action, summary string) activity.Entry {

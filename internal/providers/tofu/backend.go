@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/clock"
@@ -79,6 +80,8 @@ type run struct {
 	password  []byte
 	key       string
 	encrypted bool
+	// stored is set once the last state the run sent is stored.
+	stored *atomic.Bool
 }
 
 // BackendOptions configures a Backend.
@@ -106,6 +109,8 @@ type Session struct {
 	URL      string
 	Username string
 	Password string
+	// stored is whether the run sent a state, and its last one is stored.
+	stored *atomic.Bool
 }
 
 // Env returns the variables that point OpenTofu at the state.
@@ -142,7 +147,8 @@ func (b *Backend) Open(key string, encrypted bool) (Session, func(), error) {
 		}
 	}
 	user, password := rand.Text(), rand.Text()
-	b.runs[user] = run{password: []byte(password), key: key, encrypted: encrypted}
+	stored := new(atomic.Bool)
+	b.runs[user] = run{password: []byte(password), key: key, encrypted: encrypted, stored: stored}
 	end := func() {
 		b.mu.Lock()
 		delete(b.runs, user)
@@ -156,7 +162,7 @@ func (b *Backend) Open(key string, encrypted bool) (Session, func(), error) {
 			b.logger.Error("tofu: releasing a state's lock", slog.String("state", key), slog.String("error", err.Error()))
 		}
 	}
-	return Session{URL: b.base + StatePath + url.PathEscape(key), Username: user, Password: password}, end, nil
+	return Session{URL: b.base + StatePath + url.PathEscape(key), Username: user, Password: password, stored: stored}, end, nil
 }
 
 func (b *Backend) listen() error {
@@ -298,6 +304,7 @@ var errAnswered = errors.New("answered")
 
 func (b *Backend) post(ctx context.Context, w http.ResponseWriter, r *http.Request, rn run) {
 	key := rn.key
+	rn.stored.Store(false)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxState))
 	if err != nil {
 		http.Error(w, "the state is too large or unreadable", http.StatusRequestEntityTooLarge)
@@ -326,6 +333,7 @@ func (b *Backend) post(ctx context.Context, w http.ResponseWriter, r *http.Reque
 			key, StateKindTofu, body, b.clock.Now().UTC())
 		return err
 	})
+	rn.stored.Store(err == nil)
 	b.done(w, key, err)
 }
 

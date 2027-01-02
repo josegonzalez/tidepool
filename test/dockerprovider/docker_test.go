@@ -250,3 +250,77 @@ func TestRefusesWhatTheOperatorDoesNotAllow(t *testing.T) {
 		}
 	}
 }
+
+// TestDeleteWithoutID checks a delete for a create that gave no id finds
+// what it made by its labels, or a bind folder by its name, whatever is in
+// it, and nothing of anybody else's.
+func TestDeleteWithoutID(t *testing.T) {
+	t.Parallel()
+	const installation = "e2e-docker-no-id"
+	root := bindRoot(t)
+	p := newProvider(t, map[string]string{"DOCKER_PROVIDER_BIND_ROOT": root})
+	sweep(t, "tidepool.installation="+installation)
+	sweep(t, "tidepool.installation="+installation+"-2")
+	sweep(t, "e2e-docker-no-id-decoy")
+	labels := func(installation, volume string) map[string]string {
+		return map[string]string{"tidepool.installation": installation, "tidepool.volume": volume}
+	}
+	create := func(l map[string]string, storage string) string {
+		t.Helper()
+		var vol providers.VolumeResult
+		call(t, p, providers.Request{Mode: providers.ModeVolumeCreate, Region: "local", Labels: l,
+			Template: template(map[string]string{"storage": storage})}, &vol)
+		return strings.TrimPrefix(vol.VolumeID, "local:")
+	}
+	remove := func(mode providers.Mode, l map[string]string) {
+		t.Helper()
+		call(t, p, providers.Request{Mode: mode, Region: "local", Labels: l, Volume: &providers.Volume{Kind: "home"}}, nil)
+	}
+	volumes := func() string {
+		t.Helper()
+		out := dockerExec(t, "volume", "ls", "--quiet")
+		return "\n" + out
+	}
+
+	mine, other, foreign := create(labels(installation, "v1"), "volume"), create(labels(installation, "v2"), "volume"),
+		create(labels(installation+"-2", "v1"), "volume")
+	var snap providers.SnapshotResult
+	snapLabels := labels(installation, "v1")
+	snapLabels["tidepool.snapshot"] = "s1"
+	call(t, p, providers.Request{Mode: providers.ModeSnapshotCreate, Region: "local", Labels: snapLabels,
+		Volume: &providers.Volume{ID: "local:" + mine}}, &snap)
+	snapshot := strings.TrimPrefix(snap.SnapshotID, "local:")
+	// Volumes without the labels, or without this script's own, whose kind
+	// it is that marks what it made.
+	bare := "tpv-e2e0000000000001"
+	dockerExec(t, "volume", "create", "--label", "e2e-docker-no-id-decoy", bare)
+	unkind := "tpv-e2e0000000000002"
+	dockerExec(t, "volume", "create", "--label", "e2e-docker-no-id-decoy", "--label", "tidepool.installation="+installation,
+		"--label", "tidepool.volume=v1", unkind)
+
+	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
+	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
+	left := volumes()
+	if strings.Contains(left, "\n"+mine+"\n") {
+		t.Error("the volume is still there")
+	}
+	for what, name := range map[string]string{"another server's": other, "another installation's": foreign, "its snapshot": snapshot,
+		"one without labels": bare, "one of no kind": unkind} {
+		if !strings.Contains(left, "\n"+name+"\n") {
+			t.Errorf("%s (%s) was deleted", what, name)
+		}
+	}
+	remove(providers.ModeSnapshotDelete, map[string]string{"tidepool.installation": installation, "tidepool.snapshot": "s1"})
+	if left := volumes(); strings.Contains(left, "\n"+snapshot+"\n") || !strings.Contains(left, "\n"+other+"\n") {
+		t.Error("the snapshot is still there, or another volume isn't")
+	}
+
+	// A folder that a restore was cut short in holds data already.
+	folder, kept := create(labels(installation, "v1"), "bind"), create(labels(installation, "v2"), "bind")
+	dockerExec(t, "run", "--rm", "--mount", "type=bind,src="+root+",dst=/r", "busybox:1.37",
+		"sh", "-c", "mkdir /r/"+folder+"/a && echo x > /r/"+folder+"/a/b && echo x > /r/"+kept+"/b")
+	remove(providers.ModeVolumeDelete, labels(installation, "v1"))
+	if got := dockerExec(t, "run", "--rm", "--mount", "type=bind,src="+root+",dst=/r", "busybox:1.37", "sh", "-c", "cd /r && ls -d * */b"); got != kept+"\n"+kept+"/b\n" {
+		t.Errorf("in the bind root: %q, want only %s", got, kept)
+	}
+}

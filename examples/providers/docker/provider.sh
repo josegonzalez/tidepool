@@ -7,7 +7,9 @@
 # from the request is data: it is read with jq, checked, and handed to
 # docker as an argument of its own, never through eval or a shell string.
 # Diagnostics go to stderr; exit 64 means the mode isn't supported, and
-# `modes` lists those that are.
+# `modes` lists those that are. A volume or snapshot that couldn't be made
+# exits 73 when it is sure that nothing was made; after any other failure
+# Tidepool keeps it as lost, since it may exist.
 #
 # The operator's settings come from the provider's env (see README.md):
 #   DOCKER_HOST                       the single host, region "local"
@@ -32,6 +34,7 @@ set -euo pipefail
 umask 077
 
 readonly EX_USAGE=64
+readonly EX_CANTCREAT=73
 # What the script supports, as modes answers it; main refuses the rest.
 readonly MODES=(create start stop destroy status list
   volume-create volume-delete snapshot-create snapshot-delete volume-from-snapshot
@@ -60,9 +63,25 @@ say() {
   printf 'docker provider: %s\n' "${msg//[[:cntrl:]]/?}" >&2
 }
 
+# FAIL_STATUS is what die exits with: EX_CANTCREAT while a volume or
+# snapshot is being made and Docker wasn't asked to make it yet.
+FAIL_STATUS=1
+
 die() {
   say "$@"
-  exit 1
+  exit "$FAIL_STATUS"
+}
+
+# die_unless_made NAME MESSAGE: making the volume or folder NAME failed,
+# which made nothing when it isn't there. Docker may not answer that
+# either, and then it may exist.
+die_unless_made() {
+  local status=0
+  FAIL_STATUS=1
+  # In a subshell, since volume_exists dies when it can't tell.
+  (volume_exists "$1" || exit "$EX_CANTCREAT") || status=$?
+  [[ $status -ne $EX_CANTCREAT ]] || FAIL_STATUS=$EX_CANTCREAT
+  die "$2"
 }
 
 unsupported() {
@@ -330,7 +349,7 @@ readonly JQ_STRING_MAP='type == "object" and all(to_entries[];
 LABEL_ARGS=()
 FILTER_ARGS=()
 load_labels() {
-  local key value
+  local key value count
   LABEL_ARGS=()
   FILTER_ARGS=()
   jq -e "(.labels // {}) | $JQ_STRING_MAP" <<<"$REQUEST" >/dev/null ||
@@ -342,6 +361,9 @@ load_labels() {
     LABEL_ARGS+=(--label "$key=$value")
     FILTER_ARGS+=(--filter "label=$key=$value")
   done < <(jq -j '(.labels // {}) | to_entries[] | .key, "\u0000", .value, "\u0000"' <<<"$REQUEST")
+  # What lacks a label isn't found by it later.
+  count=$(jq '(.labels // {}) | length' <<<"$REQUEST") || die "reading the request's labels failed"
+  [[ ${#LABEL_ARGS[@]} -eq $((2 * count)) ]] || die "reading the request's labels failed"
 }
 
 # --- template options ---------------------------------------------------------
@@ -513,22 +535,41 @@ volume_exists() {
   esac
 }
 
+# folder_name INSTALLATION VOLUME: the name of the bind folder of Tidepool's
+# volume. A folder has no labels, so its name is what finds it again when
+# the create that made it gave no id.
+folder_name() {
+  local hash
+  hash=$(printf '%s\n%s' "$1" "$2" | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi) ||
+    die "naming the folder failed"
+  [[ ${hash:0:16} =~ ^${HEX_RE}$ ]] || die "naming the folder failed"
+  printf 'tpb-%s' "${hash:0:16}"
+}
+
 # new_volume: makes an empty volume of the storage mode, labeled, and prints
 # its name. Callers run it in $(...), where set -e doesn't apply, so each
-# step checks itself and the caller adds || exit 1.
+# step checks itself and the caller adds || exit.
 new_volume() {
-  local name root hex
+  local name root hex installation id
   hex=$(random_hex) || die "reading random bytes failed"
   [[ $hex =~ ^${HEX_RE}$ ]] || die "reading random bytes failed"
   if [[ $OPT_STORAGE == bind ]]; then
     name="tpb-$hex"
-    root=$(bind_root) || exit 1
-    helper --mount "type=bind,src=$root,dst=/root-dir" -- mkdir -m 0700 "/root-dir/$name" ||
-      die "making the folder $name failed"
+    installation=$(field '.labels["tidepool.installation"]') || die "reading the request's labels failed"
+    id=$(field '.labels["tidepool.volume"]') || die "reading the request's labels failed"
+    if [[ -n $installation && -n $id ]]; then
+      name=$(folder_name "$installation" "$id") || exit
+    fi
+    root=$(bind_root) || exit
+    # One that is there is from an earlier try of the same create, which
+    # Tidepool has no id of.
+    # shellcheck disable=SC2016 # $1 is the inner shell's argument.
+    helper --mount "type=bind,src=$root,dst=/root-dir" -- sh -c 'mkdir -m 0700 "$1" || [ -d "$1" ]' sh "/root-dir/$name" ||
+      die_unless_made "$name" "making the folder $name failed"
   else
     name="tpv-$hex"
     dk volume create ${LABEL_ARGS[@]+"${LABEL_ARGS[@]}"} --label "$KIND_LABEL=volume" -- "$name" >/dev/null ||
-      die "making the volume $name failed"
+      die_unless_made "$name" "making the volume $name failed"
   fi
   printf '%s' "$name"
 }
@@ -802,11 +843,53 @@ mode_volume_create() {
   load_labels
   load_options
   connect "$region"
-  name=$(new_volume) || exit 1
+  name=$(new_volume) || exit
+  FAIL_STATUS=1
   answer "$(jq -cn --arg id "$region:$name" '{volume_id: $id}')"
 }
 
+# label_of LABEL: the request's LABEL, which must name one thing.
+label_of() {
+  jq -er --arg label "$1" '.labels[$label] | select(type == "string" and . != "" and length <= 256 and
+    all(explode[]; . >= 32 and . != 127))' <<<"$REQUEST"
+}
+
+# delete_labeled KIND LABEL PREFIX: deletes what a create made that gave
+# no id, which may be nothing: the volumes of KIND on the request's host
+# with its installation and its LABEL, and the bind folder of that name.
+# It deletes, so each of the three filters is checked before it lists, and
+# each name before it deletes.
+delete_labeled() {
+  local region installation id names name
+  region=$(field .region) || die "reading the request's region failed"
+  [[ -n $region ]] || die "the request has neither an id nor a region"
+  installation=$(label_of tidepool.installation) || die "the request has neither an id nor a tidepool.installation label"
+  id=$(label_of "$2") || die "the request has neither an id nor a $2 label"
+  in_list "$region" "${HOST_NAMES[@]}" ||
+    die "what was made on the host \"$region\" can't be looked for, since DOCKER_PROVIDER_HOSTS doesn't name it: add it back"
+  connect "$region"
+  names=$(dk volume ls --quiet --filter "label=$KIND_LABEL=$1" --filter "label=tidepool.installation=$installation" \
+    --filter "label=$2=$id") || die "listing the volumes failed"
+  for name in $names; do
+    [[ $name =~ ^$3-${HEX_RE}$ ]] || die "the volume \"$name\" has the labels of one this provider made, but not its name"
+  done
+  for name in $names; do
+    dk volume rm -- "$name" >/dev/null || die "removing the volume $name failed"
+  done
+  if [[ $1 == volume && -n ${DOCKER_PROVIDER_BIND_ROOT:-} ]]; then
+    name=$(folder_name "$installation" "$id") || exit
+    delete_volume "$name"
+  fi
+}
+
 mode_volume_delete() {
+  local id
+  id=$(field .volume.id) || die "reading the request's volume.id failed"
+  if [[ -z $id ]]; then
+    delete_labeled volume tidepool.volume tpv
+    answer '{}'
+    return
+  fi
   request_volume "tpv|tpb"
   delete_volume "$ID_NAME"
   answer '{}'
@@ -817,13 +900,14 @@ mode_snapshot_create() {
   local region=$ID_REGION volume=$ID_NAME snap from
   volume_exists "$volume" || die "there is no volume $region:$volume made by this provider"
   load_labels
+  from=$(volume_mount "$volume" /from readonly) || exit
   snap="tps-$(random_hex)"
   dk volume create ${LABEL_ARGS[@]+"${LABEL_ARGS[@]}"} --label "$KIND_LABEL=snapshot" -- "$snap" >/dev/null ||
-    die "making the snapshot volume $snap failed"
-  from=$(volume_mount "$volume" /from readonly) || exit 1
+    die_unless_made "$snap" "making the snapshot volume $snap failed"
+  FAIL_STATUS=1
   if ! helper --mount "$from" --mount "type=volume,src=$snap,dst=/to" \
     -- tar -C /from -cf /to/snapshot.tar .; then
-    dk volume rm -- "$snap" >/dev/null || true
+    dk volume rm -- "$snap" >/dev/null && FAIL_STATUS=$EX_CANTCREAT
     die "archiving $region:$volume failed"
   fi
   answer "$(jq -cn --arg id "$region:$snap" '{snapshot_id: $id}')"
@@ -839,6 +923,13 @@ request_snapshot() {
 }
 
 mode_snapshot_delete() {
+  local id
+  id=$(field .snapshot_id) || die "reading the request's snapshot_id failed"
+  if [[ -z $id ]]; then
+    delete_labeled snapshot tidepool.snapshot tps
+    answer '{}'
+    return
+  fi
   request_snapshot
   delete_volume "$ID_NAME"
   answer '{}'
@@ -854,12 +945,13 @@ mode_volume_from_snapshot() {
   volume_exists "$snap" || die "there is no snapshot $region:$snap made by this provider"
   load_labels
   load_options
-  name=$(new_volume) || exit 1
-  to=$(volume_mount "$name" /to) || exit 1
+  name=$(new_volume) || exit
+  FAIL_STATUS=1
+  to=$(volume_mount "$name" /to) || exit
   if ! helper --mount "type=volume,src=$snap,dst=/from,readonly" --mount "$to" \
     -- tar -C /to -xf /from/snapshot.tar; then
     # A subshell, so a failure to clean up still reports the restore's.
-    (delete_volume "$name") || true
+    (delete_volume "$name") && FAIL_STATUS=$EX_CANTCREAT
     die "restoring $region:$snap failed"
   fi
   answer "$(jq -cn --arg id "$region:$name" '{volume_id: $id}')"
@@ -878,6 +970,9 @@ main() {
   *)
     in_list "$mode" "${MODES[@]}" || unsupported "unknown mode \"$mode\""
     ;;
+  esac
+  case "$mode" in
+  volume-create | snapshot-create | volume-from-snapshot) FAIL_STATUS=$EX_CANTCREAT ;;
   esac
   command -v jq >/dev/null || die "jq isn't installed"
 

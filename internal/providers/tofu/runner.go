@@ -226,6 +226,9 @@ type call struct {
 	mode       providers.Mode
 	providerID string
 	dir        string
+	// applying is set once a call that makes a volume or snapshot starts
+	// its apply.
+	applying bool
 	// socketDir is the plugins' socket folder (PLUGIN_UNIX_SOCKET_DIR).
 	socketDir string
 	// module is the module's copy, and chdir the folder of it OpenTofu
@@ -284,12 +287,12 @@ func (c *call) stepWith(ctx context.Context, extra []string, args ...string) (sc
 	argv := append([]string{"-chdir=" + c.chdir}, args...)
 	res, err := script.Exec(ctx, script.Command{Path: c.bin, Args: argv, Dir: c.dir, Env: append(slices.Clone(c.env), extra...),
 		KillDelay: c.grace, Hurry: c.r.opts.Stopping, HurryDelay: c.r.opts.KillDelay,
-		Clock: c.r.opts.Clock, TailStdout: args[0] != "output", MaxStdout: maxStdout(args[0])})
+		Clock: c.r.opts.Clock, TailStdout: !answers(args[0]), MaxStdout: maxStdout(args[0])})
 	if err != nil {
 		return res, err
 	}
 	out := ""
-	if args[0] != "output" {
+	if !answers(args[0]) {
 		out = string(res.Stdout)
 	}
 	chunk := fmt.Sprintf("$ tofu %s\n%s%s", strings.Join(args, " "), out, res.Stderr)
@@ -300,8 +303,14 @@ func (c *call) stepWith(ctx context.Context, extra []string, args ...string) (sc
 	return res, nil
 }
 
+// answers reports whether cmd's stdout is an answer to read, which can
+// hold secrets and stays out of the log, rather than progress.
+func answers(cmd string) bool {
+	return cmd == "output" || cmd == "state"
+}
+
 func maxStdout(cmd string) int {
-	if cmd == "output" {
+	if answers(cmd) {
 		return providers.MaxResponse
 	}
 	return providers.MaxStderr
@@ -382,8 +391,11 @@ func (c *call) apply(key string, rec *record) (providers.Response, error) {
 	if err := os.WriteFile(c.vars, b, 0o600); err != nil {
 		return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
 	}
+	var session Session
 	if key != "" {
-		session, end, err := r.opts.Backend.Open(key, c.encrypt)
+		var end func()
+		var err error
+		session, end, err = r.opts.Backend.Open(key, c.encrypt)
 		if err != nil {
 			return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
 		}
@@ -409,10 +421,21 @@ func (c *call) apply(key string, rec *record) (providers.Response, error) {
 	}
 	if creates(c.mode) {
 		if err := save(); err != nil {
-			return providers.Response{}, err
+			// Nothing ran yet.
+			return providers.Response{}, r.fail(c.mode, providers.KindStart, 0, "", err)
 		}
 	}
 	if err := c.steps(rec.Folder, key != ""); err != nil {
+		if perr, ok := errors.AsType[*providers.Error](err); ok && creates(c.mode) && rec.Folder != "" {
+			empty := c.applying && perr.ExitCode > 0 && c.stateIsEmpty(session)
+			perr.Untouched = !c.applying || empty
+			if empty {
+				// Gone, or the next try's apply, which OpenTofu stores
+				// only when it changes the state, would say nothing. When
+				// it stays, the next try's failure is kept as unsure.
+				_ = deleteResource(saveCtx, r.opts.Store, key)
+			}
+		}
 		return providers.Response{}, err
 	}
 	if destroys(c.mode) {
@@ -593,7 +616,55 @@ func (c *call) steps(folder string, backend bool) error {
 	case c.mode == providers.ModeStatus:
 		return c.check(append([]string{"apply", "-refresh-only", "-auto-approve", varFile}, flags...)...)
 	}
+	if creates(c.mode) && folder != "" {
+		// Planned apart, so that a refusal there, which stores no state,
+		// is known to have made nothing.
+		plan := filepath.Join(c.dir, "tidepool.tfplan")
+		if err := c.check(append([]string{"plan", "-out=" + plan, varFile}, flags...)...); err != nil {
+			return err
+		}
+		c.applying = true
+		return c.check(append(append([]string{"apply", "-auto-approve"}, flags...), plan)...)
+	}
 	return c.check(append([]string{"apply", "-auto-approve", varFile}, flags...)...)
+}
+
+// errored is the file OpenTofu leaves a state in that it couldn't store.
+const errored = "errored.tfstate"
+
+// stateIsEmpty reports whether a failed apply left nothing in the state of
+// session: OpenTofu records whatever it knows it made there, also what it
+// made only in part. Data sources make nothing. Only a state that this
+// apply stored says so: without one, or with an older one, what it made is
+// unknown.
+func (c *call) stateIsEmpty(session Session) bool {
+	if !session.stored.Load() {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(c.chdir, errored)); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// Read through OpenTofu, which may have encrypted it.
+	res, err := c.step(c.callCtx, "state", "pull")
+	if err != nil || res.Code != 0 || res.StdoutOver {
+		return false
+	}
+	var state struct {
+		Resources *[]struct {
+			Mode string `json:"mode"`
+			// Instances is empty for a resource that wasn't made.
+			Instances []json.RawMessage `json:"instances"`
+		} `json:"resources"`
+	}
+	if json.Unmarshal(res.Stdout, &state) != nil || state.Resources == nil {
+		return false
+	}
+	for _, r := range *state.Resources {
+		if r.Mode != "data" && len(r.Instances) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // shellQuote quotes s as one word for OpenTofu's TF_CLI_ARGS splitting,

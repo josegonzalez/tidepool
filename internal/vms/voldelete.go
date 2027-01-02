@@ -186,8 +186,9 @@ func (s *Service) runVolumeDelete(ctx context.Context, job jobs.Job) error {
 }
 
 // ErrorDeleteUnsupported is the error of a volume whose provider can't
-// delete it. Such a volume counts toward storage, lost or not, and has
-// no expiry until a server takes it.
+// delete it. Such a volume counts toward storage, lost or not, unless the
+// provider never said that it made it, and has no expiry until a server
+// takes it.
 const ErrorDeleteUnsupported = quotas.ErrorUndeletable
 
 // dataExpiry is how long a data volume detached from the server v is
