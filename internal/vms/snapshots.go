@@ -254,6 +254,9 @@ func (s *Service) takeSnapshotTx(ctx context.Context, tx *sql.Tx, vol Volume, ke
 	case busy(vol.State):
 		return Snapshot{}, &VolumeStateError{Problem: "the volume is " + vol.State + "; try again once it is done"}
 	}
+	if err := reachableTx(ctx, tx, "volume", vol.ProviderID); err != nil {
+		return Snapshot{}, err
+	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM snapshots WHERE volume_id = ? AND state = 'creating'`, vol.ID).
 		Scan(&pending); err != nil {
@@ -497,6 +500,9 @@ func (s *Service) DeleteSnapshot(ctx context.Context, id string) (Snapshot, erro
 		if n.State == SnapshotCreating || n.State == SnapshotDeleting {
 			return &VolumeStateError{Problem: "the snapshot is " + n.State + "; try again once it is done"}
 		}
+		if err := reachableTx(ctx, tx, "snapshot", n.ProviderID); err != nil {
+			return err
+		}
 		var restoring int
 		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM volumes WHERE source_snapshot_id = ? AND state = 'creating') +
 			(SELECT count(*) FROM sync_homes WHERE restoring_snapshot_id = ?) +
@@ -693,6 +699,9 @@ func (s *Service) RestoreSnapshot(ctx context.Context, id string, r RestoreReque
 		}
 		if n, err = s.RestorableSnapshotTx(ctx, tx, id, RestoreCheck{UserID: n.OwnerID, ProviderID: n.ProviderID,
 			Region: n.Region}); err != nil {
+			return err
+		}
+		if err := reachableTx(ctx, tx, "snapshot", n.ProviderID); err != nil {
 			return err
 		}
 		size := max(r.Size, n.SourceSizeBytes)

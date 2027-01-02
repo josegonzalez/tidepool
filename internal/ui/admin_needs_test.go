@@ -222,6 +222,7 @@ func TestNeedsAttentionCutAndNoID(t *testing.T) {
 		want string
 	}{
 		{reconcile.ErrRecorded, "A server records the instance now."},
+		{reconcile.ErrProviderGone, "provider was deleted, so Tidepool can't destroy it"},
 		{vms.ErrLabelled, "labelled for another server"},
 		{&vms.VolumeStateError{Problem: "your sync home is being restored from a snapshot"}, "The sync home of the server's owner is being restored, moved or deleted."},
 	} {

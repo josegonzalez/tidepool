@@ -266,6 +266,12 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		return Volume{}, err
 	}
 	var t VM
+	took := false
+	defer func() {
+		if took {
+			s.detaching.Delete(id)
+		}
+	}()
 	v, err := s.begin(ctx, id, VolumeDetaching, func(tx *sql.Tx, v Volume) error {
 		if v.AttachedVMID == "" {
 			return &VolumeStateError{Problem: "the volume isn't attached"}
@@ -277,7 +283,12 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		if t.State != StateStopped || t.InstanceID == "" {
 			return &VolumeStateError{Problem: "the server " + t.Name + " must be stopped"}
 		}
-		return claimDoneTx(ctx, tx, t)
+		if err := claimDoneTx(ctx, tx, t); err != nil {
+			return err
+		}
+		s.detaching.Store(id, nil)
+		took = true
+		return nil
 	})
 	if err != nil {
 		return Volume{}, err

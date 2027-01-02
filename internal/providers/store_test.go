@@ -448,6 +448,14 @@ func TestDeleteNeededProvider(t *testing.T) {
 		}
 	}
 	refused("needed", needed+first)
+	// The templates are named with the rest, or with only what may stay.
+	const template = "Templates use this provider: go-dev. Change them to use another provider first."
+	h.inUse = func(context.Context, string) ([]string, error) { return []string{"go-dev"}, nil }
+	refused("needed and in a template", template+" "+needed+first)
+	all := h.needs
+	h.needs = map[string]providers.Needs{p.ID: {Left: left}}
+	refused("only in a template", template+" It said it can't delete these, so they don't keep it and may stay at the provider: volume ada/home.")
+	h.inUse, h.needs = nil, all
 	h.cfg.Providers = append(h.cfg.Providers, config.Provider{Name: "AWS", Type: config.ProviderTypeScript})
 	refused("needed and hidden", needed+hidden+first)
 	for kind, n := range map[string]providers.Needs{"Volumes": {Volumes: []string{"x"}}, "Instances being destroyed": {Instances: []string{"x"}}} {

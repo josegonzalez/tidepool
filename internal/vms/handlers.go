@@ -137,7 +137,7 @@ func (s *Service) callOn(ctx context.Context, v VM, res string, req providers.Re
 	}
 	req.Secret = secret
 	resp, err := s.provs.CallChecked(ctx, name, res, req, check)
-	if err == nil || errors.Is(err, errVolumeLeft) {
+	if err == nil || errors.Is(err, errVolumeLeft) || errors.Is(err, errDetaching) {
 		return resp, err
 	}
 	if errors.Is(err, providers.ErrDegraded) {

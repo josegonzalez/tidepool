@@ -6779,8 +6779,8 @@ paths:
       description: |
         Queues the job that destroys an orphan resource through its
         provider and checks it is gone, which takes the item off the
-        list. Another kind of item, or one already being destroyed,
-        answers `409 conflict`. Admins only.
+        list. Another kind of item, one already being destroyed, or one
+        whose provider was deleted, answers `409 conflict`. Admins only.
       responses:
         "202":
           $ref: "#/components/responses/Accepted"
@@ -7105,7 +7105,8 @@ paths:
         Deletes a database provider, also one the configuration file
         hides; one it declares answers `409 config_managed`. One a template
         names answers `409 provider_in_use`, with the templates in
-        `details.templates`. So does one that something it made needs:
+        `details.templates`. So does one that something it made needs,
+        named in the same answer:
         `details.servers`, `details.volumes`, `details.snapshots` and
         `details.instances`, which are being destroyed, name it.
         `details.left` names volumes and snapshots that the provider said
@@ -8507,8 +8508,8 @@ paths:
         Deletes a volume that isn't attached, a home too, through the provider's `volume-delete` (PRD §7.29). The
         owner or an admin may. It answers the volume as `deleting`; a job deletes it at the provider and then its
         record, retrying until it succeeds. A `lost` volume may be deleted, which deletes whatever the provider made
-        of it, if anything. Its snapshots are kept. An attached volume, one being made or changed, or one with a snapshot being
-        taken answers `409 conflict`. Audited as `volume.delete`. Needs the `vm_control` scope; a token limited to
+        of it, if anything. Its snapshots are kept. An attached volume, one being made or changed, one with a snapshot being
+        taken, or one whose provider was deleted answers `409 conflict`. Audited as `volume.delete`. Needs the `vm_control` scope; a token limited to
         servers answers `403`.
       responses:
         "202":
@@ -8684,8 +8685,8 @@ paths:
         their own volumes, an admin of any. It answers the snapshot as `creating`; a job takes it. A snapshot counts
         toward its owner's storage quota at the size the provider reports, or the volume's size when it reports none,
         and the quota is checked at the volume's size (`409 quota_exceeded`). On-demand snapshots are kept until
-        deleted. A volume being made, changed or deleted, a `lost` one, a `snapshot_copy` home, or one with a snapshot
-        already being taken answers `409 conflict`. Audited as `snapshot.create`. Needs the `vm_control` scope.
+        deleted. A volume being made, changed or deleted, a `lost` one, a `snapshot_copy` home, one with a snapshot
+        already being taken, or one whose provider was deleted answers `409 conflict`. Audited as `snapshot.create`. Needs the `vm_control` scope.
       responses:
         "202":
           description: The snapshot, being taken.
@@ -8765,7 +8766,7 @@ paths:
       description: >-
         Deletes a snapshot through the provider's `snapshot-delete` (PRD §7.29): the owner or an admin. It answers
         the snapshot as `deleting`; a job deletes it at the provider and then its record, retrying until it succeeds.
-        A snapshot being taken or deleted, or one a volume is being made from, answers `409 conflict`. Audited as
+        A snapshot being taken or deleted, one a volume is being made from, or one whose provider was deleted, answers `409 conflict`. Audited as
         `snapshot.delete`. Needs the `vm_control` scope.
       responses:
         "202":
@@ -8799,7 +8800,7 @@ paths:
         the snapshot's provider and region, owned by the snapshot's owner: a data volume for a server name, which the
         next server of that name gets, or the owner's home there. The name, or the home, must not already have a
         volume (`409 conflict`), and a sync home's snapshot answers `409 conflict`, as it restores only into its home
-        (`POST /api/snapshots/{id}/restore-home`). `size` is at least the snapshot's source size, its default. The storage quota is
+        (`POST /api/snapshots/{id}/restore-home`), as does one whose provider was deleted. `size` is at least the snapshot's source size, its default. The storage quota is
         checked (`409 quota_exceeded`). It answers the volume as `creating`; a job makes it. A data volume expires
         after the global `data.expiry` unless a server takes it. Audited as `snapshot.restore`. Needs the `vm_control`
         scope; a token limited to servers answers `403`.

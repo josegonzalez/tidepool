@@ -266,6 +266,14 @@ func TestWrites(t *testing.T) {
 	if !strings.Contains(string(resp.Body), `"provider_in_use"`) || !strings.Contains(string(resp.Body), `"go-dev"`) {
 		t.Errorf("in use: %s", resp.Body)
 	}
+	// What else needs it is named with them.
+	h.needs = providers.Needs{Servers: []string{"ada/web"}, Left: []string{"volume ada/home"}}
+	resp = h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
+	for _, want := range []string{`"templates":["go-dev"]`, `"servers":["ada/web"]`, `"left":["volume ada/home"]`} {
+		if !strings.Contains(string(resp.Body), want) {
+			t.Errorf("in use and needed: %s lacks %s", resp.Body, want)
+		}
+	}
 	h.inUse, h.needs = nil, providers.Needs{Servers: []string{"ada/web"}, Instances: []string{"i-9"}, Left: []string{"volume ada/home"}}
 	resp = h.send("ada", http.MethodDelete, target, "", http.StatusConflict)
 	for _, want := range []string{`"provider_in_use"`, "still needed. Servers: ada/web. Instances being destroyed: i-9.", `"servers":["ada/web"]`,

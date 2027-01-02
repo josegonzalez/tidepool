@@ -878,6 +878,10 @@ type detaching struct {
 // errVolumeLeft is a detach of a volume that is no longer the server's.
 var errVolumeLeft = errors.New("vms: the volume is no longer attached to the server")
 
+// errDetaching has a job look again in a while, without counting the
+// attempt.
+var errDetaching = jobs.Defer("waiting for the owner's detach of a volume to end")
+
 // detachFrom detaches the volume from each of the server's instances ids,
 // and returns those it failed for, all of them when the provider's calls
 // are held, with the first error. One that is gone never fails. A volume
@@ -885,19 +889,33 @@ var errVolumeLeft = errors.New("vms: the volume is no longer attached to the ser
 // meanwhile, isn't detached: another server may have it, and a provider may
 // detach by the volume alone. An attach to that one is at the provider only
 // after this call, as both hold the volume's resource.
+//
+// Nor is one that its owner is detaching: that detach may have ended at the
+// provider and not be recorded yet, and once it is a create could take the
+// volume while this call is under way, as it doesn't hold the volume's
+// resource. The job waits for it. A state that the owner's detach left
+// behind, as when the database failed, holds nothing up (s.detaching).
 func (s *Service) detachFrom(ctx context.Context, v VM, vol Volume, ids []string, d detaching) (failed []string, first error) {
 	for _, id := range ids {
 		req := providers.Request{Mode: providers.ModeVolumeDetach, Region: v.Region, InstanceID: id,
 			Volume: &providers.Volume{ID: vol.ProviderVolumeID, Kind: vol.Kind, SizeBytes: vol.SizeBytes}}
 		_, err := s.callOn(ctx, v, volumeResource(vol.ID), req, "", func(ctx context.Context) error {
+			// Before the read, which shows what a detach that ended recorded.
+			_, owners := s.detaching.Load(vol.ID)
 			cur, err := s.GetVolume(ctx, vol.ID)
 			if errors.Is(err, ErrVolumeNotFound) || err == nil && cur.AttachedVMID != v.ID {
 				return errVolumeLeft
+			}
+			if owners && err == nil && cur.State == VolumeDetaching {
+				return errDetaching
 			}
 			return err
 		})
 		if errors.Is(err, errVolumeLeft) {
 			return nil, nil
+		}
+		if errors.Is(err, errDetaching) {
+			return ids, err
 		}
 		if _, held := jobs.IsHold(err); held {
 			return ids, err

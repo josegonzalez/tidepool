@@ -618,6 +618,8 @@ func needsError(err error) (int, string) {
 		return http.StatusConflict, "The instance is being destroyed."
 	case errors.Is(err, reconcile.ErrNoInstance):
 		return http.StatusConflict, "The instance has no id to destroy it by. It leaves the list once the provider lists it with one."
+	case errors.Is(err, reconcile.ErrProviderGone):
+		return http.StatusConflict, "The instance's provider was deleted, so Tidepool can't destroy it. Look for it at the provider."
 	case errors.Is(err, reconcile.ErrRecorded):
 		return http.StatusConflict, "A server records the instance now."
 	case errors.Is(err, vms.ErrLabelled):

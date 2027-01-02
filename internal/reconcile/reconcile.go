@@ -86,6 +86,9 @@ var (
 	// destroy it by: a create that never reported one. It leaves the
 	// list once the provider lists it with an id, or not at all.
 	ErrNoInstance = errors.New("reconcile: the instance has no id")
+	// ErrProviderGone means the instance's provider was deleted, so nothing
+	// can destroy the instance.
+	ErrProviderGone = errors.New("reconcile: the instance's provider was deleted")
 	// ErrRecorded means a server records the instance now, as it was
 	// adopted or re-linked meanwhile.
 	ErrRecorded = errors.New("reconcile: a server records the instance")
@@ -769,6 +772,9 @@ func (s *Service) Destroy(ctx context.Context, id string) (jobs.Job, error) {
 	err = s.st.Tx(ctx, func(tx *sql.Tx) error {
 		if recorded, err := s.recorded(ctx, tx, it.ProviderID, it.InstanceID); err != nil || recorded {
 			return cmp.Or(err, ErrRecorded)
+		}
+		if gone, err := vms.ProviderGoneTx(ctx, tx, it.ProviderID); err != nil || gone {
+			return cmp.Or(err, ErrProviderGone)
 		}
 		var err error
 		job, _, err = s.queue.EnqueueTx(ctx, tx, KindDestroy, destroyPayload{ItemID: it.ID, ProviderID: it.ProviderID,

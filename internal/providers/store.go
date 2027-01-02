@@ -83,8 +83,8 @@ func (n Needs) any() bool {
 	return len(n.Servers)+len(n.Volumes)+len(n.Snapshots)+len(n.Instances) > 0
 }
 
-// InUseError names the templates that use a provider, or else what needs
-// it; it is ErrInUse.
+// InUseError names the templates that use a provider and what needs it; it
+// is ErrInUse.
 type InUseError struct {
 	Templates []string
 	Needs
@@ -99,9 +99,21 @@ const maxNamed = 10
 
 // Message says what uses the provider and what to do, safe to show.
 func (e *InUseError) Message() string {
+	var parts []string
 	if len(e.Templates) > 0 {
-		return "Templates use this provider: " + Named(e.Templates) + ". Change them to use another provider first."
+		parts = append(parts, "Templates use this provider: "+Named(e.Templates)+". Change them to use another provider first.")
 	}
+	if e.any() {
+		parts = append(parts, e.needed())
+	}
+	if len(e.Left) > 0 {
+		parts = append(parts, "It said it can't delete these, so they don't keep it and may stay at the provider: "+Named(e.Left)+".")
+	}
+	return strings.Join(parts, " ")
+}
+
+// needed says what needs the provider and how to end it.
+func (e *InUseError) needed() string {
 	msg := "This provider is still needed."
 	for _, k := range []struct {
 		kind  string
@@ -114,11 +126,7 @@ func (e *InUseError) Message() string {
 	if e.Hidden {
 		msg += " The configuration file declares a provider of the same name, which gets the calls for them: take that one out of the file first."
 	}
-	msg += " Terminate the servers, delete the volumes and snapshots, and wait until the instances are destroyed: nothing else can reach them at the provider."
-	if len(e.Left) > 0 {
-		msg += " It said it can't delete these, so they don't keep it and may stay at the provider: " + Named(e.Left) + "."
-	}
-	return msg
+	return msg + " Terminate the servers, delete the volumes and snapshots, and wait until the instances are destroyed: nothing else can reach them at the provider."
 }
 
 // Named lists names, at most maxNamed of them and how many more there are.
@@ -539,17 +547,14 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		var users []string
 		_, hidden := s.cfg().Providers.Find(r.Name)
 		if !hidden {
 			// The templates naming it use this one, not a declared one.
 			// The writer is held, so no template can start naming it
 			// before the delete commits.
-			users, err := s.inUse(ctx, r.Name)
-			if err != nil {
+			if users, err = s.inUse(ctx, r.Name); err != nil {
 				return err
-			}
-			if len(users) > 0 {
-				return &InUseError{Templates: users}
 			}
 			forget = r.Name
 		}
@@ -557,8 +562,8 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if needs.any() {
-			return &InUseError{Needs: needs, Hidden: hidden}
+		if len(users) > 0 || needs.any() {
+			return &InUseError{Templates: users, Needs: needs, Hidden: hidden}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, r.ID); err != nil {
 			return err

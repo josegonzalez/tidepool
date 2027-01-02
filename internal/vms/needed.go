@@ -61,19 +61,33 @@ func NeedingProvider(ctx context.Context, q providers.Querier, id string) (provi
 	return n, nil
 }
 
-// providerThereTx refuses to record a server at the database provider with
-// the id once it is deleted, as it can be between a lookup and tx. Once the
-// server is recorded, it keeps the provider (NeedingProvider).
-func providerThereTx(ctx context.Context, tx *sql.Tx, id string) error {
-	if strings.HasPrefix(id, providers.ConfigIDPrefix) {
-		return nil
+// ProviderGoneTx reports whether the provider with the id was deleted from
+// the database, as it can be between a lookup and tx. What tx records there
+// then keeps the provider (NeedingProvider).
+func ProviderGoneTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	if id == "" || strings.HasPrefix(id, providers.ConfigIDPrefix) {
+		return false, nil
 	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM providers WHERE id = ?`, id).Scan(&n); err != nil {
-		return fmt.Errorf("vms: looking for a server's provider: %w", err)
+		return false, fmt.Errorf("vms: looking for a provider: %w", err)
 	}
-	if n == 0 {
-		return &InvalidError{Field: "template", Problem: "the template's provider doesn't exist"}
+	return n == 0, nil
+}
+
+// providerThereTx refuses to record a server at a provider that is gone.
+func providerThereTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if gone, err := ProviderGoneTx(ctx, tx, id); err != nil || !gone {
+		return err
 	}
-	return nil
+	return &InvalidError{Field: "template", Problem: "the template's provider doesn't exist"}
+}
+
+// reachableTx refuses to ask for a change to what, a volume or snapshot at
+// a provider that is gone: its job could never end.
+func reachableTx(ctx context.Context, tx *sql.Tx, what, id string) error {
+	if gone, err := ProviderGoneTx(ctx, tx, id); err != nil || !gone {
+		return err
+	}
+	return &VolumeStateError{Problem: "the provider of the " + what + " was deleted, so Tidepool can no longer reach it there"}
 }

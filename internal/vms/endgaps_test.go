@@ -9,10 +9,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/tidepool/internal/config"
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/providers/providertest"
@@ -105,6 +108,141 @@ func TestTerminateLeavesAMovedVolume(t *testing.T) {
 			}
 			if got := e.volumesOf(other.ID)[vms.VolumeData]; got.ID != data.ID || got.State != vms.VolumeAttached {
 				t.Errorf("the other server's volume = %+v", got)
+			}
+		})
+	}
+}
+
+// secondDetach is a byVolume that says when the volume with the id volume is
+// asked to be detached a second time.
+type secondDetach struct {
+	byVolume
+	volume string
+	calls  atomic.Int32
+	second chan struct{}
+}
+
+func (p *secondDetach) Call(ctx context.Context, req providers.Request) (providers.Response, error) {
+	if req.Mode == providers.ModeVolumeDetach && req.Volume.ID == p.volume && p.calls.Add(1) == 2 {
+		close(p.second)
+	}
+	return p.byVolume.Call(ctx, req)
+}
+
+// An owner's detach that is done at the provider but not recorded yet keeps
+// the terminate from starting its own, during which a create could take the
+// volume. The terminate goes on once the owner's ended, however it did.
+func TestTerminateWaitsForTheOwnersDetach(t *testing.T) {
+	t.Parallel()
+	const waiting = "waiting for the owner's detach of a volume to end"
+	for name, c := range map[string]struct {
+		cancelled, unrecorded, restarted bool
+		// detaches is how many the provider is asked for in the end.
+		detaches int32
+	}{
+		"taken":      {detaches: 1},
+		"failed":     {cancelled: true, detaches: 2},
+		"unrecorded": {unrecorded: true, detaches: 2},
+		"restarted":  {unrecorded: true, restarted: true, detaches: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := &providertest.Fake{Name: "fake", Volumes: true}
+			p := &secondDetach{byVolume: byVolume{fake}, second: make(chan struct{})}
+			e := newEnvWith(t, p)
+			e.fake = fake
+			e.stopped() // has the home
+			first, data := e.detachedData()
+			e.terminated(first.ID)
+			v, _ := e.detachedData()
+			if _, err := e.svc.AttachVolume(e.ctx, data.ID, v.ID); err != nil {
+				t.Fatal(err)
+			}
+			p.volume = data.ProviderVolumeID
+			ctx, cancel := context.WithCancel(e.ctx)
+			defer cancel() // lets a held call go when the test fails
+			owner, detached := fake.HangOn(providers.ModeVolumeDetach), make(chan error, 1)
+			go func() {
+				_, err := e.svc.DetachVolume(ctx, data.ID)
+				detached <- err
+			}()
+			recv(t, owner.Started, "the wait for the owner's detach")
+			// One that is refused meanwhile doesn't end the first.
+			if _, err := e.svc.DetachVolume(ctx, data.ID); !errors.Is(err, vms.ErrVolumeState) {
+				t.Errorf("a second detach = %v", err)
+			}
+			job := e.terminating(v.ID)
+			drop := func() {}
+			if c.unrecorded {
+				drop = e.fault("UPDATE OF state ON volumes", "NEW.state = 'available'")
+			}
+			status, ended, got := fake.HangOn(providers.ModeStatus), make(chan error, 1), error(nil)
+			ask := sync.OnceFunc(status.Release)
+			defer ask() // also when the test fails
+			go func() { ended <- e.run(job) }()
+			recv(t, status.Started, "the wait for the terminate's status")
+			// The owner's detach can't be recorded while this has the
+			// database's writer.
+			if err := e.st.Tx(e.ctx, func(*sql.Tx) error {
+				if c.cancelled {
+					cancel()
+				} else {
+					owner.Release()
+				}
+				ask()
+				select {
+				case got = <-ended:
+				case <-p.second:
+					return errors.New("the terminate asked for a second detach")
+				case <-time.After(30 * time.Second):
+					return errors.New("the terminate didn't answer")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || !strings.Contains(got.Error(), waiting) {
+				t.Fatalf("terminate during the owner's detach = %v", got)
+			}
+			if err := recv(t, detached, "the owner's detach"); (err != nil) != (c.cancelled || c.unrecorded) {
+				t.Errorf("the owner's detach = %v", err)
+			}
+			drop()
+			if c.restarted {
+				if err := e.svc.RecoverVolumes(e.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var next vms.VM
+			if name == "taken" {
+				var create jobs.Job
+				next, create = e.create(vms.CreateRequest{Name: first.Name})
+				e.runOK(create)
+				next, _ = e.svc.Get(e.ctx, next.ID)
+			}
+			e.runOK(job)
+			e.wantState(v.ID, vms.StateTerminated)
+			if n := p.calls.Load(); n != c.detaches {
+				t.Errorf("%d detaches of the volume, want %d", n, c.detaches)
+			}
+			if fv, _ := fake.Volume(p.volume); fv.Instance != next.InstanceID {
+				t.Errorf("the provider has the volume on %q, want %q", fv.Instance, next.InstanceID)
+			}
+			if name == "unrecorded" {
+				// Nobody gets it before the next start puts it right.
+				if vol, _ := e.svc.GetVolume(e.ctx, data.ID); vol.State != vms.VolumeDetaching {
+					t.Errorf("the volume after the terminate = %+v", vol)
+				}
+				if err := e.svc.RecoverVolumes(e.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := vms.VolumeAvailable
+			if next.ID != "" {
+				want = vms.VolumeAttached
+			}
+			if vol, _ := e.svc.GetVolume(e.ctx, data.ID); vol.State != want || vol.AttachedVMID != next.ID {
+				t.Errorf("the volume in the end = %+v, want it %s", vol, want)
 			}
 		})
 	}
@@ -216,9 +354,7 @@ func (e *env) databaseProvider(id, name string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		e.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "p.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		e.t.Fatal(err)
-	}
+	exectest.Write(e.t, filepath.Join(dir, "p.sh"), "#!/bin/sh\n")
 	now := e.clock.Now().UTC()
 	e.exec(`INSERT INTO providers (id, name, type, script_path, timeout, env, created_at, updated_at) VALUES (?, ?, 'script', 'p.sh', 0, '', ?, ?)`,
 		id, name, now, now)
@@ -419,4 +555,61 @@ func TestTerminateWithoutItsDeclaredProvider(t *testing.T) {
 	(*e.cfg).Providers = declared
 	e.runOK(job)
 	e.wantState(v.ID, vms.StateTerminated)
+}
+
+// What a provider said it can't delete stays when the provider is deleted.
+// A user who asks for a change to it, or a restore of it, is told why it
+// can't be, and no job is queued that could never end.
+func TestNothingIsAskedOfADeletedProvider(t *testing.T) {
+	t.Parallel()
+	e, v, own, _ := hiddenEnv(t)
+	(*e.cfg).Providers = (*e.cfg).Providers[:1]
+	own.Snapshots = true
+	vols := e.volumesOf(v.ID)
+	home, data := vols[vms.VolumeHome].ID, vols[vms.VolumeData].ID
+	n := e.snapshot(data)
+	e.terminated(v.ID)
+	if err := e.tpls.Delete(e.ctx, v.TemplateID); err != nil {
+		t.Fatal(err)
+	}
+	e.without(providers.ModeSnapshotDelete)
+	if _, err := e.svc.DeleteSnapshot(e.ctx, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.runKind(vms.KindSnapshotDelete)
+	for _, id := range []string{home, data} {
+		e.without(providers.ModeVolumeDelete)
+		if _, err := e.svc.DeleteVolume(e.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		e.runKind(vms.KindVolumeDelete)
+	}
+	if err := e.Providers.Delete(e.ctx, v.ProviderID); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		what string
+		run  func() error
+	}{
+		"restore": {"snapshot", func() error {
+			_, err := e.svc.RestoreSnapshot(e.ctx, n.ID, vms.RestoreRequest{Name: "other"})
+			return err
+		}},
+		"snapshot":        {"volume", func() error { _, err := e.svc.TakeSnapshot(e.ctx, data); return err }},
+		"snapshot delete": {"snapshot", func() error { _, err := e.svc.DeleteSnapshot(e.ctx, n.ID); return err }},
+		"volume delete":   {"volume", func() error { _, err := e.svc.DeleteVolume(e.ctx, home); return err }},
+	} {
+		err := c.run()
+		if !errors.Is(err, vms.ErrVolumeState) || !strings.Contains(err.Error(), "the provider of the "+c.what+" was deleted") {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	if jobs := e.count(`SELECT count(*) FROM jobs WHERE state = 'pending'`); jobs != 0 {
+		t.Errorf("%d jobs queued", jobs)
+	}
+	// A read that fails isn't a provider that is gone.
+	e.exec(`ALTER TABLE providers RENAME TO away`)
+	if _, err := e.svc.DeleteVolume(e.ctx, home); err == nil || !strings.Contains(err.Error(), "looking for a provider") {
+		t.Errorf("without an answer = %v", err)
+	}
 }

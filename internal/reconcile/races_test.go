@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/tidepool/internal/exectest"
 	"github.com/josegonzalez/tidepool/internal/jobs"
 	"github.com/josegonzalez/tidepool/internal/providers"
 	"github.com/josegonzalez/tidepool/internal/vms"
@@ -162,26 +163,34 @@ func TestListIsCut(t *testing.T) {
 	}
 }
 
-// A provider of the database can't be deleted while a job is to destroy an
-// instance at it, which the refusal names.
-func TestQueuedDestroyKeepsItsProvider(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
+// databaseOrphan makes a provider in the database with an instance that no
+// server records, and returns both.
+func (e *env) databaseOrphan(t *testing.T) (providers.Info, Item) {
+	t.Helper()
 	e.Config.Storage.DataDir = t.TempDir()
 	dir := providers.ScriptDir(e.Config.Storage.DataDir)
 	check(t, os.MkdirAll(dir, 0o700))
-	check(t, os.WriteFile(filepath.Join(dir, "p.sh"), []byte("#!/bin/sh\n"), 0o700))
+	exectest.Write(t, filepath.Join(dir, "p.sh"), "#!/bin/sh\n")
 	p, err := e.Providers.Create(e.Ctx, providers.Input{Name: new("aws"), Script: new("p.sh")})
 	check(t, err)
 	_, err = e.Providers.Call(e.Ctx, "aws", "vm:"+ghost, providers.Request{Mode: providers.ModeCreate,
 		Labels: map[string]string{vms.LabelInstallation: e.Service.Installation(), vms.LabelVM: ghost}})
 	check(t, err)
-	var it Item
 	for _, i := range e.checkNow() {
 		if i.ProviderID == p.ID {
-			it = i
+			return p, i
 		}
 	}
+	t.Fatal("the instance isn't listed")
+	return p, Item{}
+}
+
+// A provider of the database can't be deleted while a job is to destroy an
+// instance at it, which the refusal names.
+func TestQueuedDestroyKeepsItsProvider(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	p, it := e.databaseOrphan(t)
 	job, err := e.svc.Destroy(e.Ctx, it.ID)
 	check(t, err)
 	ue, ok := errors.AsType[*providers.InUseError](e.Providers.Delete(e.Ctx, p.ID))
@@ -192,5 +201,22 @@ func TestQueuedDestroyKeepsItsProvider(t *testing.T) {
 	e.finish(job)
 	if err := e.Providers.Delete(e.Ctx, p.ID); err != nil {
 		t.Errorf("delete after the destroy = %v", err)
+	}
+}
+
+// An instance that is still listed when its provider is deleted can't be
+// destroyed: the admin is told why, and no job is queued.
+func TestNoDestroyAtADeletedProvider(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	p, it := e.databaseOrphan(t)
+	check(t, e.Providers.Delete(e.Ctx, p.ID))
+	if _, err := e.svc.Destroy(e.Ctx, it.ID); !errors.Is(err, ErrProviderGone) {
+		t.Errorf("destroy = %v, want %v", err, ErrProviderGone)
+	}
+	var n int
+	check(t, e.Store.ReadDB().QueryRow(`SELECT count(*) FROM jobs WHERE kind = ? AND state = 'pending'`, vms.KindInstanceDestroy).Scan(&n))
+	if n != 0 {
+		t.Errorf("%d destroys queued", n)
 	}
 }
