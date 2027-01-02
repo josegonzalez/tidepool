@@ -266,12 +266,10 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		return Volume{}, err
 	}
 	var t VM
-	took := false
-	defer func() {
-		if took {
-			s.detaching.Delete(id)
-		}
-	}()
+	// Its own mark: once a failure is recorded another detach may begin,
+	// before this one returns. What it didn't set it doesn't remove.
+	mark := new(byte)
+	defer s.detaching.CompareAndDelete(id, mark)
 	v, err := s.begin(ctx, id, VolumeDetaching, func(tx *sql.Tx, v Volume) error {
 		if v.AttachedVMID == "" {
 			return &VolumeStateError{Problem: "the volume isn't attached"}
@@ -286,8 +284,7 @@ func (s *Service) DetachVolume(ctx context.Context, id string) (Volume, error) {
 		if err := claimDoneTx(ctx, tx, t); err != nil {
 			return err
 		}
-		s.detaching.Store(id, nil)
-		took = true
+		s.detaching.Store(id, mark)
 		return nil
 	})
 	if err != nil {

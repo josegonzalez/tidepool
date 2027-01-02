@@ -391,8 +391,9 @@ type Service struct {
 	// goneDetach holds when an attempt to detach an instance's volumes
 	// first found it gone, by goneKey (goneTwice).
 	goneDetach sync.Map
-	// detaching holds the volumes, by id, that an owner's detach is under
-	// way for, until it is recorded.
+	// detaching holds the mark of the owner's detach that is under way for
+	// a volume, by the volume's id. It is set before the volume's state says
+	// detaching, and removed after it no longer does.
 	detaching sync.Map
 	homes     *homefiles.Service
 	secrets   SecretSource

@@ -129,6 +129,30 @@ func (p *secondDetach) Call(ctx context.Context, req providers.Request) (provide
 	return p.byVolume.Call(ctx, req)
 }
 
+// pausedFailure is a provider's error that holds up the request it failed
+// from when recorded says that the failure is recorded until resume closes.
+type pausedFailure struct {
+	recorded       func() bool
+	paused, resume chan struct{}
+	once           sync.Once
+}
+
+func (p *pausedFailure) Error() string { return "the first detach failed" }
+
+// Is is asked on the request's way out, after the failure was recorded.
+func (p *pausedFailure) Is(error) bool {
+	if p.recorded() {
+		p.once.Do(func() {
+			close(p.paused)
+			select {
+			case <-p.resume:
+			case <-time.After(30 * time.Second):
+			}
+		})
+	}
+	return false
+}
+
 // An owner's detach that is done at the provider but not recorded yet keeps
 // the terminate from starting its own, during which a create could take the
 // volume. The terminate goes on once the owner's ended, however it did.
@@ -136,11 +160,15 @@ func TestTerminateWaitsForTheOwnersDetach(t *testing.T) {
 	t.Parallel()
 	const waiting = "waiting for the owner's detach of a volume to end"
 	for name, c := range map[string]struct {
-		cancelled, unrecorded, restarted bool
+		// taken has a new server take the volume before the terminate goes on,
+		// and retried has the detach be a second one, which began before the
+		// request of a first that failed returned.
+		taken, retried, cancelled, unrecorded, restarted bool
 		// detaches is how many the provider is asked for in the end.
 		detaches int32
 	}{
-		"taken":      {detaches: 1},
+		"taken":      {taken: true, detaches: 1},
+		"retried":    {taken: true, retried: true, detaches: 1},
 		"failed":     {cancelled: true, detaches: 2},
 		"unrecorded": {unrecorded: true, detaches: 2},
 		"restarted":  {unrecorded: true, restarted: true, detaches: 2},
@@ -158,15 +186,38 @@ func TestTerminateWaitsForTheOwnersDetach(t *testing.T) {
 			if _, err := e.svc.AttachVolume(e.ctx, data.ID, v.ID); err != nil {
 				t.Fatal(err)
 			}
-			p.volume = data.ProviderVolumeID
 			ctx, cancel := context.WithCancel(e.ctx)
 			defer cancel() // lets a held call go when the test fails
+			returns := func() {}
+			if c.retried {
+				failure := &pausedFailure{paused: make(chan struct{}), resume: make(chan struct{}), recorded: func() bool {
+					vol, err := e.svc.GetVolume(e.ctx, data.ID)
+					return err == nil && vol.Error != ""
+				}}
+				resume := sync.OnceFunc(func() { close(failure.resume) })
+				defer resume()
+				fake.FailNext(providers.ModeVolumeDetach, failure)
+				failed := make(chan error, 1)
+				go func() {
+					_, err := e.svc.DetachVolume(ctx, data.ID)
+					failed <- err
+				}()
+				recv(t, failure.paused, "the wait for the failed detach")
+				returns = func() {
+					resume()
+					if err := recv(t, failed, "the failed detach"); err == nil {
+						t.Error("the first detach worked")
+					}
+				}
+			}
+			p.volume = data.ProviderVolumeID
 			owner, detached := fake.HangOn(providers.ModeVolumeDetach), make(chan error, 1)
 			go func() {
 				_, err := e.svc.DetachVolume(ctx, data.ID)
 				detached <- err
 			}()
 			recv(t, owner.Started, "the wait for the owner's detach")
+			returns()
 			// One that is refused meanwhile doesn't end the first.
 			if _, err := e.svc.DetachVolume(ctx, data.ID); !errors.Is(err, vms.ErrVolumeState) {
 				t.Errorf("a second detach = %v", err)
@@ -214,7 +265,7 @@ func TestTerminateWaitsForTheOwnersDetach(t *testing.T) {
 				}
 			}
 			var next vms.VM
-			if name == "taken" {
+			if c.taken {
 				var create jobs.Job
 				next, create = e.create(vms.CreateRequest{Name: first.Name})
 				e.runOK(create)
